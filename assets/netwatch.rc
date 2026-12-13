@@ -1,0 +1,5 @@
+// Ikon: 1 = aplikasi (exe & jendela), 2-4 = status tray (hijau/kuning/merah).
+1 ICON "netwatch.ico"
+2 ICON "tray-green.ico"
+3 ICON "tray-yellow.ico"
+4 ICON "tray-red.ico"

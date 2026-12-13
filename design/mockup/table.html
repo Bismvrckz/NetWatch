@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>NetWatch — mockup UI</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px; background: #0d0d0d; font: 12px "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; gap: 40px; align-items: flex-start; }
+  .win { width: 1280px; border-radius: 8px; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+  .dark  { --bg:#202020; --surface:#191919; --text:#e6e6e6; --muted:#a0a0a0; --line:#2e2e2e; --ctl:#2b2b2b; --ctl-on:#3a3a3a; --accent:#ff1438;
+           --sus-fg:#ff8a80; --sus-bg:#421c1c; --un-fg:#f0c464; --un-bg:#3a2e14; --app:#e6e6e6; --win:#a0a0a0; --local:#737373; }
+  .light { --bg:#f3f3f3; --surface:#ffffff; --text:#1c1c1c; --muted:#606060; --line:#e5e5e5; --ctl:#fbfbfb; --ctl-on:#e6e6e6; --accent:#d4002a;
+           --sus-fg:#b01414; --sus-bg:#fde7e7; --un-fg:#8a5400; --un-bg:#fff5d6; --app:#1c1c1c; --win:#646464; --local:#969696; }
+  .title { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: var(--bg); color: var(--text); }
+  .title img { width: 18px; height: 18px; }
+  .title .caps { margin-left: auto; display: flex; gap: 28px; color: var(--muted); font-size: 13px; }
+  .body { background: var(--bg); color: var(--text); padding: 8px 10px 6px; }
+  .bar { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+  .btn { height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--ctl); color: var(--text); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .btn.on { background: var(--ctl-on); border-color: var(--muted); font-weight: 600; }
+  .btn .n { color: var(--muted); }
+  .btn.sus .n { color: var(--sus-fg); font-weight: 600; }
+  .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+  .search { flex: 1; height: 28px; border: 1px solid var(--line); border-bottom: 2px solid var(--accent); border-radius: 4px; background: var(--surface); color: var(--muted); display: flex; align-items: center; padding: 0 10px; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); table-layout: fixed; }
+  th { text-align: left; font-weight: 400; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 4px 8px; height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  tr.sus td { background: var(--sus-bg); color: var(--sus-fg); }
+  tr.un td  { background: var(--un-bg);  color: var(--un-fg); }
+  tr.app td { color: var(--app); } tr.win td { color: var(--win); } tr.local td { color: var(--local); }
+  tr.sel td { outline: 1px solid var(--muted); outline-offset: -1px; }
+  .v { font-weight: 700; font-size: 11px; letter-spacing: .3px; }
+  .list { height: 520px; background: var(--surface); border: 1px solid var(--line); overflow: hidden; }
+  .status { padding: 6px 2px 2px; color: var(--muted); }
+  .status b { color: var(--un-fg); font-weight: 400; }
+  .label { color: #777; font-size: 14px; margin-bottom: -28px; }
+</style>
+</head>
+<body>
+<template id="win">
+  <div class="win">
+    <div class="title"><img src="logo.png" alt=""><span>NetWatch — Monitor Jaringan</span><span class="caps"><span>—</span><span>☐</span><span>✕</span></span></div>
+    <div class="body">
+      <div class="bar">
+        <span class="btn on">Semua <span class="n">(214)</span></span>
+        <span class="btn sus">Sus <span class="n">(2)</span></span>
+        <span class="btn">Unusual <span class="n">(5)</span></span>
+        <span class="btn">Windows <span class="n">(131)</span></span>
+        <span class="btn">App <span class="n">(76)</span></span>
+        <span class="sep"></span>
+        <span class="btn">Mode: Aktif</span>
+        <span class="search">Cari proses, IP, domain, port…</span>
+        <span class="btn on">Sembunyikan loopback</span>
+        <span class="sep"></span>
+        <span class="btn theme"></span>
+      </div>
+      <div class="list">
+        <table>
+          <colgroup><col style="width:70px"><col style="width:76px"><col style="width:50px"><col style="width:52px"><col style="width:150px"><col style="width:84px"><col style="width:136px"><col style="width:132px"><col style="width:160px"><col style="width:50px"><col style="width:96px"><col style="width:120px"><col></colgroup>
+          <thead><tr><th>Waktu</th><th>Verdict</th><th>Arah</th><th>Proto</th><th>Proses (PID)</th><th>Service</th><th>Lokal</th><th>Remote</th><th>Domain</th><th>Port</th><th>Kirim/Terima</th><th>Signer</th><th>Alasan</th></tr></thead>
+          <tbody class="rows"></tbody>
+        </table>
+      </div>
+      <div class="status">214 baris &nbsp; · &nbsp; 38 event/dtk &nbsp; · &nbsp; Events lost: 0 (buf 0) &nbsp; · &nbsp; WFP aktif (ICMP/raw dipantau) &nbsp; · &nbsp; RAM 14.2 MB</div>
+    </div>
+  </div>
+</template>
+<div class="label">Gelap</div>
+<div id="dark"></div>
+<div class="label">Terang</div>
+<div id="light"></div>
+<script>
+// Sample data only (fake hosts/IPs from documentation ranges) for the mockup.
+const rows = [
+  ["sus","14:02:11","SUS","OUT","TCP","updater_x.exe (9120)","","192.168.1.20:51344","203.0.113.77","—","4444","12.4 KB / 220 B","(tidak ditandatangani)","Port aneh 4444 · tanpa tanda tangan · di %TEMP%"],
+  ["sus","14:01:58","SUS","IN","TCP","svchost.exe (1408)","RemoteRegistry","192.168.1.20:445","198.51.100.9","—","445","3.1 KB / 1.8 KB","Microsoft Windows","SMB masuk dari IP publik"],
+  ["un","14:01:40","UNUSUAL","OUT","UDP","node.exe (7732)","","0.0.0.0:61022","198.51.100.200","—","9999","640 B / 0 B","OpenJS Foundation","Port tidak umum untuk app ini"],
+  ["un sel","14:01:22","UNUSUAL","OUT","TCP","powershell.exe (6604)","","192.168.1.20:51290","203.0.113.15","files.example.net","443","88.0 KB / 1.2 MB","Microsoft Windows","PowerShell unduh dari domain baru"],
+  ["app","14:01:20","APP","OUT","TCP","firefox.exe (5120)","","192.168.1.20:51288","198.51.100.34","www.example.com","443","4.2 KB / 310 KB","Mozilla Corporation",""],
+  ["app","14:01:19","APP","OUT","UDP","Discord.exe (4488)","","0.0.0.0:50012","203.0.113.120","—","50003","1.1 MB / 2.4 MB","Discord Inc.",""],
+  ["app","14:01:15","APP","OUT","TCP","Code.exe (3920)","","192.168.1.20:51270","198.51.100.60","marketplace.example.org","443","2.0 KB / 18 KB","Microsoft Corporation",""],
+  ["win","14:01:12","WIN","OUT","TCP","svchost.exe (2212)","wuauserv","192.168.1.20:51262","203.0.113.40","update.example.com","443","6.4 KB / 4.1 MB","Microsoft Windows",""],
+  ["win","14:01:09","WIN","OUT","UDP","svchost.exe (1980)","Dnscache","192.168.1.20:58120","192.168.1.1","—","53","96 B / 180 B","Microsoft Windows",""],
+  ["win","14:01:05","WIN","OUT","TCP","SearchHost.exe (8812)","","192.168.1.20:51240","198.51.100.80","search.example.com","443","1.4 KB / 22 KB","Microsoft Windows",""],
+  ["win","14:00:58","WIN","OUT","ICMP","System (4)","","192.168.1.20","192.168.1.1","—","—","64 B / 64 B","Microsoft Windows",""],
+  ["win","14:00:51","WIN","IN","UDP","svchost.exe (2640)","SSDPSRV","0.0.0.0:1900","192.168.1.31","—","1900","0 B / 420 B","Microsoft Windows",""],
+  ["app","14:00:47","APP","OUT","TCP","Spotify.exe (6020)","","192.168.1.20:51220","203.0.113.90","audio.example.net","443","3.0 KB / 5.6 MB","Spotify AB",""],
+  ["win","14:00:40","WIN","OUT","TCP","MsMpEng.exe (3300)","WinDefend","192.168.1.20:51200","198.51.100.12","defs.example.com","443","2.2 KB / 860 KB","Microsoft Windows",""],
+  ["app","14:00:33","APP","OUT","TCP","steam.exe (2780)","","192.168.1.20:51188","203.0.113.140","store.example.org","443","5.0 KB / 92 KB","Valve Corp.",""],
+  ["local","14:00:30","LOCAL","OUT","TCP","postgres.exe (1720)","","127.0.0.1:5432","127.0.0.1","—","51180","—","PostgreSQL Global Dev.",""],
+  ["win","14:00:21","WIN","OUT","TCP","OneDrive.exe (5544)","","192.168.1.20:51160","198.51.100.70","sync.example.com","443","40 KB / 12 KB","Microsoft Corporation",""],
+  ["app","14:00:12","APP","OUT","TCP","Telegram.exe (6890)","","192.168.1.20:51144","203.0.113.160","—","443","800 B / 2.6 KB","Telegram FZ-LLC",""],
+  ["win","14:00:05","WIN","IN","TCP","svchost.exe (1408)","LanmanServer","192.168.1.20:445","192.168.1.31","—","445","1.0 KB / 600 B","Microsoft Windows","LAN"],
+  ["win","13:59:58","WIN","OUT","UDP","svchost.exe (1720)","W32Time","192.168.1.20:123","198.51.100.5","time.example.com","123","48 B / 48 B","Microsoft Windows",""],
+];
+for (const [id, theme] of [["dark","☾  Tema: Gelap"],["light","☀  Tema: Terang"]]) {
+  const el = document.getElementById("win").content.cloneNode(true);
+  el.querySelector(".win").classList.add(id);
+  el.querySelector(".theme").textContent = theme;
+  const tb = el.querySelector(".rows");
+  for (const [cls, ...cells] of rows) {
+    const tr = document.createElement("tr"); tr.className = cls;
+    cells.forEach((c, i) => { const td = document.createElement("td"); td.textContent = c; if (i === 1) td.className = "v"; tb.appendChild(tr).appendChild(td); });
+  }
+  document.getElementById(id).appendChild(el);
+}
+</script>
+</body>
+</html>

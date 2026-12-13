@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetWatch — events/sec: plain vs glow</title>
+<style>
+  body { margin:0; padding:32px; background:#05080c; color:#dfe8f1; font:12px "Segoe UI", system-ui, sans-serif; }
+  .panel { width:1200px; margin-bottom:28px; background:rgba(30,40,52,.6); border:1px solid rgba(160,190,220,.14); border-radius:14px; padding:16px 18px; position:relative; }
+  .h { font-size:10px; letter-spacing:1.6px; color:#8a9aab; text-transform:uppercase; }
+  .tag { color:#5cc8ff; margin-left:10px; letter-spacing:0; text-transform:none; }
+  canvas { display:block; margin-top:10px; }
+  .tip { position:absolute; pointer-events:none; background:rgba(14,20,28,.92); border:1px solid rgba(160,190,220,.2); border-radius:6px; padding:6px 8px; font-size:11px; line-height:1.5; white-space:pre; display:none; }
+</style>
+</head>
+<body>
+<div class="panel"><div class="h">A · Events per second <span class="tag">plain (current mockup)</span></div><canvas id="a"></canvas><div class="tip"></div></div>
+<div class="panel"><div class="h">B · Events per second <span class="tag">glow bundles (Direct2D-style)</span></div><canvas id="b"></canvas><div class="tip"></div></div>
+<script>
+// Sample data only. Same data feeds both charts.
+const W = 1160, H = 240, X0 = 40, X1 = 980, Y0 = 46, Y1 = 210, MAXR = 60;
+const ex = s => X0 + (s / 59) * (X1 - X0), ey = v => Y1 - (Math.min(v, MAXR) / MAXR) * (Y1 - Y0);
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const burst = (s, at, h, w) => h * Math.exp(-((s - at) ** 2) / w);
+const types = [
+  ["UDP send/recv", [92, 200, 255], s => 12 + rnd() * 5 + burst(s, 40, 34, 3), ["node.exe", "Discord.exe", "svchost.exe", "Spotify.exe", "steam.exe", "Code.exe"]],
+  ["TCP connect",   [127, 211, 255], s => 6 + rnd() * 4 + burst(s, 18, 22, 2) + burst(s, 47, 10, 1.5), ["firefox.exe", "svchost.exe", "Code.exe", "OneDrive.exe", "updater_x.exe"]],
+  ["WFP 5156",      [61, 155, 224], s => 9 + rnd() * 4 + burst(s, 18, 14, 2) + burst(s, 40, 12, 3), ["System", "svchost.exe", "firefox.exe", "node.exe"]],
+  ["DNS query",     [169, 227, 255], s => 3 + rnd() * 3 + burst(s, 18, 12, 1.5), ["svchost.exe", "firefox.exe"]],
+  ["TCP accept",    [47, 127, 214], s => 1 + rnd() * 2 + burst(s, 31, 6, 1), ["svchost.exe", "postgres.exe"]],
+  ["Process start", [111, 182, 232], s => (rnd() < .15 ? 2 : 0), ["explorer.exe"]],
+];
+const lost = { 47: 12 };
+const marks = [[18, "firefox.exe · burst", "#7fd3ff"], [40, "node.exe · 40 conns", "#ffb547"], [47, "12 events lost", "#ff4d3d"]];
+// avg per second, plus min/max of the ten 100 ms buckets in that second (band thickness in B).
+const data = types.map(([, , f]) => Array.from({ length: 60 }, (_, s) => {
+  const avg = Math.round(f(s)), jit = 1 + avg * (0.15 + rnd() * 0.35);
+  return { avg, min: Math.max(0, avg - jit), max: avg + jit };
+}));
+// Per-process share of each type, so B can draw one thin line per process.
+const shares = types.map(([, , , procs]) => { const w = procs.map(() => .3 + rnd()); const t = w.reduce((a, b) => a + b); return w.map(x => x / t); });
+
+function setup(id) {
+  const c = document.getElementById(id), r = devicePixelRatio || 1;
+  c.width = W * r; c.height = H * r; c.style.width = W + "px"; c.style.height = H + "px";
+  const g = c.getContext("2d"); g.scale(r, r); return g;
+}
+function curve(g, pts) {
+  g.moveTo(...pts[0]);
+  for (let i = 1; i < pts.length; i++) {
+    const p0 = pts[i - 2] || pts[i - 1], p1 = pts[i - 1], p = pts[i], p2 = pts[i + 1] || p;
+    g.bezierCurveTo(p1[0] + (p[0] - p0[0]) / 6, p1[1] + (p[1] - p0[1]) / 6, p[0] - (p2[0] - p1[0]) / 6, p[1] - (p2[1] - p1[1]) / 6, p[0], p[1]);
+  }
+}
+function axes(g) {
+  g.font = "9px Segoe UI"; g.fillStyle = "#8a9aab"; g.strokeStyle = "rgba(160,190,220,.08)"; g.setLineDash([4, 6]);
+  for (let v = 0; v <= MAXR; v += 20) { g.beginPath(); g.moveTo(X0, ey(v)); g.lineTo(X1, ey(v)); g.stroke(); g.fillText(v, 8, ey(v) + 3); }
+  g.setLineDash([]); g.textAlign = "center";
+  [0, 15, 30, 45, 59].forEach(s => g.fillText(s === 59 ? "now" : `-${59 - s}s`, ex(s), H - 6));
+  g.textAlign = "left";
+}
+function legend(g, glow) {
+  types.forEach(([name, rgb], k) => {
+    const y = Y0 + 6 + k * 24, v = data[k][59].avg;
+    g.fillStyle = `rgb(${rgb})`; g.font = "10px Segoe UI"; g.fillText(name, X1 + 22, y);
+    g.fillStyle = "#dfe8f1"; g.textAlign = "right"; g.fillText(v + "/s", W - 6, y); g.textAlign = "left";
+  });
+}
+function lostBand(g) {
+  for (const [s, n] of Object.entries(lost)) {
+    const x = ex(+s); g.fillStyle = "rgba(255,77,61,.14)"; g.fillRect(x - 6, Y0, 12, Y1 - Y0);
+    g.strokeStyle = "rgba(255,77,61,.7)"; g.beginPath(); g.moveTo(x, Y0); g.lineTo(x, Y1); g.stroke();
+  }
+}
+
+// A: one smoothed line per type.
+(() => {
+  const g = setup("a"); axes(g); lostBand(g);
+  data.forEach((row, k) => {
+    g.beginPath(); curve(g, row.map((d, s) => [ex(s), ey(d.avg)]));
+    g.strokeStyle = `rgba(${types[k][1]},${.85 - k * .1})`; g.lineWidth = k ? 1.1 : 1.5; g.stroke();
+  });
+  g.fillStyle = "#ff6a5a"; g.font = "600 9px Segoe UI"; g.textAlign = "center"; g.fillText("12 lost", ex(47), Y0 - 4); g.textAlign = "left";
+  legend(g, false);
+})();
+
+// B: per type, one thin line per process (+ jittered copies) fanned across the min..max band,
+// drawn with additive blending so overlaps glow; crisp avg line on top; alert tags above.
+(() => {
+  const g = setup("b"); axes(g); lostBand(g);
+  g.globalCompositeOperation = "lighter";
+  data.forEach((row, k) => {
+    const rgb = types[k][1], sh = shares[k], copies = 4;
+    sh.forEach((share, p) => {
+      for (let c = 0; c < copies; c++) {
+        const lane = (p * copies + c) / (sh.length * copies - 1 || 1) - .5;
+        const ph = p * 1.7 + c * .9 + k;
+        const pts = row.map((d, s) => {
+          const half = (d.max - d.min) / 2, wob = Math.sin(s / 4 + ph) * .35;
+          return [ex(s), ey(d.avg + (lane * 2 + wob) * half)];
+        });
+        g.beginPath(); curve(g, pts);
+        g.strokeStyle = `rgba(${rgb},${.05 + share * .25})`; g.lineWidth = .8; g.stroke();
+      }
+    });
+    // glow pass on the avg line
+    g.beginPath(); curve(g, row.map((d, s) => [ex(s), ey(d.avg)]));
+    g.shadowColor = `rgba(${rgb},.9)`; g.shadowBlur = 10; g.strokeStyle = `rgba(${rgb},${k ? .35 : .55})`; g.lineWidth = 1.2; g.stroke();
+    g.shadowBlur = 0;
+  });
+  // hot spots: brightest where a type peaks
+  data.forEach((row, k) => {
+    const s = row.reduce((b, d, i) => d.avg > row[b].avg ? i : b, 0); if (row[s].avg < 20) return;
+    const x = ex(s), y = ey(row[s].avg), rg = g.createRadialGradient(x, y, 0, x, y, 26);
+    rg.addColorStop(0, "rgba(220,245,255,.55)"); rg.addColorStop(1, "rgba(92,200,255,0)");
+    g.fillStyle = rg; g.fillRect(x - 26, y - 26, 52, 52);
+  });
+  g.globalCompositeOperation = "source-over";
+  // alert tags (clickable in the app)
+  g.font = "11px Segoe UI";
+  marks.forEach(([s, label, col], i) => {
+    const x = ex(s), y = 16 + (i % 2) * 14;
+    g.strokeStyle = col; g.lineWidth = 1.2; g.strokeRect(x - 5, y - 8, 10, 10); g.fillStyle = col; g.fillRect(x - 2.5, y - 5.5, 5, 5);
+    g.fillStyle = "#c9d6e2"; g.fillText(label, x + 10, y + 1);
+    g.strokeStyle = "rgba(160,190,220,.25)"; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(x, y + 4); g.lineTo(x, Y1); g.stroke(); g.setLineDash([]);
+  });
+  legend(g, true);
+})();
+
+// Hover: exact numbers per second (both charts).
+document.querySelectorAll("canvas").forEach(c => {
+  const tip = c.parentElement.querySelector(".tip");
+  c.addEventListener("mousemove", ev => {
+    const r = c.getBoundingClientRect(), x = ev.clientX - r.left, s = Math.round(((x - X0) / (X1 - X0)) * 59);
+    if (s < 0 || s > 59) { tip.style.display = "none"; return; }
+    tip.textContent = `-${59 - s}s\n` + types.map(([n], k) => `${n}: ${data[k][s].avg}/s`).join("\n") + (lost[s] ? `\nEvents lost: ${lost[s]}` : "");
+    tip.style.display = "block"; tip.style.left = (x + 30) + "px"; tip.style.top = "40px";
+  });
+  c.addEventListener("mouseleave", () => tip.style.display = "none");
+});
+</script>
+</body>
+</html>

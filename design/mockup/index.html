@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetWatch — dashboard mockup</title>
+<style>
+  :root { --bg:#0b1016; --glass:rgba(30,40,52,.5); --glass2:rgba(60,72,86,.55); --line:rgba(160,190,220,.14);
+          --text:#dfe8f1; --muted:#8a9aab; --blue:#5cc8ff; --blue2:#2f7fd6; --red:#ff4d3d; --amber:#ffb547; --green:#4fd1a1; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:#05080c; font:12px "Segoe UI", system-ui, sans-serif; color:var(--text); }
+  .app { width:1440px; height:900px; position:relative; overflow:hidden; border-radius:14px; padding:18px 22px;
+         background: radial-gradient(600px 420px at 48% 42%, rgba(92,200,255,.22), transparent 70%),
+                     radial-gradient(900px 600px at 70% 0%, rgba(47,127,214,.18), transparent 70%), var(--bg); }
+  .bgeye { position:absolute; left:50%; top:52%; width:1150px; transform:translate(-50%,-50%); filter: invert(1) sepia(1) hue-rotate(160deg) saturate(3) brightness(1.1) drop-shadow(0 0 40px rgba(92,200,255,.6)); opacity:.55; pointer-events:none; }
+  .top, .grid { position:relative; z-index:1; }
+  .top { display:flex; align-items:center; height:44px; margin-bottom:16px; }
+  .brand { display:flex; align-items:center; gap:8px; font-size:15px; letter-spacing:1.2px; }
+  .brand b { font-weight:700; } .brand span { font-weight:300; color:#c9d6e2; }
+  .brand img { width:28px; height:28px; filter: invert(1) drop-shadow(0 0 6px rgba(92,200,255,.6)); }
+  .tabs { margin:0 auto; display:flex; gap:4px; padding:4px; background:var(--glass); border:1px solid var(--line); border-radius:10px; }
+  .tab { padding:8px 22px; border-radius:7px; color:var(--muted); }
+  .tab.on { background:var(--glass2); color:var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+  .tab.on::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); margin-right:8px; vertical-align:middle; }
+  .icons { display:flex; gap:8px; }
+  .ic { width:38px; height:38px; border-radius:9px; background:var(--glass); border:1px solid var(--line); display:grid; place-items:center; color:var(--muted); font-size:15px; }
+  .grid { display:grid; grid-template-columns: 820px 1fr; grid-template-rows: 1fr 210px; gap:14px; height:calc(100% - 60px); }
+  .panel { position:relative; background:var(--glass); border:1px solid var(--line); border-radius:14px; backdrop-filter: blur(22px); padding:16px 18px; overflow:hidden; }
+  .h { font-size:10px; letter-spacing:1.6px; color:var(--muted); text-transform:uppercase; }
+  .flow { grid-row:1; }
+  .side { grid-row:1 / span 2; grid-column:2; }
+  .card { position:absolute; width:250px; background:var(--glass2); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .card .t { display:flex; align-items:center; gap:8px; font-weight:600; }
+  .card .sub { color:var(--muted); font-size:10px; margin:2px 0 6px; }
+  .meter { display:flex; align-items:center; gap:8px; padding:2px 6px; margin-top:2px; border-radius:6px; background:rgba(0,0,0,.22); font-size:11px; }
+  .meter b { width:34px; font-weight:600; } .meter span { flex:1; color:var(--muted); }
+  .meter i { width:70px; height:3px; border-radius:2px; background:rgba(255,255,255,.12); position:relative; }
+  .meter i::after { content:""; position:absolute; inset:0; width:var(--w); border-radius:2px; background:var(--c); box-shadow:0 0 6px var(--c); }
+  .hatch { margin-left:auto; width:46px; height:9px; background:repeating-linear-gradient(120deg, var(--c) 0 3px, transparent 3px 6px); }
+  .dst { position:absolute; width:230px; height:44px; background:var(--glass2); border:1px solid var(--line); border-radius:9px; padding:6px 10px; display:flex; align-items:center; gap:9px; }
+  .dst .ico { width:22px; height:22px; border-radius:6px; display:grid; place-items:center; background:rgba(255,255,255,.06); color:var(--blue); font-size:12px; }
+  .dst .n { font-weight:600; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:130px; }
+  .dst .s { color:var(--muted); font-size:9.5px; }
+  .pill { margin-left:auto; font-size:10px; padding:2px 7px; border-radius:10px; background:rgba(0,0,0,.35); border:1px solid var(--line); }
+  .pill.sus { color:var(--red); border-color:rgba(255,77,61,.5); box-shadow:0 0 8px rgba(255,77,61,.35); }
+  .pill.un { color:var(--amber); border-color:rgba(255,181,71,.45); }
+  .dst.sus { border-color:rgba(255,77,61,.55); box-shadow:0 0 18px rgba(255,77,61,.18); }
+  svg.links { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .alert { position:absolute; left:18px; top:405px; width:262px; z-index:3; pointer-events:none; background:rgba(52,60,70,.5); backdrop-filter:blur(18px); border:1px solid rgba(255,255,255,.08); border-radius:12px; padding:14px 16px 12px; box-shadow:0 12px 32px rgba(0,0,0,.35); font-weight:300; }
+  .alert .ttl { display:flex; justify-content:space-between; font-size:12px; font-weight:400; letter-spacing:1.4px; line-height:1.35; text-transform:uppercase; color:#e8eef4; }
+  .alert .ttl span { color:var(--muted); font-size:13px; }
+  .alert .proc { color:var(--muted); font-size:11px; margin:6px 0 8px; }
+  .alert .row { position:relative; display:flex; justify-content:space-between; padding:7px 0; color:#9aa7b4; font-size:11.5px; }
+  .alert .row b { color:#e8eef4; font-weight:400; }
+  .alert .row.u::after { content:""; position:absolute; left:0; right:0; bottom:0; height:1px; background:linear-gradient(90deg, #ff5a3c, #ffb27a 45%, rgba(255,255,255,.22)); }
+  .alert .row.hi { margin:8px -8px 0; padding:7px 8px; border-radius:6px; background:linear-gradient(90deg, rgba(255,77,61,.32), rgba(255,77,61,.06)); color:#ffd2cc; }
+  .alert .row.hi b { color:#ff6a5a; font-weight:500; }
+  .feed { position:absolute; left:18px; right:18px; bottom:16px; top:682px; }
+  .legend { position:absolute; left:296px; right:18px; top:405px; color:var(--muted); font-size:10.5px; line-height:1.45; }
+  .legend div { display:flex; gap:10px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); }
+  .legend svg { flex:none; }
+  .ev { display:flex; gap:10px; align-items:flex-start; padding:8px 0; border-bottom:1px solid var(--line); }
+  .dot { width:8px; height:8px; border-radius:50%; margin-top:4px; flex:none; }
+  .ev .w { color:var(--muted); font-size:10px; }
+  .status { display:flex; gap:18px; color:var(--muted); font-size:11px; position:absolute; right:18px; top:14px; }
+  .status b { color:var(--text); font-weight:600; }
+  .ok { color:var(--green); }
+  /* ---- other tabs ---- */
+  .tab, .ic { cursor:pointer; user-select:none; } .ic.on { color:var(--text); background:var(--glass2); }
+  .view { display:none; position:relative; z-index:1; height:calc(100% - 60px); } .view.on { display:grid; }
+  .toolbar { display:flex; gap:8px; align-items:center; margin-bottom:12px; }
+  .chip { padding:6px 12px; border-radius:16px; border:1px solid var(--line); background:var(--glass); color:var(--muted); cursor:pointer; white-space:nowrap; }
+  .chip b { color:var(--text); font-weight:600; margin-left:4px; } .chip.on { background:var(--glass2); color:var(--text); border-color:rgba(160,190,220,.35); }
+  .chip.sus b { color:var(--red); } .chip.un b { color:var(--amber); } .chip.new b { color:var(--blue); }
+  .seg { display:flex; padding:3px; border-radius:9px; background:var(--glass); border:1px solid var(--line); } .seg span { padding:4px 10px; border-radius:6px; color:var(--muted); cursor:pointer; } .seg .on { background:var(--glass2); color:var(--text); }
+  .search { flex:1; height:32px; border-radius:9px; border:1px solid var(--line); background:rgba(0,0,0,.25); color:var(--text); padding:0 12px; font:inherit; outline:none; }
+  .search:focus { border-color:rgba(92,200,255,.5); box-shadow:0 0 0 3px rgba(92,200,255,.12); }
+  .scroll { overflow:auto; height:100%; } .scroll::-webkit-scrollbar { width:8px; } .scroll::-webkit-scrollbar-thumb { background:rgba(160,190,220,.18); border-radius:4px; }
+  table.t { width:100%; border-collapse:collapse; font-size:11.5px; }
+  table.t th { position:sticky; top:0; z-index:1; text-align:left; font-weight:400; font-size:10px; letter-spacing:1.1px; text-transform:uppercase; color:var(--muted); padding:9px 8px; background:rgba(22,30,40,.96); border-bottom:1px solid var(--line); }
+  table.t td { padding:7px 8px; border-bottom:1px solid rgba(160,190,220,.06); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:200px; }
+  table.t tr { cursor:pointer; } table.t tbody tr:hover td { background:rgba(255,255,255,.03); }
+  table.t tr.sel td { background:rgba(92,200,255,.09); }
+  table.t tr.SUS td { background:rgba(255,77,61,.07); } table.t tr.SUS td:first-child { box-shadow:inset 3px 0 0 var(--red); }
+  table.t tr.UNUSUAL td { background:rgba(255,181,71,.05); } table.t tr.UNUSUAL td:first-child { box-shadow:inset 3px 0 0 var(--amber); }
+  table.t tr.NEW td:first-child { box-shadow:inset 3px 0 0 var(--blue); }
+  table.t tr.WIN td, table.t tr.LOCAL td { color:#9aa7b4; } table.t tr.LOCAL td { color:#6f7d8b; }
+  table.t tr.sel.SUS td, table.t tr.sel.UNUSUAL td { background:rgba(92,200,255,.1); }
+  .v { font-size:9.5px; font-weight:700; letter-spacing:.6px; padding:2px 6px; border-radius:4px; background:rgba(255,255,255,.06); }
+  .v.SUS { color:var(--red); background:rgba(255,77,61,.14); } .v.UNUSUAL { color:var(--amber); background:rgba(255,181,71,.12); } .v.NEW { color:var(--blue); background:rgba(92,200,255,.12); }
+  .v.APP { color:#cfd9e3; } .v.WIN, .v.LOCAL { color:#8a9aab; }
+  .mute { color:var(--muted); }
+  .detail .kv, .kv { display:flex; justify-content:space-between; gap:12px; padding:7px 0; border-bottom:1px solid rgba(160,190,220,.08); color:#9aa7b4; }
+  .kv b { color:var(--text); font-weight:400; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .sect { margin:16px 0 6px; }
+  .why { display:flex; align-items:center; gap:10px; padding:6px 0; color:#c9d6e2; } .why i { flex:1; height:4px; border-radius:2px; background:rgba(255,255,255,.07); position:relative; }
+  .why i::after { content:""; position:absolute; inset:0; width:var(--w); border-radius:2px; background:linear-gradient(90deg, var(--red), #ffb27a); }
+  .why b { width:30px; text-align:right; color:#ff8a7d; font-weight:500; }
+  .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .btn { padding:6px 11px; border-radius:8px; border:1px solid var(--line); background:var(--glass2); color:var(--text); cursor:pointer; font-size:11.5px; } .btn:hover { border-color:rgba(92,200,255,.45); }
+  .btn.pri { background:rgba(92,200,255,.16); border-color:rgba(92,200,255,.4); }
+  .big { font-size:17px; font-weight:600; margin:2px 0; } .path { color:var(--muted); font-size:11px; word-break:break-all; }
+  .tagx { display:inline-block; font-size:10px; padding:2px 7px; border-radius:10px; border:1px solid var(--line); margin-right:4px; color:var(--muted); }
+  .tagx.red { color:var(--red); border-color:rgba(255,77,61,.4); } .tagx.blue { color:var(--blue); border-color:rgba(92,200,255,.35); }
+  .foot { display:flex; gap:18px; color:var(--muted); font-size:11px; padding-top:10px; } .foot b { color:var(--text); font-weight:600; }
+  .logrow { display:flex; gap:12px; align-items:center; padding:10px 6px; border-bottom:1px solid rgba(160,190,220,.07); cursor:pointer; border-radius:6px; }
+  .logrow:hover { background:rgba(255,255,255,.03); } .logrow.sel { background:rgba(92,200,255,.09); }
+  .logrow .lt { width:84px; font-size:9.5px; font-weight:700; letter-spacing:.8px; } .logrow .tm { margin-left:auto; color:var(--muted); font-size:11px; }
+  .day { font-size:10px; letter-spacing:1.4px; text-transform:uppercase; color:var(--muted); margin:14px 0 4px; }
+  pre.raw { margin:6px 0 0; padding:10px; border-radius:8px; background:rgba(0,0,0,.35); border:1px solid var(--line); font:11px/1.5 Consolas, monospace; color:#b9d9ef; white-space:pre-wrap; max-height:260px; overflow:auto; }
+  .nav div { padding:9px 12px; border-radius:8px; color:var(--muted); cursor:pointer; margin-bottom:2px; } .nav div.on { background:var(--glass2); color:var(--text); }
+  .sgrid { display:grid; grid-template-columns:1fr 1fr; gap:14px; align-content:start; }
+  .sw { width:34px; height:19px; border-radius:10px; background:rgba(255,255,255,.12); position:relative; cursor:pointer; flex:none; transition:.15s; }
+  .sw::after { content:""; position:absolute; left:3px; top:3px; width:13px; height:13px; border-radius:50%; background:#c9d6e2; transition:.15s; }
+  .sw.on { background:rgba(92,200,255,.55); } .sw.on::after { left:18px; background:#fff; }
+  .kv select, .kv input[type=range] { accent-color:var(--blue); } select.sel { background:rgba(0,0,0,.3); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:4px 8px; font:inherit; }
+  .note2 { color:var(--muted); font-size:10.5px; line-height:1.45; margin-top:8px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <img class="bgeye" src="eye-bg.png" alt="">
+  <div class="top">
+    <div class="brand"><img src="logo.png" alt=""><span style="font-weight:inherit"><b>NET</b><span>WATCH</span></span></div>
+    <div class="tabs"><span class="tab on" data-v="overview">Overview</span><span class="tab" data-v="conns">Connections</span><span class="tab" data-v="procs">Processes</span><span class="tab" data-v="log">Log</span></div>
+    <div class="icons"><span class="ic" title="Pause capture">⏸</span><span class="ic" title="Theme">☾</span><span class="ic" data-v="settings" title="Settings">⚙</span></div>
+  </div>
+
+  <div class="grid view on" id="v-overview">
+    <!-- Flow: processes -> destinations -->
+    <div class="panel flow" id="flow">
+      <div class="h" style="position:absolute;left:30px;top:16px">Processes</div>
+      <div class="h" style="position:absolute;left:520px;top:16px">Destinations</div>
+      <svg class="links" id="links"></svg>
+    </div>
+
+    <!-- Right column: alert beams (full height); detail card appears on hover -->
+    <div class="panel side" id="side">
+      <div class="h">Connection activity · 60 min</div>
+      <canvas id="act" style="margin-top:10px;display:block;cursor:crosshair"></canvas>
+      <div class="alert" id="card" style="display:none"></div>
+      <div id="stip" style="position:absolute;display:none;pointer-events:none;z-index:4;background:rgba(14,20,28,.92);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:11px;line-height:1.45"></div>
+    </div>
+
+    <!-- Bottom: events per second -->
+    <div class="panel">
+      <div class="h">Events per second</div>
+      <div class="status"><span>Events lost <b style="color:var(--red)">12</b> (60 s)</span><span>WFP <b class="ok">active</b></span><span>RAM <b>14.2 MB</b></span><span>Active connections <b>214</b></span></div>
+      <canvas id="eps" style="margin-top:12px;display:block"></canvas>
+      <div id="eps-tip" style="position:absolute;top:44px;display:none;pointer-events:none;background:rgba(14,20,28,.92);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:11px;line-height:1.5;white-space:pre"></div>
+    </div>
+  </div>
+
+  <!-- CONNECTIONS -->
+  <div class="view" id="v-conns" style="grid-template-rows:auto 1fr auto">
+    <div class="toolbar">
+      <div id="c-chips" style="display:flex;gap:6px"></div>
+      <div class="seg" id="c-mode"><span class="on">Live</span><span>History</span></div>
+      <div class="seg" id="c-dir"><span class="on">All</span><span>In</span><span>Out</span></div>
+      <input class="search" id="c-q" placeholder="Search process, IP, domain, port…">
+      <span class="chip on" id="c-loop">Hide loopback</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 340px;gap:14px;min-height:0">
+      <div class="panel" style="padding:0"><div class="scroll"><table class="t" id="c-table"></table></div></div>
+      <div class="panel detail scroll" id="c-detail"></div>
+    </div>
+    <div class="foot" id="c-foot"></div>
+  </div>
+
+  <!-- PROCESSES -->
+  <div class="view" id="v-procs" style="grid-template-columns:380px 1fr;gap:14px">
+    <div class="panel" style="display:flex;flex-direction:column;gap:10px">
+      <div class="toolbar" style="margin:0"><input class="search" id="p-q" placeholder="Filter processes…"><div class="seg" id="p-sort"><span class="on">Risk</span><span>Traffic</span><span>Name</span></div></div>
+      <div class="scroll" style="flex:1"><table class="t" id="p-table"></table></div>
+    </div>
+    <div style="display:grid;grid-template-rows:auto 190px 1fr;gap:14px;min-height:0">
+      <div class="panel" id="p-head"></div>
+      <div class="panel"><div class="h">Traffic · last 60 min <span class="mute" style="text-transform:none;letter-spacing:0;margin-left:8px"><span style="color:var(--blue)">━</span> received &nbsp; <span style="color:#ffb27a">━</span> sent</span></div><canvas id="p-chart" style="margin-top:8px;display:block"></canvas></div>
+      <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:14px;min-height:0">
+        <div class="panel" style="padding:0;display:flex;flex-direction:column"><div class="h" style="padding:14px 16px 6px">Destinations</div><div class="scroll" style="flex:1"><table class="t" id="p-dst"></table></div></div>
+        <div class="panel" style="padding:0;display:flex;flex-direction:column"><div class="h" style="padding:14px 16px 6px">Listening ports</div><div class="scroll" style="flex:1"><table class="t" id="p-listen"></table></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LOG -->
+  <div class="view" id="v-log" style="grid-template-rows:auto 1fr;gap:0">
+    <div class="toolbar">
+      <div id="l-chips" style="display:flex;gap:6px"></div>
+      <div class="seg" id="l-range"><span class="on">Today</span><span>7 days</span><span>30 days</span></div>
+      <input class="search" id="l-q" placeholder="Search log…">
+      <span class="btn">Export CSV</span><span class="btn">Export JSONL</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 400px;gap:14px;min-height:0">
+      <div class="panel"><div class="scroll" id="l-list"></div></div>
+      <div class="panel detail scroll" id="l-detail"></div>
+    </div>
+  </div>
+
+  <!-- SETTINGS -->
+  <div class="view" id="v-settings" style="grid-template-columns:220px 1fr;gap:14px">
+    <div class="panel nav" id="s-nav"></div>
+    <div class="scroll" style="padding-right:4px"><div class="sgrid" id="s-body"></div></div>
+  </div>
+</div>
+
+<script>
+// Sample data only, documentation IP ranges / example domains.
+const procs = [
+  { name:"updater_x.exe", pid:9120, sub:"unsigned · %TEMP%", c:"var(--red)", m:[[ "1","Sus","var(--red)",90],["0","Unusual","var(--amber)",0],["0","Normal","var(--blue)",0]] },
+  { name:"powershell.exe", pid:6604, sub:"Microsoft Windows", c:"var(--amber)", m:[["0","Sus","var(--red)",0],["1","Unusual","var(--amber)",50],["1","Normal","var(--blue)",50]] },
+  { name:"svchost.exe", pid:"12 instances", sub:"Microsoft Windows · 9 services", c:"var(--blue)", m:[["1","Sus","var(--red)",8],["0","Unusual","var(--amber)",0],["58","Normal","var(--blue)",92]] },
+  { name:"firefox.exe", pid:5120, sub:"Mozilla Corporation", c:"var(--blue)", m:[["0","Sus","var(--red)",0],["0","Unusual","var(--amber)",0],["31","Normal","var(--blue)",100]] },
+];
+const dsts = [
+  { n:"203.0.113.77", s:"TCP 4444 · out", v:"SUS", cls:"sus", from:[0] },
+  { n:"198.51.100.9", s:"TCP 445 · in", v:"SUS", cls:"sus", from:[2] },
+  { n:"files.example.net", s:"TCP 443 · out", v:"UNUSUAL", cls:"un", from:[1] },
+  { n:"update.example.com", s:"TCP 443 · wuauserv", v:"12", cls:"", from:[2,1] },
+  { n:"192.168.1.1", s:"UDP 53 · Dnscache", v:"40", cls:"", from:[2,3,1] },
+  { n:"www.example.com", s:"TCP 443", v:"18", cls:"", from:[3] },
+  { n:"cdn.example.org", s:"TCP 443", v:"9", cls:"", from:[3] },
+  { n:"time.example.com", s:"UDP 123 · W32Time", v:"1", cls:"", from:[2] },
+];
+const flow = document.getElementById("flow");
+const P = [], D = [];
+procs.forEach((p, i) => {
+  const y = 40 + i * 136, el = document.createElement("div");
+  el.className = "card"; el.style.cssText = `left:30px;top:${y}px;--c:${p.c}`;
+  el.innerHTML = `<div class="t">${p.name}<span class="hatch"></span></div><div class="sub">PID ${p.pid} · ${p.sub}</div>` +
+    p.m.map(([n, l, c, w]) => `<div class="meter"><b>${n}</b><span>${l}</span><i style="--w:${w}%;--c:${c}"></i></div>`).join("");
+  flow.appendChild(el); P.push([280, y + 56]);
+});
+dsts.forEach((d, i) => {
+  const y = 40 + i * 68, el = document.createElement("div");
+  el.className = "dst " + d.cls; el.style.cssText = `left:520px;top:${y}px`;
+  el.innerHTML = `<span class="ico">${d.cls === "sus" ? "⚠" : "◎"}</span><div><div class="n">${d.n}</div><div class="s">${d.s}</div></div><span class="pill ${d.cls}">${d.v}</span>`;
+  flow.appendChild(el); D.push([520, y + 22]);
+});
+const links = document.getElementById("links");
+let s = "";
+dsts.forEach((d, j) => d.from.forEach(i => {
+  const [x1, y1] = P[i], [x2, y2] = D[j], col = d.cls === "sus" ? "#ff4d3d" : d.cls === "un" ? "#ffb547" : "#9fd8ff";
+  for (let k = 0; k < (d.cls ? 1 : 4); k++) {
+    const o = (k - 1.5) * 3;
+    s += `<path d="M${x1} ${y1 + o} C ${x1 + 130} ${y1 + o}, ${x2 - 130} ${y2 + o}, ${x2} ${y2 + o}" fill="none" stroke="${col}" stroke-opacity="${d.cls ? .9 : .28}" stroke-width="${d.cls ? 1.6 : 1}" ${d.cls ? `style="filter:drop-shadow(0 0 4px ${col})"` : ""}/>`;
+  }
+}));
+links.innerHTML = s;
+
+// Alert beams. Top ribbon: one strand per process, height = bytes/min (60 min).
+// Each beam = one alert: it leaves the ribbon at the alert's minute; fibre count / top width =
+// connections in the burst; it bends down and converges where depth = risk score (ruler on the left);
+// color = verdict (red SUS, amber UNUSUAL, blue = first contact with a new destination).
+// Hover a beam to see its card.
+(() => {
+  const side = document.getElementById("side"), c = document.getElementById("act"), card = document.getElementById("card");
+  const stip = document.getElementById("stip");
+  const W = side.clientWidth - 36, H = side.clientHeight - 48, r = devicePixelRatio || 1;
+  c.width = W * r; c.height = H * r; c.style.width = W + "px"; c.style.height = H + "px";
+  const g = c.getContext("2d"); g.scale(r, r);
+  const X0 = 64, X1 = W - 70, RY = 120, RT = 160, RB = H - 30;
+  const xAt = m => X0 + (m / 60) * (X1 - X0), riskY = v => RT + (v / 100) * (RB - RT);
+  const strands = [
+    ["svchost.exe", 1.3, 30], ["firefox.exe", 2.1, 26], ["Discord.exe", .7, 22], ["Spotify.exe", 3.0, 18], ["Code.exe", 1.8, 14],
+    ["OneDrive.exe", 2.6, 12], ["steam.exe", .4, 10], ["powershell.exe", 5.2, 4], ["node.exe", 4.1, 5], ["updater_x.exe", 6.0, 2],
+  ];
+  const alerts = [
+    { m: 6,  v: "NEW", proc: "Code.exe", conns: 2, risk: 12, dest: "marketplace.example.org", port: 443, cc: "US", t: "13:08:40",
+      rows: [["Signer", "Microsoft Corporation"], ["First seen", "now"], ["Received", "18 KB"]] },
+    { m: 12, v: "SUS", proc: "updater_x.exe", conns: 1, risk: 87, dest: "203.0.113.77", port: 4444, cc: "NL", t: "13:14:11",
+      rows: [["Signer", "none"], ["File location", "%TEMP%"], ["Sent (1 min)", "12.4 KB"]] },
+    { m: 21, v: "NEW", proc: "Discord.exe", conns: 6, risk: 20, dest: "voice-31.example.net", port: 50003, cc: "SG", t: "13:23:02",
+      rows: [["Signer", "Discord Inc."], ["Protocol", "UDP"], ["Received", "2.4 MB"]] },
+    { m: 27, v: "UNUSUAL", proc: "powershell.exe", conns: 3, risk: 48, dest: "files.example.net", port: 443, cc: "US", t: "13:29:22",
+      rows: [["Signer", "Microsoft Windows"], ["Parent", "cmd.exe"], ["Received", "1.2 MB"]] },
+    { m: 41, v: "SUS", proc: "svchost.exe · RemoteRegistry", conns: 14, risk: 72, dest: "198.51.100.9", port: 445, cc: "RU", t: "13:43:58", inbound: true,
+      rows: [["Direction", "inbound"], ["Service", "RemoteRegistry"], ["Attempts", "14"]] },
+    { m: 50, v: "UNUSUAL", proc: "node.exe", conns: 40, risk: 35, dest: "198.51.100.200", port: 9999, cc: "DE", t: "13:52:40",
+      rows: [["Signer", "OpenJS Foundation"], ["Protocol", "UDP"], ["Sent", "640 KB"]] },
+    { m: 55, v: "NEW", proc: "steam.exe", conns: 4, risk: 9, dest: "cdn.example.org", port: 443, cc: "US", t: "13:57:13",
+      rows: [["Signer", "Valve Corp."], ["First seen", "now"], ["Received", "92 KB"]] },
+  ];
+  const COL = { SUS: [255, 77, 61], UNUSUAL: [255, 181, 71], NEW: [127, 211, 255] };
+  const spikes = { "updater_x.exe": [12, 18], "powershell.exe": [27, 26], "svchost.exe": [41, 22], "node.exe": [50, 30] };
+  const strandY = (name, seed, amp, m) => {
+    const sp = spikes[name], bump = sp ? sp[1] * Math.exp(-((m - sp[0]) ** 2) / 6) : 0;
+    return RY - 10 - amp * 1.7 * (0.55 + 0.45 * Math.sin(m / 7 + seed) * Math.sin(m / 17 + seed * 2)) - bump;
+  };
+  const procY = (a) => { const s = strands.find(s => a.proc.startsWith(s[0])) || strands[0]; return strandY(s[0], s[1], s[2], a.m); };
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  // precompute fibres so hover redraw is stable
+  alerts.forEach(a => {
+    const x = xAt(a.m), n = 10 + Math.min(a.conns, 40) * 1.3, half = 6 + Math.min(a.conns, 40) * 1.6;
+    a.x = x; a.y0 = procY(a); a.yE = riskY(a.risk);
+    a.fib = Array.from({ length: Math.round(n) }, (_, k) => ({ sx: x - half + 2 * half * (k / (n - 1)) + (rnd() - .5) * 4, sy: a.y0 + (rnd() - .5) * 18, w: (rnd() - .5) * 10 }));
+  });
+  let hot = null, hotS = null;
+  const kbAt = (s, m) => Math.round((RY - 10 - strandY(s[0], s[1], s[2], m)) * 9); // mock: px above baseline -> KB/min
+  function draw() {
+    g.clearRect(0, 0, W, H);
+    // time axis + vertical guides
+    g.font = "9px Segoe UI"; g.fillStyle = "#8a9aab"; g.textAlign = "center";
+    [[0, "-60m"], [15, "-45m"], [30, "-30m"], [45, "-15m"], [60, "now"]].forEach(([m, l]) => {
+      g.fillText(l, xAt(m), 10); g.strokeStyle = "rgba(160,190,220,.06)"; g.beginPath(); g.moveTo(xAt(m), 18); g.lineTo(xAt(m), RY + 6); g.stroke(); });
+    g.textAlign = "left";
+    // risk ruler
+    g.strokeStyle = "rgba(160,190,220,.35)"; g.beginPath(); g.moveTo(30, RT); g.lineTo(30, RB); g.stroke();
+    for (let v = 0; v <= 100; v += 2.5) { const y = riskY(v), big = v % 25 === 0, mid = v % 5 === 0;
+      g.strokeStyle = `rgba(160,190,220,${big ? .5 : .2})`; g.beginPath(); g.moveTo(30, y); g.lineTo(30 + (big ? 10 : mid ? 6 : 3), y); g.stroke();
+      if (big) { g.fillStyle = "#8a9aab"; g.fillText(v, 4, y + 3); } }
+    g.save(); g.translate(14, RT - 14); g.fillStyle = "#8a9aab"; g.font = "8px Segoe UI"; g.fillText("RISK", -8, 0); g.restore();
+    // ribbon
+    g.globalCompositeOperation = "lighter";
+    strands.forEach(([name, seedS, amp], k) => { for (let d = 0; d < 3; d++) {
+      g.beginPath(); for (let m = 0; m <= 60; m += .5) { const y = strandY(name, seedS, amp, m) + (d - 1) * 2.2 * Math.sin(m / 5 + k); m ? g.lineTo(xAt(m), y) : g.moveTo(xAt(m), y); }
+      g.strokeStyle = `rgba(127,211,255,${hotS ? (hotS[0] === name ? .8 : .04) : spikes[name] ? .22 : .09})`; g.lineWidth = hotS && hotS[0] === name ? 1.2 : .8; g.stroke(); } });
+    // beams
+    alerts.forEach(a => {
+      const [R, G, B] = COL[a.v], dim = hot && hot !== a ? .35 : 1, h = a.yE - a.y0;
+      a.fib.forEach(f => {
+        const gr = g.createLinearGradient(0, a.y0, 0, a.yE);
+        gr.addColorStop(0, `rgba(${R},${G},${B},0)`); gr.addColorStop(.45, `rgba(${R},${G},${B},${.06 * dim})`); gr.addColorStop(1, `rgba(${R},${G},${B},${.5 * dim})`);
+        g.strokeStyle = gr; g.lineWidth = .8; g.beginPath(); g.moveTo(f.sx, f.sy);
+        g.bezierCurveTo(f.sx + f.w, f.sy + h * .55, a.x + (f.sx - a.x) * .12, a.yE - h * .2, a.x, a.yE); g.stroke(); });
+      const rg = g.createRadialGradient(a.x, a.yE, 0, a.x, a.yE, 16);
+      rg.addColorStop(0, `rgba(255,255,255,${.9 * dim})`); rg.addColorStop(.25, `rgba(${R},${G},${B},${.6 * dim})`); rg.addColorStop(1, `rgba(${R},${G},${B},0)`);
+      g.fillStyle = rg; g.fillRect(a.x - 16, a.yE - 16, 32, 32);
+    });
+    g.globalCompositeOperation = "source-over";
+    // labels: verdict tag on the ribbon, destination at the beam end
+    alerts.forEach(a => {
+      const [R, G, B] = COL[a.v], dim = hot && hot !== a ? .4 : 1;
+      g.globalAlpha = dim; g.font = "600 9px Segoe UI"; g.fillStyle = `rgb(${R},${G},${B})`; g.textAlign = "center";
+      if (a.v !== "NEW") g.fillText(a.v, a.x, 30);
+      const left = a.x > W * .55, tx = left ? a.x - 12 : a.x + 12; g.textAlign = left ? "right" : "left";
+      g.fillStyle = "#e8eef4"; g.font = "11px Segoe UI"; g.fillText(a.dest, tx, a.yE - 6);
+      g.fillStyle = "#8a9aab"; g.font = "8.5px Segoe UI"; g.fillText(`${a.proc.split(" ")[0]} · :${a.port} · ${a.conns} CONN${a.conns > 1 ? "S" : ""}`.toUpperCase(), tx, a.yE + 5);
+      g.fillStyle = "#5cc8ff"; g.fillText(a.t, tx, a.yE + 16);
+      g.globalAlpha = 1; g.textAlign = "left";
+    });
+  }
+  draw();
+  // hover: nearest beam (by its axis line) within 22 px
+  c.addEventListener("mousemove", ev => {
+    const b = c.getBoundingClientRect(), mx = ev.clientX - b.left, my = ev.clientY - b.top;
+    // ribbon hover: nearest process strand at this minute
+    const m = Math.max(0, Math.min(60, ((mx - X0) / (X1 - X0)) * 60));
+    if (my < RY + 8 && mx >= X0 && mx <= X1) {
+      let s = null, sd = 8; strands.forEach(st => { const d = Math.abs(strandY(st[0], st[1], st[2], m) - my); if (d < sd) { sd = d; s = st; } });
+      hot = null; card.style.display = "none";
+      if (s !== hotS) { hotS = s; draw(); }
+      if (hotS) { stip.style.display = "block"; stip.style.left = (mx + 30) + "px"; stip.style.top = (my + 60) + "px";
+        stip.innerHTML = `<b>${hotS[0]}</b><br>${kbAt(hotS, m)} KB/min · -${Math.round(60 - m)}m`; } else stip.style.display = "none";
+      return;
+    }
+    if (hotS) { hotS = null; stip.style.display = "none"; draw(); }
+    let best = null, bd = 22;
+    alerts.forEach(a => { if (my < a.y0 - 10 || my > a.yE + 20) return; const d = Math.abs(mx - a.x); if (d < bd) { bd = d; best = a; } });
+    if (best === hot) return; hot = best; draw();
+    if (!hot) { card.style.display = "none"; return; }
+    const title = { SUS: "Suspicious<br>connection", UNUSUAL: "Unusual<br>connection", NEW: "New<br>destination" }[hot.v];
+    card.innerHTML = `<div class="ttl">${title} <span>↗</span></div><div class="proc">${hot.proc} · ${hot.t}</div>` +
+      `<div class="row u"><span>${hot.inbound ? "From" : "Remote"}</span><b>${hot.dest}:${hot.port}</b></div>` +
+      hot.rows.map(([k, v]) => `<div class="row"><span>${k}</span><b>${v}</b></div>`).join("") +
+      `<div class="row ${hot.risk >= 60 ? "hi" : ""}"><span>Risk score</span><b>${hot.risk}</b></div>`;
+    card.style.borderColor = hot.v === "SUS" ? "rgba(255,77,61,.35)" : "";
+    card.style.display = "block";
+    const cx = hot.x > W * .55 ? hot.x + 18 - 262 - 40 : hot.x + 40, cy = Math.min(Math.max(hot.yE - 120, 40), H - 290);
+    card.style.left = (cx + 18) + "px"; card.style.top = (cy + 40) + "px";
+  });
+  c.addEventListener("mouseleave", () => { hot = null; hotS = null; card.style.display = "none"; stip.style.display = "none"; draw(); });
+})();
+
+
+// Events per second, last 60 s (glow bundles). Per type: one thin line per process fanned across the
+// min..max of that second's 100 ms buckets, additive blend so overlaps glow; crisp avg line on top.
+// Only the 3 busiest types get bundles; the rest stay thin lines so the low range does not tangle.
+(() => {
+  const W = 780, H = 150, X0 = 30, X1 = 640, Y0 = 34, Y1 = 128, MAXR = 60;
+  const ex = s => X0 + (s / 59) * (X1 - X0), ey = v => Y1 - (Math.min(v, MAXR) / MAXR) * (Y1 - Y0);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const burst = (s, at, h, w) => h * Math.exp(-((s - at) ** 2) / w);
+  const types = [
+    ["UDP send/recv", [92, 200, 255], s => 12 + rnd() * 5 + burst(s, 40, 34, 3), 6],
+    ["TCP connect",   [127, 211, 255], s => 6 + rnd() * 4 + burst(s, 18, 22, 2) + burst(s, 47, 10, 1.5), 5],
+    ["WFP 5156",      [61, 155, 224], s => 9 + rnd() * 4 + burst(s, 18, 14, 2) + burst(s, 40, 12, 3), 4],
+    ["DNS query",     [169, 227, 255], s => 3 + rnd() * 3 + burst(s, 18, 12, 1.5), 0],
+    ["TCP accept",    [47, 127, 214], s => 1 + rnd() * 2 + burst(s, 31, 6, 1), 0],
+    ["Process start", [111, 182, 232], s => (rnd() < .15 ? 2 : 0), 0],
+  ];
+  const lost = { 47: 12 };
+  const marks = [[18, "firefox.exe · burst", "#7fd3ff"], [40, "node.exe · 40 conns", "#ffb547"], [47, "12 events lost", "#ff4d3d"]];
+  const data = types.map(([, , f]) => Array.from({ length: 60 }, () => 0).map((_, s) => {
+    const avg = Math.round(f(s)), jit = 1 + avg * (0.15 + rnd() * 0.35);
+    return { avg, min: Math.max(0, avg - jit), max: avg + jit };
+  }));
+  const c = document.getElementById("eps"), r = devicePixelRatio || 1;
+  c.width = W * r; c.height = H * r; c.style.width = W + "px"; c.style.height = H + "px";
+  const g = c.getContext("2d"); g.scale(r, r);
+  const curve = pts => { g.moveTo(...pts[0]); for (let i = 1; i < pts.length; i++) {
+    const p0 = pts[i - 2] || pts[i - 1], p1 = pts[i - 1], p = pts[i], p2 = pts[i + 1] || p;
+    g.bezierCurveTo(p1[0] + (p[0] - p0[0]) / 6, p1[1] + (p[1] - p0[1]) / 6, p[0] - (p2[0] - p1[0]) / 6, p[1] - (p2[1] - p1[1]) / 6, p[0], p[1]); } };
+  // axes
+  g.font = "9px Segoe UI"; g.fillStyle = "#8a9aab"; g.strokeStyle = "rgba(160,190,220,.08)"; g.setLineDash([4, 6]);
+  for (let v = 0; v <= MAXR; v += 20) { g.beginPath(); g.moveTo(X0, ey(v)); g.lineTo(X1, ey(v)); g.stroke(); g.fillText(v, 4, ey(v) + 3); }
+  g.setLineDash([]); g.textAlign = "center";
+  [0, 15, 30, 45, 59].forEach(s => g.fillText(s === 59 ? "now" : `-${59 - s}s`, ex(s), H - 4)); g.textAlign = "left";
+  for (const s of Object.keys(lost)) { const x = ex(+s); g.fillStyle = "rgba(255,77,61,.14)"; g.fillRect(x - 6, Y0, 12, Y1 - Y0);
+    g.strokeStyle = "rgba(255,77,61,.7)"; g.beginPath(); g.moveTo(x, Y0); g.lineTo(x, Y1); g.stroke(); }
+  // thin types first, then bundles on top
+  g.globalCompositeOperation = "lighter";
+  data.forEach((row, k) => {
+    const [, rgb, , procs] = types[k];
+    if (procs) for (let p = 0; p < procs * 4; p++) {
+      const lane = p / (procs * 4 - 1) - .5, ph = p * .9 + k;
+      g.beginPath(); curve(row.map((d, s) => [ex(s), ey(d.avg + (lane * 2 + Math.sin(s / 4 + ph) * .35) * (d.max - d.min) / 2)]));
+      g.strokeStyle = `rgba(${rgb},${.07 + (p % 4 === 0 ? .06 : 0)})`; g.lineWidth = .8; g.stroke();
+    }
+    g.beginPath(); curve(row.map((d, s) => [ex(s), ey(d.avg)]));
+    if (procs) { g.shadowColor = `rgba(${rgb},.9)`; g.shadowBlur = 10; }
+    g.strokeStyle = `rgba(${rgb},${procs ? .6 : .3})`; g.lineWidth = procs ? 1.2 : .9; g.stroke(); g.shadowBlur = 0;
+  });
+  data.forEach(row => { const s = row.reduce((b, d, i) => d.avg > row[b].avg ? i : b, 0); if (row[s].avg < 20) return;
+    const x = ex(s), y = ey(row[s].avg), rg = g.createRadialGradient(x, y, 0, x, y, 22);
+    rg.addColorStop(0, "rgba(220,245,255,.5)"); rg.addColorStop(1, "rgba(92,200,255,0)"); g.fillStyle = rg; g.fillRect(x - 22, y - 22, 44, 44); });
+  g.globalCompositeOperation = "source-over";
+  // alert tags
+  g.font = "10px Segoe UI";
+  marks.forEach(([s, label, col], i) => { const x = ex(s), y = 10 + (i % 2) * 12;
+    g.strokeStyle = col; g.lineWidth = 1.1; g.strokeRect(x - 4, y - 7, 8, 8); g.fillStyle = col; g.fillRect(x - 2, y - 5, 4, 4);
+    g.fillStyle = "#c9d6e2"; g.fillText(label, x + 8, y + 1);
+    g.strokeStyle = "rgba(160,190,220,.22)"; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(x, y + 3); g.lineTo(x, Y1); g.stroke(); g.setLineDash([]); });
+  // legend with current values
+  types.forEach(([name, rgb, , procs], k) => { const y = Y0 + 4 + k * 17;
+    g.fillStyle = `rgba(${rgb},${procs ? 1 : .7})`; g.fillText(name, X1 + 16, y);
+    g.fillStyle = "#dfe8f1"; g.textAlign = "right"; g.fillText(data[k][59].avg + "/s", W - 4, y); g.textAlign = "left"; });
+  // hover: exact numbers
+  const tip = document.getElementById("eps-tip");
+  c.addEventListener("mousemove", ev => { const b = c.getBoundingClientRect(), x = (ev.clientX - b.left) * (W / b.width), s = Math.round(((x - X0) / (X1 - X0)) * 59);
+    if (s < 0 || s > 59) { tip.style.display = "none"; return; }
+    tip.textContent = `-${59 - s}s\n` + types.map(([n], k) => `${n}: ${data[k][s].avg}/s`).join("\n") + (lost[s] ? `\nEvents lost: ${lost[s]}` : "");
+    tip.style.display = "block"; tip.style.left = (x + 40) + "px"; });
+  c.addEventListener("mouseleave", () => tip.style.display = "none");
+})();
+
+// ================= Other tabs (mock data) =================
+(() => {
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const kb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
+  let seed = 3; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pick = a => a[Math.floor(rnd() * a.length)];
+
+  // ---- processes (identity) ----
+  const P = {
+    "updater_x.exe": { path: "C:\\Users\\user\\AppData\\Local\\Temp\\updater_x.exe", signer: "", parent: "cmd.exe ← explorer.exe", pid: 9120, tags: [["unsigned", "red"], ["new today", "blue"]], listen: [["0.0.0.0:51800", "TCP", "all interfaces"]] },
+    "powershell.exe": { path: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", signer: "Microsoft Windows", parent: "cmd.exe ← explorer.exe", pid: 6604, tags: [["LOLBin", "red"]], listen: [] },
+    "svchost.exe": { path: "C:\\Windows\\System32\\svchost.exe", signer: "Microsoft Windows", parent: "services.exe", pid: "12 instances", tags: [["system", ""]], listen: [["0.0.0.0:135", "TCP", "all interfaces"], ["0.0.0.0:445", "TCP", "all interfaces"], ["0.0.0.0:1900", "UDP", "all interfaces"], ["[::]:5357", "TCP", "all interfaces"]] },
+    "firefox.exe": { path: "C:\\Program Files\\Mozilla Firefox\\firefox.exe", signer: "Mozilla Corporation", parent: "explorer.exe", pid: 5120, tags: [], listen: [] },
+    "Discord.exe": { path: "C:\\Users\\user\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe", signer: "Discord Inc.", parent: "explorer.exe", pid: 4488, tags: [["trusted", ""]], listen: [] },
+    "Code.exe": { path: "C:\\Users\\user\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe", signer: "Microsoft Corporation", parent: "explorer.exe", pid: 3920, tags: [], listen: [["127.0.0.1:52110", "TCP", "localhost only"]] },
+    "node.exe": { path: "C:\\Program Files\\nodejs\\node.exe", signer: "OpenJS Foundation", parent: "Code.exe", pid: 7732, tags: [], listen: [["0.0.0.0:3000", "TCP", "all interfaces"]] },
+    "Spotify.exe": { path: "C:\\Users\\user\\AppData\\Roaming\\Spotify\\Spotify.exe", signer: "Spotify AB", parent: "explorer.exe", pid: 6020, tags: [], listen: [["0.0.0.0:57621", "UDP", "all interfaces"]] },
+    "steam.exe": { path: "C:\\Program Files (x86)\\Steam\\steam.exe", signer: "Valve Corp.", parent: "explorer.exe", pid: 2780, tags: [], listen: [["0.0.0.0:27036", "TCP", "all interfaces"]] },
+    "OneDrive.exe": { path: "C:\\Users\\user\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe", signer: "Microsoft Corporation", parent: "explorer.exe", pid: 5544, tags: [], listen: [] },
+    "MsMpEng.exe": { path: "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MsMpEng.exe", signer: "Microsoft Windows", parent: "services.exe", pid: 3300, tags: [["system", ""]], listen: [] },
+    "postgres.exe": { path: "C:\\Program Files\\PostgreSQL\\16\\bin\\postgres.exe", signer: "PostgreSQL Global Dev.", parent: "pg_ctl.exe", pid: 1720, tags: [], listen: [["127.0.0.1:5432", "TCP", "localhost only"]] },
+  };
+
+  // ---- connections ----
+  const fixed = [
+    { t: "14:02:11", v: "SUS", dir: "OUT", proto: "TCP", proc: "updater_x.exe", svc: "", local: "192.168.1.20:51344", remote: "203.0.113.77", dom: "", port: 4444, sent: 12700, recv: 220, score: 87, src: "ETW + snapshot",
+      why: [["Unsigned binary in temp folder", 40], ["Suspicious port 4444", 30], ["Raw IP, no DNS lookup", 17]] },
+    { t: "14:01:58", v: "SUS", dir: "IN", proto: "TCP", proc: "svchost.exe", svc: "RemoteRegistry", local: "192.168.1.20:445", remote: "198.51.100.9", dom: "", port: 445, sent: 3100, recv: 1800, score: 72, src: "ETW",
+      why: [["Inbound SMB from public internet", 50], ["Service rarely used (RemoteRegistry)", 22]] },
+    { t: "14:01:40", v: "UNUSUAL", dir: "OUT", proto: "UDP", proc: "node.exe", svc: "", local: "0.0.0.0:61022", remote: "198.51.100.200", dom: "", port: 9999, sent: 655000, recv: 0, score: 35, src: "ETW",
+      why: [["Uncommon port for this app", 20], ["40 connections in 10 s", 15]] },
+    { t: "14:01:22", v: "UNUSUAL", dir: "OUT", proto: "TCP", proc: "powershell.exe", svc: "", local: "192.168.1.20:51290", remote: "203.0.113.15", dom: "files.example.net", port: 443, sent: 90100, recv: 1260000, score: 48, src: "ETW + DNS",
+      why: [["LOLBin making outbound connection", 30], ["Parent is cmd.exe", 18]] },
+    { t: "14:00:58", v: "NEW", dir: "OUT", proto: "TCP", proc: "Code.exe", svc: "", local: "192.168.1.20:51281", remote: "198.51.100.60", dom: "marketplace.example.org", port: 443, sent: 2100, recv: 18400, score: 12, src: "ETW + DNS",
+      why: [["First contact with this destination", 12]] },
+    { t: "14:00:40", v: "WIN", dir: "OUT", proto: "ICMP", proc: "svchost.exe", svc: "NlaSvc", local: "192.168.1.20", remote: "192.168.1.1", dom: "", port: "—", sent: 64, recv: 64, score: 0, src: "WFP 5156", why: [] },
+  ];
+  const normals = [
+    ["firefox.exe", "", "APP", "TCP", ["www.example.com", "cdn.example.org", "fonts.example.com", "api.example.net"], 443],
+    ["Discord.exe", "", "APP", "UDP", ["voice-31.example.net", ""], 50003],
+    ["Spotify.exe", "", "APP", "TCP", ["audio.example.net"], 443],
+    ["svchost.exe", "wuauserv", "WIN", "TCP", ["update.example.com"], 443],
+    ["svchost.exe", "Dnscache", "WIN", "UDP", [""], 53],
+    ["svchost.exe", "W32Time", "WIN", "UDP", ["time.example.com"], 123],
+    ["MsMpEng.exe", "WinDefend", "WIN", "TCP", ["defs.example.com"], 443],
+    ["OneDrive.exe", "", "APP", "TCP", ["sync.example.com"], 443],
+    ["steam.exe", "", "APP", "TCP", ["store.example.org"], 443],
+    ["Code.exe", "", "APP", "TCP", ["api.example.org"], 443],
+    ["postgres.exe", "", "LOCAL", "TCP", [""], 5432],
+  ];
+  const conns = fixed.slice();
+  for (let i = 0; i < 70; i++) {
+    const [proc, svc, v, proto, doms, port] = pick(normals), d = pick(doms), mm = 59 - Math.floor(i * .8), ss = Math.floor(rnd() * 60);
+    const loc = v === "LOCAL";
+    conns.push({ t: `13:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`, v, dir: rnd() < .1 && !loc ? "IN" : "OUT", proto, proc, svc,
+      local: loc ? "127.0.0.1:" + (50000 + Math.floor(rnd() * 9000)) : (proto === "UDP" ? "0.0.0.0:" : "192.168.1.20:") + (50000 + Math.floor(rnd() * 9000)),
+      remote: loc ? "127.0.0.1" : port === 53 ? "192.168.1.1" : `${pick(["198.51.100", "203.0.113"])}.${Math.floor(rnd() * 250) + 2}`, dom: d, port,
+      sent: Math.floor(rnd() * 90000), recv: Math.floor(rnd() * 3e6), score: 0, src: pick(["ETW", "ETW + DNS", "snapshot"]), why: [] });
+  }
+  conns.forEach((c, i) => { c.id = i; c.pid = P[c.proc].pid; });
+
+  // ---- tab switching ----
+  const views = ["overview", "conns", "procs", "log", "settings"];
+  function show(v) {
+    views.forEach(x => $("v-" + x).classList.toggle("on", x === v));
+    document.querySelectorAll("[data-v]").forEach(el => el.classList.toggle("on", el.dataset.v === v));
+    if (v === "procs") drawProcChart();
+  }
+  document.querySelectorAll("[data-v]").forEach(el => el.addEventListener("click", () => show(el.dataset.v)));
+  const segs = id => $(id).querySelectorAll("span").forEach(s => s.addEventListener("click", () => {
+    $(id).querySelectorAll("span").forEach(x => x.classList.toggle("on", x === s)); $(id).dispatchEvent(new Event("change")); }));
+  const segVal = id => $(id).querySelector(".on").textContent;
+
+  // ================= CONNECTIONS =================
+  let cFilter = "All", cSel = 0;
+  const verdicts = [["All", ""], ["SUS", "sus"], ["UNUSUAL", "un"], ["NEW", "new"], ["APP", ""], ["WIN", ""]];
+  const vname = { All: "All", SUS: "Sus", UNUSUAL: "Unusual", NEW: "New", APP: "App", WIN: "Windows" };
+  function cRows() {
+    const q = $("c-q").value.toLowerCase(), dir = segVal("c-dir"), loop = $("c-loop").classList.contains("on");
+    return conns.filter(c => (cFilter === "All" || c.v === cFilter) && (dir === "All" || c.dir === dir.toUpperCase()) && !(loop && c.v === "LOCAL") &&
+      (!q || [c.proc, c.remote, c.dom, c.port, c.svc].join(" ").toLowerCase().includes(q)));
+  }
+  function renderConns() {
+    $("c-chips").innerHTML = verdicts.map(([v, cls]) => `<span class="chip ${cls} ${cFilter === v ? "on" : ""}" data-f="${v}">${vname[v]}<b>${v === "All" ? conns.length : conns.filter(c => c.v === v).length}</b></span>`).join("");
+    $("c-chips").querySelectorAll(".chip").forEach(el => el.onclick = () => { cFilter = el.dataset.f; renderConns(); });
+    const rows = cRows();
+    $("c-table").innerHTML = `<thead><tr><th>Time</th><th>Verdict</th><th>Dir</th><th>Proto</th><th>Process (PID)</th><th>Remote</th><th>Domain</th><th>Port</th><th>Sent / Recv</th><th>Signer</th><th>Reason</th></tr></thead><tbody>` +
+      rows.map(c => `<tr class="${c.v} ${c.id === cSel ? "sel" : ""}" data-id="${c.id}"><td>${c.t}</td><td><span class="v ${c.v}">${c.v}</span></td><td>${c.dir}</td><td>${c.proto}</td>
+        <td>${esc(c.proc)} <span class="mute">(${c.pid})</span>${c.svc ? ` <span class="mute">· ${c.svc}</span>` : ""}</td><td>${c.remote}</td><td>${c.dom || '<span class="mute">—</span>'}</td><td>${c.port}</td>
+        <td>${kb(c.sent)} <span class="mute">/</span> ${kb(c.recv)}</td><td>${P[c.proc].signer || '<span style="color:var(--red)">none</span>'}</td><td class="mute">${c.why.map(w => w[0]).join(" · ")}</td></tr>`).join("") + "</tbody>";
+    $("c-table").querySelectorAll("tbody tr").forEach(tr => tr.onclick = () => { cSel = +tr.dataset.id; renderConns(); });
+    renderConnDetail();
+    $("c-foot").innerHTML = `<span><b>${rows.length}</b> rows</span><span><b>38</b> events/s</span><span>Events lost <b style="color:var(--red)">12</b> (60 s)</span><span>WFP <b class="ok">active</b></span><span>RAM <b>14.2 MB</b></span>`;
+  }
+  function renderConnDetail() {
+    const c = conns[cSel], p = P[c.proc], title = { SUS: "Suspicious connection", UNUSUAL: "Unusual connection", NEW: "New destination" }[c.v] || "Connection";
+    $("c-detail").innerHTML = `<div class="h">${title}</div><div class="big" style="margin-top:8px">${esc(c.proc)}</div><div class="path">${esc(p.path)}</div>
+      <div style="margin:8px 0">${p.tags.map(([t, k]) => `<span class="tagx ${k}">${t}</span>`).join("")}</div>
+      <div class="kv"><span>${c.dir === "IN" ? "From" : "Remote"}</span><b>${c.remote}${c.port !== "—" ? ":" + c.port : ""}</b></div>
+      ${c.dom ? `<div class="kv"><span>Domain</span><b>${c.dom}</b></div>` : ""}
+      <div class="kv"><span>Local</span><b>${c.local}</b></div><div class="kv"><span>Signer</span><b style="${p.signer ? "" : "color:var(--red)"}">${p.signer || "none"}</b></div>
+      <div class="kv"><span>Parent</span><b>${p.parent}</b></div><div class="kv"><span>Sent / received</span><b>${kb(c.sent)} / ${kb(c.recv)}</b></div>
+      <div class="kv"><span>Seen by</span><b>${c.src}</b></div>
+      ${c.why.length ? `<div class="h sect">Why flagged · score ${c.score}</div>` + c.why.map(([t, w]) => `<div class="why"><span style="width:170px">${t}</span><i style="--w:${w * 2}%"></i><b>+${w}</b></div>`).join("") : `<div class="h sect">Verdict</div><div class="mute">${c.v === "WIN" ? "Known Windows component, signed by Microsoft." : c.v === "LOCAL" ? "Loopback only, never leaves this PC." : "Signed application, nothing unusual."}</div>`}
+      <div class="h sect">Actions</div><div class="btns"><span class="btn pri">Trust process</span><span class="btn">Trust destination</span><span class="btn">Open file location</span><span class="btn">Copy</span><span class="btn" data-goto="${c.proc}">Show process</span></div>`;
+    const g = $("c-detail").querySelector("[data-goto]"); g.onclick = () => { pSel = g.dataset.goto; renderProcs(); show("procs"); };
+  }
+  $("c-q").oninput = renderConns; segs("c-dir"); segs("c-mode"); $("c-dir").addEventListener("change", renderConns);
+  $("c-loop").onclick = () => { $("c-loop").classList.toggle("on"); renderConns(); };
+
+  // ================= PROCESSES =================
+  const rank = { SUS: 5, UNUSUAL: 4, NEW: 3, APP: 2, WIN: 1, LOCAL: 0 };
+  const procAgg = Object.keys(P).map(name => {
+    const cs = conns.filter(c => c.proc === name), worst = cs.reduce((w, c) => rank[c.v] > rank[w] ? c.v : w, "LOCAL");
+    return { name, cs, worst: cs.length ? worst : "APP", traffic: cs.reduce((s, c) => s + c.sent + c.recv, 0) };
+  });
+  let pSel = "updater_x.exe";
+  function renderProcs() {
+    const q = $("p-q").value.toLowerCase(), sort = segVal("p-sort");
+    const list = procAgg.filter(p => !q || p.name.toLowerCase().includes(q)).sort((a, b) =>
+      sort === "Risk" ? rank[b.worst] - rank[a.worst] || b.traffic - a.traffic : sort === "Traffic" ? b.traffic - a.traffic : a.name.localeCompare(b.name));
+    const maxT = Math.max(...procAgg.map(p => p.traffic));
+    $("p-table").innerHTML = `<thead><tr><th>Process</th><th>Conns</th><th>Traffic</th><th>Verdict</th></tr></thead><tbody>` + list.map(p =>
+      `<tr class="${p.worst} ${p.name === pSel ? "sel" : ""}" data-n="${p.name}"><td>${p.name}</td><td>${p.cs.length}</td>
+       <td><div style="width:90px;height:4px;border-radius:2px;background:rgba(255,255,255,.07)"><div style="width:${Math.max(3, p.traffic / maxT * 90)}px;height:4px;border-radius:2px;background:var(--blue);box-shadow:0 0 6px var(--blue)"></div></div></td>
+       <td><span class="v ${p.worst}">${p.worst}</span></td></tr>`).join("") + "</tbody>";
+    $("p-table").querySelectorAll("tbody tr").forEach(tr => tr.onclick = () => { pSel = tr.dataset.n; renderProcs(); drawProcChart(); });
+    const p = P[pSel], a = procAgg.find(x => x.name === pSel);
+    $("p-head").innerHTML = `<div style="display:flex;gap:14px;align-items:center"><div style="width:48px;height:48px;border-radius:12px;background:var(--glass2);border:1px solid var(--line);display:grid;place-items:center;font-size:20px;color:var(--blue)">${pSel[0].toUpperCase()}</div>
+      <div style="flex:1;min-width:0"><div class="big">${pSel} <span class="v ${a.worst}" style="vertical-align:middle">${a.worst}</span></div><div class="path">${esc(p.path)}</div>
+      <div style="margin-top:6px">${p.tags.map(([t, k]) => `<span class="tagx ${k}">${t}</span>`).join("")}<span class="tagx">PID ${p.pid}</span><span class="tagx">parent ${p.parent}</span><span class="tagx ${p.signer ? "" : "red"}">${p.signer || "no signature"}</span></div></div>
+      <div class="btns" style="margin:0"><span class="btn pri">Trust</span><span class="btn">Open location</span><span class="btn" title="Opens the browser with the file hash. Nothing is uploaded.">Look up hash ↗</span></div></div>`;
+    const dsts = {}; a.cs.forEach(c => { const k = (c.dom || c.remote) + ":" + c.port; (dsts[k] = dsts[k] || { k, c, n: 0, b: 0 }); dsts[k].n++; dsts[k].b += c.sent + c.recv; });
+    $("p-dst").innerHTML = `<thead><tr><th>Destination</th><th>Conns</th><th>Bytes</th><th>Last</th></tr></thead><tbody>` +
+      Object.values(dsts).sort((x, y) => rank[y.c.v] - rank[x.c.v] || y.b - x.b).map(d => `<tr class="${d.c.v}"><td>${d.k}</td><td>${d.n}</td><td>${kb(d.b)}</td><td class="mute">${d.c.t}</td></tr>`).join("") + "</tbody>";
+    $("p-listen").innerHTML = `<thead><tr><th>Local</th><th>Proto</th><th>Open to</th></tr></thead><tbody>` + (p.listen.length ? p.listen.map(([l, pr, to]) =>
+      `<tr class="${to.startsWith("all") && !p.signer ? "SUS" : ""}"><td>${l}</td><td>${pr}</td><td>${to.startsWith("all") ? `<span style="color:var(--amber)">⚠ ${to}</span>` : `<span class="mute">${to}</span>`}</td></tr>`).join("")
+      : `<tr><td colspan="3" class="mute">Not listening on any port</td></tr>`) + "</tbody>";
+  }
+  function drawProcChart() {
+    const c = $("p-chart"), W = c.parentElement.clientWidth - 36, H = 140, r = devicePixelRatio || 1;
+    if (W <= 0) return;
+    c.width = W * r; c.height = H * r; c.style.width = W + "px"; c.style.height = H + "px";
+    const g = c.getContext("2d"); g.scale(r, r);
+    let s = pSel.length * 7; const rr = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    const spike = { "updater_x.exe": 48, "powershell.exe": 33, "node.exe": 10 }[pSel];
+    const recv = [], sent = [];
+    for (let m = 0; m < 60; m++) { const b = .3 + .5 * Math.abs(Math.sin(m / 9 + s)) + rr() * .2, sp = spike !== undefined ? Math.exp(-((m - spike) ** 2) / 4) * 1.4 : 0; recv.push(b + sp * .4); sent.push(b * .35 + sp); }
+    const max = Math.max(...recv, ...sent) * 1.1, x = i => 34 + i / 59 * (W - 44), y = v => H - 22 - v / max * (H - 32);
+    g.font = "9px Segoe UI"; g.fillStyle = "#8a9aab"; g.strokeStyle = "rgba(160,190,220,.08)"; g.setLineDash([4, 6]);
+    [0, .5, 1].forEach(f => { g.beginPath(); g.moveTo(34, y(max * f)); g.lineTo(W - 10, y(max * f)); g.stroke(); });
+    g.setLineDash([]); g.textAlign = "center"; [[0, "-60m"], [30, "-30m"], [59, "now"]].forEach(([i, l]) => g.fillText(l, x(i), H - 6)); g.textAlign = "left";
+    [[recv, "92,200,255"], [sent, "255,178,122"]].forEach(([d, col]) => {
+      const grad = g.createLinearGradient(0, 10, 0, H - 22); grad.addColorStop(0, `rgba(${col},.32)`); grad.addColorStop(1, `rgba(${col},0)`);
+      g.beginPath(); g.moveTo(x(0), y(0)); d.forEach((v, i) => g.lineTo(x(i), y(v))); g.lineTo(x(59), y(0)); g.fillStyle = grad; g.fill();
+      g.beginPath(); d.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v))); g.strokeStyle = `rgb(${col})`; g.shadowColor = `rgba(${col},.8)`; g.shadowBlur = 8; g.lineWidth = 1.3; g.stroke(); g.shadowBlur = 0;
+    });
+  }
+  $("p-q").oninput = renderProcs; segs("p-sort"); $("p-sort").addEventListener("change", renderProcs);
+
+  // ================= LOG =================
+  const LT = { ALERT: ["#ff4d3d", "Alerts"], NEW: ["#5cc8ff", "New destinations"], TRUST: ["#4fd1a1", "Trust changes"], CAPTURE: ["#ffb547", "Capture health"] };
+  const logs = [
+    ["Today", "14:02:11", "ALERT", "SUS · updater_x.exe → 203.0.113.77:4444", 0],
+    ["Today", "14:01:58", "ALERT", "SUS · 198.51.100.9 → svchost (RemoteRegistry) :445 inbound", 1],
+    ["Today", "14:01:40", "ALERT", "UNUSUAL · node.exe → 198.51.100.200:9999 UDP burst (40)", 2],
+    ["Today", "14:01:22", "ALERT", "UNUSUAL · powershell.exe → files.example.net", 3],
+    ["Today", "14:00:58", "NEW", "Code.exe first contact · marketplace.example.org", 4],
+    ["Today", "13:59:47", "CAPTURE", "12 events lost · ETW buffer full for 1 s", null],
+    ["Today", "13:57:13", "NEW", "steam.exe first contact · cdn.example.org", null],
+    ["Today", "12:58:03", "TRUST", "Discord.exe added to trusted list (by you)", null],
+    ["Today", "09:12:40", "CAPTURE", "Capture started · ETW + WFP audit on", null],
+    ["Yesterday", "22:41:05", "ALERT", "UNUSUAL · rundll32.exe → 203.0.113.201:8080", null],
+    ["Yesterday", "18:03:19", "NEW", "firefox.exe first contact · new-site.example.com", null],
+    ["Yesterday", "17:30:00", "CAPTURE", "WFP audit policy restored on exit", null],
+    ["Yesterday", "09:05:51", "CAPTURE", "Capture started · ETW + WFP audit on", null],
+  ].map(([day, t, type, msg, conn], i) => ({ i, day, t, type, msg, conn }));
+  const lOn = new Set(["ALERT", "NEW", "CAPTURE", "TRUST"]); let lSel = 0;
+  function renderLog() {
+    $("l-chips").innerHTML = Object.entries(LT).map(([k, [c, n]]) => `<span class="chip ${lOn.has(k) ? "on" : ""}" data-k="${k}"><span style="color:${c}">●</span> ${n}<b>${logs.filter(l => l.type === k).length}</b></span>`).join("");
+    $("l-chips").querySelectorAll(".chip").forEach(el => el.onclick = () => { lOn.has(el.dataset.k) ? lOn.delete(el.dataset.k) : lOn.add(el.dataset.k); renderLog(); });
+    const q = $("l-q").value.toLowerCase(); let day = "";
+    $("l-list").innerHTML = logs.filter(l => lOn.has(l.type) && (!q || l.msg.toLowerCase().includes(q))).map(l => {
+      const hd = l.day !== day ? `<div class="day">${(day = l.day)}</div>` : "", [c] = LT[l.type];
+      const lab = l.type === "ALERT" ? l.msg.split(" · ")[0] : l.type, col = lab === "UNUSUAL" ? "#ffb547" : c;
+      return hd + `<div class="logrow ${l.i === lSel ? "sel" : ""}" data-i="${l.i}"><span class="lt" style="color:${col}">● ${lab}</span><span>${esc(l.type === "ALERT" ? l.msg.split(" · ").slice(1).join(" · ") : l.msg)}</span><span class="tm">${l.t}</span></div>`;
+    }).join("") || `<div class="mute" style="padding:20px">Nothing matches.</div>`;
+    $("l-list").querySelectorAll(".logrow").forEach(el => el.onclick = () => { lSel = +el.dataset.i; renderLog(); });
+    const l = logs[lSel], c = l.conn !== null ? conns[l.conn] : null;
+    const raw = c ? { ts: `2026-12-14T${l.t}+07:00`, type: "alert", verdict: c.v, score: c.score, pid: c.pid, process: c.proc, dir: c.dir, proto: c.proto, local: c.local, remote: c.remote + ":" + c.port, domain: c.dom || null, reasons: c.why.map(w => w[0]) }
+      : { ts: `2026-12-14T${l.t}+07:00`, type: l.type.toLowerCase(), message: l.msg };
+    $("l-detail").innerHTML = `<div class="h">Entry</div><div class="big" style="margin:8px 0 10px;font-size:14px">${esc(l.msg)}</div>
+      <div class="kv"><span>Type</span><b>${LT[l.type][1]}</b></div><div class="kv"><span>Time</span><b>${l.day} ${l.t}</b></div>
+      ${c ? `<div class="kv"><span>Process</span><b>${c.proc} (${c.pid})</b></div><div class="kv"><span>Score</span><b>${c.score}</b></div>` : ""}
+      <div class="h sect">Raw record (JSONL)</div><pre class="raw">${esc(JSON.stringify(raw, null, 2))}</pre>
+      <div class="btns">${c ? `<span class="btn pri" id="l-goto">Show in Connections</span>` : ""}<span class="btn">Copy JSON</span></div>
+      <div class="h sect">Log file</div><div class="mute">%LOCALAPPDATA%\\NetWatch\\logs · 4.2 MB · kept 30 days</div>`;
+    if (c) $("l-goto").onclick = () => { cSel = c.id; cFilter = "All"; renderConns(); show("conns"); };
+  }
+  $("l-q").oninput = renderLog; segs("l-range");
+
+  // ================= SETTINGS =================
+  const sw = on => `<span class="sw ${on ? "on" : ""}"></span>`;
+  const S = [
+    ["General", `<div class="kv"><span>Language</span><select class="sel"><option>English</option><option>Bahasa Indonesia</option></select></div>
+      <div class="kv"><span>Theme</span><div class="seg"><span>System</span><span>Light</span><span class="on">Dark</span></div></div>
+      <div class="kv"><span>Start with Windows</span>${sw(false)}</div><div class="kv"><span>Close button minimizes to tray</span>${sw(true)}</div>`],
+    ["Detection rules", `<div class="kv"><span>Suspicious from score</span><span><input type="range" min="0" max="100" value="60" oninput="this.nextElementSibling.textContent=this.value"> <b>60</b></span></div>
+      <div class="kv"><span>Unusual from score</span><span><input type="range" min="0" max="100" value="30" oninput="this.nextElementSibling.textContent=this.value"> <b>30</b></span></div>
+      <div class="kv"><span>Flag first contact with new destinations</span>${sw(true)}</div>
+      <div class="btns"><span class="btn">Edit rule weights (rules.toml)</span></div><div class="note2">Thresholds re-classify live. Weights stay in TOML for power users.</div>`],
+    ["Trusted list", `<div class="toolbar" style="margin:0 0 6px"><div class="seg"><span class="on">Processes 14</span><span>Destinations 6</span></div></div>
+      <div class="kv"><span>Discord.exe · Discord Inc.</span><span class="btn">Remove</span></div><div class="kv"><span>steam.exe · Valve Corp.</span><span class="btn">Remove</span></div>
+      <div class="kv"><span>Spotify.exe · Spotify AB</span><span class="btn">Remove</span></div><div class="note2">Trust matches path + signer, so a renamed copy elsewhere is still flagged.</div>`],
+    ["Capture", `<div class="kv"><span>ETW kernel network</span><b class="ok">● running</b></div><div class="kv"><span>DNS client cache</span><b class="ok">● running</b></div>
+      <div class="kv"><span>WFP audit (ICMP / raw sockets)</span>${sw(true)}</div><div class="kv"><span>Restore audit policy on exit</span>${sw(true)}</div>
+      <div class="note2">WFP audit changes the Windows audit policy, so it is a visible switch here and is reverted on exit.</div>`],
+    ["Notifications", `<div class="kv"><span>Toast on Suspicious</span>${sw(true)}</div><div class="kv"><span>Toast on Unusual</span>${sw(false)}</div>
+      <div class="kv"><span>Toast when events are lost</span>${sw(true)}</div><div class="kv"><span>Quiet hours</span><b>23:00 – 07:00</b></div>`],
+    ["Data & performance", `<div class="kv"><span>Keep log</span><select class="sel"><option>7 days</option><option selected>30 days</option><option>90 days</option></select></div>
+      <div class="kv"><span>Dashboard effects</span><div class="seg"><span class="on">Auto</span><span>Full</span><span>Simple</span></div></div>
+      <div class="kv"><span>Free the renderer when the window is hidden</span>${sw(true)}</div>
+      <div class="btns"><span class="btn">Open log folder</span><span class="btn">Reset learned state…</span></div><div class="note2">Simple = no glow (no GPU or Remote Desktop). Auto picks it for you.</div>`],
+    ["About", `<div class="kv"><span>Version</span><b>0.1.0</b></div><div class="kv"><span>Data sent anywhere</span><b class="ok">nothing — 100% local</b></div><div class="btns"><span class="btn">Licenses</span></div>`],
+  ];
+  $("s-nav").innerHTML = `<div class="h" style="padding:4px 12px 10px">Settings</div>` + S.map(([n], i) => `<div class="${i ? "" : "on"}" data-i="${i}">${n}</div>`).join("");
+  $("s-body").innerHTML = S.map(([n, body], i) => `<div class="panel" id="s-${i}"><div class="h" style="margin-bottom:8px">${n}</div>${body}</div>`).join("");
+  $("s-nav").querySelectorAll("[data-i]").forEach(el => el.onclick = () => { $("s-nav").querySelectorAll("[data-i]").forEach(x => x.classList.toggle("on", x === el)); $("s-" + el.dataset.i).scrollIntoView({ behavior: "smooth", block: "start" }); });
+  $("s-body").querySelectorAll(".sw").forEach(el => el.onclick = () => el.classList.toggle("on"));
+  $("s-body").querySelectorAll(".seg").forEach(sg => sg.querySelectorAll("span").forEach(s => s.onclick = () => sg.querySelectorAll("span").forEach(x => x.classList.toggle("on", x === s))));
+
+  renderConns(); renderProcs(); renderLog();
+  const hash = location.hash.slice(1); if (views.includes(hash)) show(hash);
+})();
+</script>
+</body>
+</html>

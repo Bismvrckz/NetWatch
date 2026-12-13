@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetWatch — wireframes</title>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0; padding:32px; background:#e9e9e6; font:12px "Segoe UI", system-ui, sans-serif; color:#333; }
+  h2 { font-size:15px; margin:36px 0 10px; } h2 small { font-weight:400; color:#777; margin-left:8px; }
+  .frame { width:1200px; height:740px; background:#fafaf8; border:2px solid #444; border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .top { display:flex; align-items:center; gap:10px; height:34px; }
+  .logo { font-size:13px; letter-spacing:1px; } .logo b { font-weight:700; }
+  .tabs { margin:0 auto; display:flex; gap:4px; border:1.5px solid #999; border-radius:8px; padding:3px; }
+  .tabs span { padding:5px 16px; border-radius:6px; color:#777; } .tabs .on { background:#ddd; color:#222; font-weight:600; }
+  .ic { width:30px; height:30px; border:1.5px solid #999; border-radius:7px; display:grid; place-items:center; color:#777; }
+  .box { border:1.5px dashed #888; border-radius:8px; padding:10px; position:relative; background:#fff; overflow:hidden; }
+  .lbl { font-size:10px; letter-spacing:1.2px; text-transform:uppercase; color:#888; margin-bottom:8px; }
+  .note { position:absolute; right:8px; top:8px; background:#fff4b8; border:1px solid #e0cc6a; color:#6b5a00; font-size:10.5px; padding:4px 7px; border-radius:4px; max-width:260px; line-height:1.35; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .chip { border:1.5px solid #999; border-radius:14px; padding:3px 10px; white-space:nowrap; } .chip.on { background:#333; color:#fff; border-color:#333; }
+  .input { flex:1; border:1.5px solid #999; border-radius:6px; padding:5px 10px; color:#999; }
+  .btn { border:1.5px solid #666; border-radius:6px; padding:4px 10px; white-space:nowrap; }
+  .bar { height:8px; background:#ddd; border-radius:4px; } .line { height:7px; background:#e2e2e2; border-radius:3px; margin:6px 0; }
+  table { width:100%; border-collapse:collapse; } th { text-align:left; font-weight:600; color:#666; font-size:11px; padding:5px 6px; border-bottom:1.5px solid #bbb; }
+  td { padding:6px; border-bottom:1px solid #eee; color:#555; white-space:nowrap; } tr.sel td { background:#ececec; } tr.sus td:first-child { border-left:3px solid #c33; } tr.un td:first-child { border-left:3px solid #c90; }
+  .kv { display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px solid #eee; } .kv span { color:#888; }
+  .tag { display:inline-block; border:1px solid #aaa; border-radius:4px; padding:1px 6px; font-size:10.5px; margin:2px 3px 2px 0; }
+  .ph { background:repeating-linear-gradient(135deg,#f1f1ee 0 8px,#e8e8e4 8px 16px); border-radius:6px; display:grid; place-items:center; color:#888; }
+  .grid { flex:1; display:grid; gap:10px; min-height:0; }
+  .status { color:#888; font-size:11px; }
+</style>
+</head>
+<body>
+<p style="max-width:900px;line-height:1.5">Wireframes for the other tabs. Grey = structure only; yellow notes = why the section is there. Visual style later follows the Overview mockup. <b>No blocking</b> anywhere: NetWatch watches, it never blocks (non-goal in README).</p>
+
+<!-- ============ CONNECTIONS ============ -->
+<h2>Connections <small>every connection, live or history — the "nothing slips" view</small></h2>
+<div class="frame">
+  <div class="top"><span class="logo"><b>NET</b>WATCH</span><div class="tabs"><span>Overview</span><span class="on">Connections</span><span>Processes</span><span>Log</span></div><span class="ic">⏸</span><span class="ic">☾</span><span class="ic">⚙</span></div>
+  <div class="row">
+    <span class="chip on">All 214</span><span class="chip">Sus 2</span><span class="chip">Unusual 5</span><span class="chip">New 3</span><span class="chip">Windows 131</span><span class="chip">App 76</span>
+    <span class="btn">Live ▾</span><span class="btn">In / Out ▾</span><span class="btn">TCP UDP ICMP ▾</span>
+    <span class="input">Search process, IP, domain, port…</span><span class="chip">Hide loopback</span><span class="btn">Columns ▾</span>
+  </div>
+  <div class="grid" style="grid-template-columns:1fr 330px">
+    <div class="box" style="padding:0">
+      <table>
+        <tr><th>Time</th><th>Verdict</th><th>Dir</th><th>Proto</th><th>Process (PID)</th><th>Remote</th><th>Domain</th><th>Port</th><th>Sent/Recv</th><th>Signer</th><th>Reason</th></tr>
+        <tr class="sus sel"><td>14:02:11</td><td>SUS</td><td>OUT</td><td>TCP</td><td>updater_x.exe (9120)</td><td>203.0.113.77</td><td>—</td><td>4444</td><td>12 KB / 220 B</td><td>none</td><td>odd port · unsigned · %TEMP%</td></tr>
+        <tr class="sus"><td>14:01:58</td><td>SUS</td><td>IN</td><td>TCP</td><td>svchost.exe (1408)</td><td>198.51.100.9</td><td>—</td><td>445</td><td>3 KB / 2 KB</td><td>Microsoft</td><td>SMB from public IP</td></tr>
+        <tr class="un"><td>14:01:22</td><td>UNUSUAL</td><td>OUT</td><td>TCP</td><td>powershell.exe (6604)</td><td>203.0.113.15</td><td>files.example.net</td><td>443</td><td>88 KB / 1.2 MB</td><td>Microsoft</td><td>LOLBin download</td></tr>
+        <tr><td>14:01:20</td><td>APP</td><td>OUT</td><td>TCP</td><td>firefox.exe (5120)</td><td>198.51.100.34</td><td>www.example.com</td><td>443</td><td>4 KB / 310 KB</td><td>Mozilla</td><td></td></tr>
+        <tr><td>14:01:12</td><td>WIN</td><td>OUT</td><td>TCP</td><td>svchost.exe (2212)</td><td>203.0.113.40</td><td>update.example.com</td><td>443</td><td>6 KB / 4 MB</td><td>Microsoft</td><td></td></tr>
+        <tr><td colspan="11" style="color:#aaa">… virtual list, thousands of rows, sorted by any column</td></tr>
+      </table>
+      <div class="note" style="top:auto;bottom:8px">Same table as today (virtual ListView, native = fast). Row color = verdict. Right-click: copy, open file location, whitelist.</div>
+    </div>
+    <div class="box">
+      <div class="lbl">Selected connection</div>
+      <b style="font-size:14px">updater_x.exe</b><div style="color:#888;margin:2px 0 8px">C:\Users\…\AppData\Local\Temp\updater_x.exe</div>
+      <div class="kv"><span>Remote</span>203.0.113.77:4444</div><div class="kv"><span>Signer</span>none</div><div class="kv"><span>Parent</span>explorer.exe → cmd.exe</div><div class="kv"><span>First seen</span>14:02:11 (12 s)</div><div class="kv"><span>Source</span>ETW + snapshot</div>
+      <div class="lbl" style="margin-top:12px">Why flagged (score 87)</div>
+      <div class="kv"><span>Unsigned in temp dir</span>+40</div><div class="kv"><span>Suspicious port 4444</span>+30</div><div class="kv"><span>Raw IP, no DNS</span>+17</div>
+      <div class="lbl" style="margin-top:12px">Actions</div>
+      <div class="row" style="flex-wrap:wrap"><span class="btn">Trust process</span><span class="btn">Trust destination</span><span class="btn">Open location</span><span class="btn">Copy</span></div>
+      <div class="note" style="position:static;margin-top:10px;max-width:none">Detail drawer: answers "why is this sus?" with the actual rule weights, so the user can decide to trust it.</div>
+    </div>
+  </div>
+  <div class="status">214 rows · 38 ev/s · Events lost 0 · WFP active · RAM 14 MB</div>
+</div>
+
+<!-- ============ PROCESSES ============ -->
+<h2>Processes <small>who talks to the network — grouped per program</small></h2>
+<div class="frame">
+  <div class="top"><span class="logo"><b>NET</b>WATCH</span><div class="tabs"><span>Overview</span><span>Connections</span><span class="on">Processes</span><span>Log</span></div><span class="ic">⏸</span><span class="ic">☾</span><span class="ic">⚙</span></div>
+  <div class="grid" style="grid-template-columns:360px 1fr">
+    <div class="box">
+      <div class="row" style="margin-bottom:8px"><span class="input">Filter processes…</span><span class="btn">Sort: risk ▾</span></div>
+      <table>
+        <tr><th>Process</th><th>Conns</th><th>Traffic 60m</th><th>Verdict</th></tr>
+        <tr class="sus sel"><td>updater_x.exe</td><td>1</td><td><div class="bar" style="width:20px"></div></td><td>SUS</td></tr>
+        <tr class="un"><td>powershell.exe</td><td>2</td><td><div class="bar" style="width:50px"></div></td><td>UNUSUAL</td></tr>
+        <tr><td>svchost.exe ×12</td><td>59</td><td><div class="bar" style="width:90px"></div></td><td>WIN</td></tr>
+        <tr><td>firefox.exe</td><td>31</td><td><div class="bar" style="width:110px"></div></td><td>APP</td></tr>
+        <tr><td>Discord.exe</td><td>8</td><td><div class="bar" style="width:70px"></div></td><td>APP</td></tr>
+        <tr><td colspan="4" style="color:#aaa">…</td></tr>
+      </table>
+      <div class="note" style="top:auto;bottom:8px">One row per program (svchost grouped, expandable to services). Sorted by risk first so bad ones float up.</div>
+    </div>
+    <div class="grid" style="grid-template-rows:auto 150px 1fr">
+      <div class="box">
+        <div class="row"><div class="ph" style="width:44px;height:44px">icon</div><div><b style="font-size:15px">updater_x.exe</b> <span class="tag">unsigned</span><span class="tag">new today</span><div style="color:#888">C:\Users\…\AppData\Local\Temp\updater_x.exe · PID 9120 · parent cmd.exe ← explorer.exe</div></div>
+          <span style="margin-left:auto" class="row"><span class="btn">Trust</span><span class="btn">Open location</span><span class="btn">VirusTotal hash ↗</span></span></div>
+        <div class="note" style="top:auto;bottom:6px">Identity first: path, signature, parent chain — the things that decide trust.</div>
+      </div>
+      <div class="box"><div class="lbl">Traffic · last 60 min (sent / received)</div><div class="ph" style="height:96px">area chart · same style as Overview ribbon</div></div>
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div class="box"><div class="lbl">Destinations of this process</div>
+          <table><tr><th>Remote</th><th>Port</th><th>Conns</th><th>Bytes</th><th>First seen</th></tr>
+          <tr class="sus"><td>203.0.113.77</td><td>4444</td><td>1</td><td>12 KB</td><td>14:02</td></tr><tr><td colspan="5" style="color:#aaa">…</td></tr></table></div>
+        <div class="box"><div class="lbl">Listening ports</div>
+          <table><tr><th>Local</th><th>Proto</th><th>Open to</th></tr><tr><td>0.0.0.0:51800</td><td>TCP</td><td>all interfaces ⚠</td></tr></table>
+          <div class="note" style="top:auto;bottom:8px">Inbound side: ports this program opened. "All interfaces" + unsigned = classic backdoor sign.</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ LOG ============ -->
+<h2>Log <small>what happened while you were not looking (the JSONL log, readable)</small></h2>
+<div class="frame">
+  <div class="top"><span class="logo"><b>NET</b>WATCH</span><div class="tabs"><span>Overview</span><span>Connections</span><span>Processes</span><span class="on">Log</span></div><span class="ic">⏸</span><span class="ic">☾</span><span class="ic">⚙</span></div>
+  <div class="row">
+    <span class="chip on">Alerts</span><span class="chip on">New destinations</span><span class="chip">Trust changes</span><span class="chip on">Capture health</span><span class="chip">All connections</span>
+    <span class="btn">Today ▾</span><span class="input">Search…</span><span class="btn">Export CSV / JSONL</span>
+  </div>
+  <div class="grid" style="grid-template-columns:1fr 380px">
+    <div class="box">
+      <div class="lbl">Today</div>
+      <div class="kv"><b style="color:#c33">● SUS</b>&nbsp; updater_x.exe → 203.0.113.77:4444 <span style="margin-left:auto">14:02:11</span></div>
+      <div class="kv"><b style="color:#c33">● SUS</b>&nbsp; 198.51.100.9 → svchost (RemoteRegistry) :445 inbound <span style="margin-left:auto">14:01:58</span></div>
+      <div class="kv"><b style="color:#c90">● UNUSUAL</b>&nbsp; powershell.exe → files.example.net <span style="margin-left:auto">14:01:22</span></div>
+      <div class="kv"><b style="color:#888">● CAPTURE</b>&nbsp; 12 events lost (ETW buffer full) <span style="margin-left:auto">13:59:47</span></div>
+      <div class="kv"><b style="color:#38a">● NEW</b>&nbsp; Code.exe first contact marketplace.example.org <span style="margin-left:auto">13:08:40</span></div>
+      <div class="kv"><b style="color:#3a6">● TRUST</b>&nbsp; Discord.exe added to whitelist (by you) <span style="margin-left:auto">12:58:03</span></div>
+      <div class="lbl" style="margin-top:14px">Yesterday</div><div class="line" style="width:80%"></div><div class="line" style="width:65%"></div><div class="line" style="width:72%"></div>
+      <div class="note" style="top:auto;bottom:8px">Events, not raw connections (that's the Connections tab in History mode). Capture-health entries prove nothing slipped — or show when something might have.</div>
+    </div>
+    <div class="box">
+      <div class="lbl">Entry detail</div>
+      <div class="kv"><span>Type</span>alert</div><div class="kv"><span>Verdict</span>SUS (87)</div><div class="kv"><span>Process</span>updater_x.exe</div><div class="kv"><span>Reasons</span>3</div>
+      <div class="lbl" style="margin-top:12px">Raw record</div>
+      <div class="ph" style="height:150px;font-family:Consolas,monospace">{ "ts": …, "pid": 9120, … }</div>
+      <div class="row" style="margin-top:10px"><span class="btn">Show in Connections</span><span class="btn">Copy JSON</span></div>
+      <div class="lbl" style="margin-top:14px">Log file</div>
+      <div style="color:#888">%LOCALAPPDATA%\NetWatch\logs · 4.2 MB · keeps 30 days</div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ SETTINGS ============ -->
+<h2>Settings <small>opened from ⚙ — not a main tab</small></h2>
+<div class="frame">
+  <div class="top"><span class="logo"><b>NET</b>WATCH</span><div class="tabs"><span>Overview</span><span>Connections</span><span>Processes</span><span>Log</span></div><span class="ic">⏸</span><span class="ic">☾</span><span class="ic" style="background:#ddd">⚙</span></div>
+  <div class="grid" style="grid-template-columns:200px 1fr">
+    <div class="box">
+      <div class="kv"><b>General</b></div><div class="kv">Detection rules</div><div class="kv">Trusted list</div><div class="kv">Capture</div><div class="kv">Notifications</div><div class="kv">Data &amp; log</div><div class="kv">Performance</div><div class="kv">About</div>
+    </div>
+    <div class="grid" style="grid-template-columns:1fr 1fr;grid-auto-rows:min-content">
+      <div class="box"><div class="lbl">General</div>
+        <div class="kv"><span>Language</span><span class="btn">English ▾</span></div>
+        <div class="kv"><span>Theme</span><span class="row"><span class="chip">System</span><span class="chip">Light</span><span class="chip on">Dark</span></span></div>
+        <div class="kv"><span>Start with Windows</span><span class="chip">Off</span></div>
+        <div class="kv"><span>Close button</span><span class="btn">Minimize to tray ▾</span></div></div>
+      <div class="box"><div class="lbl">Detection rules</div>
+        <div class="kv"><span>Suspicious from score</span><span>60 ━━━━━●━━</span></div>
+        <div class="kv"><span>Unusual from score</span><span>30 ━━━●━━━━━</span></div>
+        <div class="kv"><span>Rule weights</span><span class="btn">Edit rules.toml</span></div>
+        <div class="note" style="position:static;margin-top:8px;max-width:none">Thresholds change verdicts live; weights stay in TOML for power users.</div></div>
+      <div class="box"><div class="lbl">Trusted list (whitelist)</div>
+        <div class="row" style="margin-bottom:6px"><span class="chip on">Processes 14</span><span class="chip">Destinations 6</span><span class="input">Search…</span></div>
+        <div class="kv">Discord.exe · signer Discord Inc. <span class="btn">Remove</span></div><div class="kv">steam.exe · signer Valve Corp. <span class="btn">Remove</span></div></div>
+      <div class="box"><div class="lbl">Capture</div>
+        <div class="kv"><span>ETW kernel network</span><span>● running</span></div>
+        <div class="kv"><span>WFP audit (ICMP / raw)</span><span class="chip on">On</span></div>
+        <div class="kv"><span>Restore audit policy on exit</span><span class="chip on">On</span></div>
+        <div class="note" style="position:static;margin-top:8px;max-width:none">Shows capture health; WFP changes system audit policy, so it is explicit here.</div></div>
+      <div class="box"><div class="lbl">Notifications</div>
+        <div class="kv"><span>Toast on Suspicious</span><span class="chip on">On</span></div><div class="kv"><span>Toast on Unusual</span><span class="chip">Off</span></div><div class="kv"><span>Quiet hours</span><span class="btn">23:00–07:00</span></div></div>
+      <div class="box"><div class="lbl">Data &amp; performance</div>
+        <div class="kv"><span>Keep log</span><span class="btn">30 days ▾</span></div>
+        <div class="kv"><span>Dashboard effects</span><span class="row"><span class="chip on">Auto</span><span class="chip">Full</span><span class="chip">Simple</span></span></div>
+        <div class="kv"><span>Reset learned state</span><span class="btn">Reset…</span></div>
+        <div class="note" style="position:static;margin-top:8px;max-width:none">"Simple" = no glow (no GPU / Remote Desktop). Auto picks it.</div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

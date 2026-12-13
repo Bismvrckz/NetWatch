@@ -179,6 +179,7 @@ fn main() -> Result<()> {
         tx: tx.clone(),
         paused,
         logs_dir: paths.logs_dir,
+        theme_path: paths.data_dir.join("theme.txt"),
         wfp_prev_path,
         wfp_sub,
     };

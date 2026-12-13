@@ -1,17 +1,18 @@
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HINSTANCE, HWND, POINT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{LoadIconMetric, LIM_SMALL};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    SetForegroundWindow, TrackPopupMenu, HICON, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, WM_APP,
 };
 
@@ -41,9 +42,9 @@ pub struct TrayManager {
 
 impl TrayManager {
     pub fn new(hwnd: HWND) -> Self {
-        let icon_green = create_circle_icon(0x2E, 0xCC, 0x71);
-        let icon_yellow = create_circle_icon(0xF1, 0xC4, 0x0F);
-        let icon_red = create_circle_icon(0xE7, 0x4C, 0x3C);
+        let icon_green = load_tray_icon(2);
+        let icon_yellow = load_tray_icon(3);
+        let icon_red = load_tray_icon(4);
 
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -188,57 +189,10 @@ fn copy_wide(dst: &mut [u16], text: &str) {
     }
 }
 
-/// Buat ikon lingkaran 16x16 ARGB secara programatis tanpa file `.ico` eksternal.
-fn create_circle_icon(r: u8, g: u8, b: u8) -> HICON {
-    let size = 16i32;
-    let mut pixels = vec![0u8; (size * size * 4) as usize];
-    let center = 7.5f32;
-    let radius = 6.5f32;
-
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let idx = ((y * size + x) * 4) as usize;
-            if dist <= radius {
-                // BGRA format
-                pixels[idx] = b;
-                pixels[idx + 1] = g;
-                pixels[idx + 2] = r;
-                pixels[idx + 3] = 0xFF;
-            } else {
-                pixels[idx + 3] = 0x00;
-            }
-        }
-    }
-
-    let mask_bytes = vec![0u8; (size * size / 8) as usize];
+/// Ikon tray dari resource exe (assets/netwatch.rc), ukurannya ikut DPI taskbar.
+fn load_tray_icon(id: u16) -> HICON {
     unsafe {
-        let hbm_color: HBITMAP = CreateBitmap(
-            size,
-            size,
-            1,
-            32,
-            Some(pixels.as_ptr().cast::<c_void>()),
-        );
-        let hbm_mask: HBITMAP = CreateBitmap(
-            size,
-            size,
-            1,
-            1,
-            Some(mask_bytes.as_ptr().cast::<c_void>()),
-        );
-        let ii = ICONINFO {
-            fIcon: true.into(),
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: hbm_mask,
-            hbmColor: hbm_color,
-        };
-        let icon = CreateIconIndirect(&ii).unwrap_or_default();
-        let _ = DeleteObject(hbm_color.into());
-        let _ = DeleteObject(hbm_mask.into());
-        icon
+        let hinst = GetModuleHandleW(None).ok().map(HINSTANCE::from);
+        LoadIconMetric(hinst, PCWSTR(id as usize as *const u16), LIM_SMALL).unwrap_or_default()
     }
 }
