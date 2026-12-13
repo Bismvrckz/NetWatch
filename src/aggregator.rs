@@ -164,6 +164,12 @@ impl Aggregator {
 
                     self.classifier
                         .record_connection_time(&proc_info.name, remote_addr, remote_port);
+                    let is_new_destination = self.classifier.check_and_mark_destination(
+                        &proc_info.name,
+                        remote_addr,
+                        remote_port,
+                        domain.as_deref(),
+                    );
 
                     let (verdict, score, reasons) = self.classifier.classify(&ClassifyInput {
                         proc_info: &proc_info,
@@ -195,6 +201,7 @@ impl Aggregator {
                         first_seen: at,
                         last_seen: at,
                         closed: false,
+                        is_new_destination,
                         verdict,
                         score,
                         reasons,
@@ -427,6 +434,17 @@ impl Aggregator {
                     wfp_blocked_count: 0,
                 });
 
+                let is_new_destination = if is_initial {
+                    false
+                } else {
+                    self.classifier.check_and_mark_destination(
+                        &proc_info.name,
+                        e.remote_addr,
+                        e.remote_port,
+                        domain.as_deref(),
+                    )
+                };
+
                 let conn = Connection {
                     key: key.clone(),
                     process_name: proc_info.name,
@@ -444,6 +462,7 @@ impl Aggregator {
                     first_seen: now,
                     last_seen: now,
                     closed: false,
+                    is_new_destination,
                     verdict,
                     score,
                     reasons,
@@ -600,6 +619,13 @@ impl Aggregator {
             reasons.push(("Diblokir firewall (WFP 5157)".to_string(), 0));
         }
 
+        let is_new_destination = self.classifier.check_and_mark_destination(
+            &proc_info.name,
+            remote_addr,
+            remote_port,
+            domain.as_deref(),
+        );
+
         let conn = Connection {
             key: key.clone(),
             process_name: proc_info.name,
@@ -617,6 +643,7 @@ impl Aggregator {
             first_seen: at,
             last_seen: at,
             closed: blocked,
+            is_new_destination,
             verdict,
             score,
             reasons,

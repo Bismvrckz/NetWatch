@@ -182,6 +182,7 @@ pub struct Connection {
     pub first_seen: Instant,
     pub last_seen: Instant,
     pub closed: bool,
+    pub is_new_destination: bool,
     pub verdict: Verdict,
     pub score: u8,
     pub reasons: Vec<(String, i32)>,

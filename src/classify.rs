@@ -13,6 +13,8 @@ pub struct PersistentState {
     #[serde(default)]
     pub seen_processes: HashSet<String>,
     #[serde(default)]
+    pub seen_destinations: HashMap<String, HashSet<String>>,
+    #[serde(default)]
     pub beacon_history: HashMap<String, Vec<u64>>,
 }
 
@@ -20,6 +22,7 @@ pub struct Classifier {
     pub rules: RulesConfig,
     pub whitelist: WhitelistConfig,
     pub seen_processes: HashSet<String>,
+    pub seen_destinations: HashMap<String, HashSet<String>>,
     beacon_windows: HashMap<String, VecDeque<u64>>,
     pub state_dirty: bool,
 }
@@ -47,6 +50,7 @@ impl Classifier {
             rules,
             whitelist,
             seen_processes: state.seen_processes,
+            seen_destinations: state.seen_destinations,
             beacon_windows,
             state_dirty: false,
         }
@@ -60,8 +64,37 @@ impl Classifier {
             .collect();
         PersistentState {
             seen_processes: self.seen_processes.clone(),
+            seen_destinations: self.seen_destinations.clone(),
             beacon_history,
         }
+    }
+
+    /// Catat tujuan remote per proses; kembalikan `true` jika ini kontak pertama ke tujuan tersebut.
+    pub fn check_and_mark_destination(
+        &mut self,
+        proc_name: &str,
+        remote_addr: IpAddr,
+        remote_port: u16,
+        domain: Option<&str>,
+    ) -> bool {
+        if !self.rules.flag_new_destination || is_loopback_or_unspec(remote_addr) {
+            return false;
+        }
+        let proc_key = proc_name.to_ascii_lowercase();
+        let host = domain
+            .map(|d| d.to_ascii_lowercase())
+            .unwrap_or_else(|| remote_addr.to_string());
+        let dest_key = format!("{}:{}", host, remote_port);
+
+        let inserted = self
+            .seen_destinations
+            .entry(proc_key)
+            .or_default()
+            .insert(dest_key);
+        if inserted {
+            self.state_dirty = true;
+        }
+        inserted
     }
 
     /// Catat koneksi baru untuk deteksi beaconing.
@@ -543,5 +576,24 @@ mod tests {
         assert_eq!(reasons.len(), 2);
         assert_eq!(reasons[0].1, 20);
         assert_eq!(reasons[1].1, 20);
+    }
+
+    #[test]
+    fn seen_destination_flags_first_contact_and_persists() {
+        let mut cls = test_classifier();
+        let ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+
+        assert!(cls.check_and_mark_destination("curl.exe", ip, 443, Some("example.com")));
+        assert!(!cls.check_and_mark_destination("curl.exe", ip, 443, Some("example.com")));
+
+        // Simpan dan muat ulang state lewat JSON
+        let json = serde_json::to_string(&cls.export_state()).unwrap();
+        let reloaded: PersistentState = serde_json::from_str(&json).unwrap();
+
+        let rules = load_rules(Path::new("nonexistent-rules.toml"));
+        let whitelist = load_whitelist(Path::new("nonexistent-whitelist.toml"));
+        let mut cls2 = Classifier::new(rules, whitelist, reloaded);
+        assert!(!cls2.check_and_mark_destination("curl.exe", ip, 443, Some("example.com")));
+        assert!(cls2.check_and_mark_destination("curl.exe", ip, 80, Some("example.com")));
     }
 }

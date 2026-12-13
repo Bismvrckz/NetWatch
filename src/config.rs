@@ -59,11 +59,17 @@ pub struct RuleLists {
     pub windows_common_services: Vec<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RulesConfig {
     pub suspicious_threshold: i32,
     pub unusual_threshold: i32,
     pub log_retention_days: u64,
+    #[serde(default = "default_true")]
+    pub flag_new_destination: bool,
     pub weights: RuleWeights,
     pub lists: RuleLists,
 }
