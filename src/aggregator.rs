@@ -14,7 +14,9 @@ use crate::model::{
     ConnEvent, ConnSource, Connection, ConnectionKey, Direction, Proto, SnapshotEntry, Verdict,
 };
 use crate::procinfo::{ProcCache, SignatureStatus};
-use crate::stats::{ProcessByteSnapshot, ProcessByteTracker};
+use crate::stats::{
+    EventKind, EventRateSnapshot, EventRateTracker, ProcessByteSnapshot, ProcessByteTracker,
+};
 
 #[derive(Debug, Clone)]
 pub struct SuspiciousAlert {
@@ -34,6 +36,7 @@ pub struct SharedState {
     pub wfp_active: bool,
     pub pending_alerts: Vec<SuspiciousAlert>,
     pub process_bytes: HashMap<String, ProcessByteSnapshot>,
+    pub event_rates: EventRateSnapshot,
 }
 
 pub struct Aggregator {
@@ -45,6 +48,8 @@ pub struct Aggregator {
     classifier: Classifier,
     logger: JsonlLogger,
     byte_tracker: ProcessByteTracker,
+    rate_tracker: EventRateTracker,
+    last_observed_lost: u32,
     state_path: PathBuf,
     whitelist_path: PathBuf,
     paused: Arc<AtomicBool>,
@@ -74,6 +79,8 @@ impl Aggregator {
             classifier,
             logger,
             byte_tracker: ProcessByteTracker::new(),
+            rate_tracker: EventRateTracker::new(),
+            last_observed_lost: 0,
             state_path,
             whitelist_path,
             paused,
@@ -117,6 +124,13 @@ impl Aggregator {
                 at,
             } => {
                 self.events_processed += 1;
+                if proto == Proto::Udp {
+                    self.rate_tracker.record(EventKind::Udp);
+                } else if is_connect {
+                    self.rate_tracker.record(EventKind::TcpConnect);
+                } else if is_accept {
+                    self.rate_tracker.record(EventKind::TcpAccept);
+                }
 
                 // Pada TCP (send/recv/connect/accept): saddr:sport = lokal, daddr:dport = remote.
                 // Pada UDP send: saddr:sport = lokal, daddr:dport = remote.
@@ -254,6 +268,7 @@ impl Aggregator {
                 image_name,
                 at,
             } => {
+                self.rate_tracker.record(EventKind::ProcessStart);
                 self.proc_cache
                     .on_process_start(pid, parent_pid, &image_name, at);
             }
@@ -266,6 +281,7 @@ impl Aggregator {
                 query_results,
                 at,
             } => {
+                self.rate_tracker.record(EventKind::Dns);
                 self.dns_cache
                     .record_query(pid, &query_name, &query_results, at);
             }
@@ -512,11 +528,17 @@ impl Aggregator {
             .count();
 
         if let Ok(mut guard) = shared.write() {
+            if guard.events_lost > self.last_observed_lost {
+                let delta = guard.events_lost - self.last_observed_lost;
+                self.rate_tracker.record_lost(delta);
+                self.last_observed_lost = guard.events_lost;
+            }
             guard.connections = list;
             guard.events_processed = self.events_processed;
             guard.events_per_sec = self.events_per_sec;
             guard.snapshot_only_count = snapshot_only_count;
             guard.process_bytes = self.byte_tracker.snapshot();
+            guard.event_rates = self.rate_tracker.snapshot();
             if !self.pending_alerts.is_empty() {
                 guard.pending_alerts.append(&mut self.pending_alerts);
             }
@@ -538,6 +560,11 @@ impl Aggregator {
         at: Instant,
     ) {
         self.events_processed += 1;
+        if blocked {
+            self.rate_tracker.record(EventKind::Wfp5157);
+        } else {
+            self.rate_tracker.record(EventKind::Wfp5156);
+        }
         self.proc_cache.seed_path_if_missing(pid, application, at);
 
         // Pada WFP 5156/5157: SourceAddress/SourcePort selalu lokal untuk Outbound, dan remote untuk Inbound.
