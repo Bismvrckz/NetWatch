@@ -5,6 +5,7 @@ pub mod config;
 pub mod dns;
 pub mod logger;
 pub mod model;
+pub mod processes;
 pub mod procinfo;
 pub mod stats;
 pub mod ui;
