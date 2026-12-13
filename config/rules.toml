@@ -1,0 +1,93 @@
+# Aturan klasifikasi dan bobot skor NetWatch.
+# Verdict ditentukan dari total skor:
+# - skor >= suspicious_threshold => Suspicious (merah)
+# - skor >= unusual_threshold    => Unusual (kuning)
+
+suspicious_threshold = 50
+unusual_threshold = 20
+log_retention_days = 30
+
+[weights]
+unsigned_temp_dir = 70
+system_name_wrong_location = 80
+typosquat_system_name = 80
+lolbin_outbound = 60
+suspicious_parent_lolbin = 80
+open_listen_untrusted = 55
+suspicious_port = 60
+rdp_inbound_internet = 75
+beaconing = 60
+wfp_blocked_repeated = 55
+raw_ip_no_dns_headless = 25
+untrusted_vendor = 20
+uncommon_port = 20
+first_seen_process = 20
+
+[lists]
+suspicious_ports = [4444, 1337, 31337, 6666, 6667, 6668, 6669, 9001, 9030, 9050, 9150, 5555, 8333, 18333, 3333, 14444, 23]
+common_ports = [80, 443, 53, 123, 5353, 5355, 1900, 67, 68, 137, 138, 139, 445, 587, 993, 995, 5228]
+
+lolbins = [
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "mshta.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "certutil.exe",
+    "bitsadmin.exe",
+    "msbuild.exe",
+    "installutil.exe",
+]
+
+suspicious_parents = [
+    "winword.exe",
+    "excel.exe",
+    "powerpnt.exe",
+    "outlook.exe",
+    "msaccess.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+]
+
+windows_common_exes = [
+    "svchost.exe",
+    "msmpeng.exe",
+    "mpdefendercoreservice.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "msedge.exe",
+    "onedrive.exe",
+    "smartscreen.exe",
+    "backgroundtaskhost.exe",
+    "wwahost.exe",
+    "lsass.exe",
+    "system",
+    "system idle",
+    "spoolsv.exe",
+    "services.exe",
+    "dashost.exe",
+]
+
+windows_common_services = [
+    "dnscache",
+    "wuauserv",
+    "bits",
+    "dosvc",
+    "w32time",
+    "cryptsvc",
+    "wpnservice",
+    "diagtrack",
+    "nlasvc",
+    "dhcp",
+    "iphlpsvc",
+    "lanmanserver",
+    "lanmanworkstation",
+    "mpssvc",
+    "bfe",
+    "eventlog",
+]

@@ -1,0 +1,41 @@
+# Daftar proses dan tujuan yang dipercaya oleh user.
+# Setiap entri proses wajib mencocokkan path DAN signer (bukan nama file saja).
+
+trusted_vendors = [
+    "Microsoft Windows",
+    "Microsoft Corporation",
+    "Microsoft 3rd Party Application Component",
+    "Google LLC",
+    "Anthropic, PBC",
+    "Mozilla Corporation",
+    "Apple Inc.",
+    "NVIDIA Corporation",
+    "Intel Corporation",
+    "Realtek Semiconductor Corp.",
+    "Valve Corp.",
+    "Discord Inc.",
+    "Spotify AB",
+    "Cloudflare, Inc.",
+    "GitHub, Inc.",
+]
+
+# Proses yang diizinkan untuk LISTEN di 0.0.0.0 / ::
+trusted_listeners = [
+    "svchost.exe",
+    "System",
+    "lsass.exe",
+]
+
+# Contoh entri whitelist proses spesifik:
+# [[processes]]
+# path = "C:\\Program Files\\MyApp\\app.exe"
+# signer = "My Vendor LLC"
+
+processes = []
+
+# Contoh entri whitelist tujuan (IP atau domain):
+# [[destinations]]
+# host = "example.com"
+# port = 443
+
+destinations = []

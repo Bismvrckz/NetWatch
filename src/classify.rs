@@ -1,0 +1,443 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{RulesConfig, WhitelistConfig};
+use crate::model::{Direction, Proto, Verdict};
+use crate::procinfo::{ProcInfo, SignatureStatus};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PersistentState {
+    #[serde(default)]
+    pub seen_processes: HashSet<String>,
+    #[serde(default)]
+    pub beacon_history: HashMap<String, Vec<u64>>,
+}
+
+pub struct Classifier {
+    pub rules: RulesConfig,
+    pub whitelist: WhitelistConfig,
+    pub seen_processes: HashSet<String>,
+    beacon_windows: HashMap<String, VecDeque<u64>>,
+    pub state_dirty: bool,
+}
+
+pub struct ClassifyInput<'a> {
+    pub proc_info: &'a ProcInfo,
+    pub parent_name: Option<&'a str>,
+    pub proto: Proto,
+    pub direction: Direction,
+    pub local_addr: IpAddr,
+    pub local_port: u16,
+    pub remote_addr: IpAddr,
+    pub remote_port: u16,
+    pub domain: Option<&'a str>,
+    pub wfp_blocked_count: u32,
+}
+
+impl Classifier {
+    pub fn new(rules: RulesConfig, whitelist: WhitelistConfig, state: PersistentState) -> Self {
+        let mut beacon_windows = HashMap::new();
+        for (k, times) in state.beacon_history {
+            beacon_windows.insert(k, VecDeque::from(times));
+        }
+        Self {
+            rules,
+            whitelist,
+            seen_processes: state.seen_processes,
+            beacon_windows,
+            state_dirty: false,
+        }
+    }
+
+    pub fn export_state(&self) -> PersistentState {
+        let beacon_history = self
+            .beacon_windows
+            .iter()
+            .map(|(k, v)| (k.clone(), v.iter().copied().collect()))
+            .collect();
+        PersistentState {
+            seen_processes: self.seen_processes.clone(),
+            beacon_history,
+        }
+    }
+
+    /// Catat koneksi baru untuk deteksi beaconing.
+    pub fn record_connection_time(&mut self, proc_name: &str, remote_addr: IpAddr, remote_port: u16) {
+        if is_loopback_or_unspec(remote_addr) {
+            return;
+        }
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let key = format!("{}|{}:{}", proc_name.to_ascii_lowercase(), remote_addr, remote_port);
+        let q = self.beacon_windows.entry(key).or_default();
+        if q.back().copied() == Some(now_secs) {
+            return;
+        }
+        q.push_back(now_secs);
+        while q.len() > 12 {
+            q.pop_front();
+        }
+        self.state_dirty = true;
+    }
+
+    pub fn classify(&mut self, input: &ClassifyInput<'_>) -> (Verdict, Vec<String>) {
+        // 1. Loopback -> Local
+        if is_loopback_or_unspec(input.remote_addr)
+            && (is_loopback_or_unspec(input.local_addr) || input.direction != Direction::Listen)
+        {
+            if input.remote_addr.is_loopback() || input.local_addr.is_loopback() {
+                return (Verdict::Local, vec!["Loopback".to_string()]);
+            }
+        }
+
+        let proc_lower = input.proc_info.name.to_ascii_lowercase();
+        let path_lower = input
+            .proc_info
+            .path
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let signer_str = match &input.proc_info.signature {
+            SignatureStatus::Signed(s) => s.as_str(),
+            _ => "",
+        };
+
+        // 2. Whitelist proses (path + signer) & whitelist tujuan
+        if self.is_process_whitelisted(&path_lower, signer_str) {
+            return (Verdict::App, vec!["Whitelist proses".to_string()]);
+        }
+        if self.is_destination_whitelisted(input.remote_addr, input.remote_port, input.domain) {
+            return (Verdict::App, vec!["Whitelist tujuan".to_string()]);
+        }
+
+        let mut score: i32 = 0;
+        let mut reasons: Vec<String> = Vec::new();
+
+        // 3. Cek aturan Suspicious (bobot tinggi)
+        let is_signed = matches!(input.proc_info.signature, SignatureStatus::Signed(_));
+        if !is_signed && is_risky_directory(&path_lower) {
+            score += self.rules.weights.unsigned_temp_dir;
+            reasons.push("Tidak ditandatangani & berjalan dari folder berisiko".to_string());
+        }
+
+        if is_system_name_wrong_location(&proc_lower, &path_lower) {
+            score += self.rules.weights.system_name_wrong_location;
+            reasons.push(format!("Nama proses sistem di lokasi salah: {}", path_lower));
+        }
+
+        if is_typosquat_system_name(&proc_lower) {
+            score += self.rules.weights.typosquat_system_name;
+            reasons.push(format!("Nama mirip proses sistem (typosquat): {}", input.proc_info.name));
+        }
+
+        let is_lolbin = self.rules.lists.lolbins.iter().any(|l| l == &proc_lower);
+        if is_lolbin && input.direction == Direction::Outbound && !input.remote_addr.is_loopback() {
+            score += self.rules.weights.lolbin_outbound;
+            reasons.push(format!("LOLBin membuat koneksi keluar ({})", input.proc_info.name));
+        }
+
+        if is_lolbin {
+            if let Some(parent) = input.parent_name {
+                let p_low = parent.to_ascii_lowercase();
+                if self.rules.lists.suspicious_parents.iter().any(|sp| sp == &p_low) {
+                    score += self.rules.weights.suspicious_parent_lolbin;
+                    reasons.push(format!("Parent mencurigakan ({} -> {})", parent, input.proc_info.name));
+                }
+            }
+        }
+
+        if input.direction == Direction::Listen
+            && input.proto == Proto::Tcp
+            && is_wildcard_addr(input.local_addr)
+            && !self
+                .whitelist
+                .trusted_listeners
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(&input.proc_info.name))
+        {
+            score += self.rules.weights.open_listen_untrusted;
+            reasons.push(format!("Listen terbuka ({}:{})", input.local_addr, input.local_port));
+        }
+
+        let check_port = if input.direction == Direction::Listen {
+            input.local_port
+        } else {
+            input.remote_port
+        };
+        if check_port != 0 && self.rules.lists.suspicious_ports.contains(&check_port) {
+            score += self.rules.weights.suspicious_port;
+            reasons.push(format!("Port mencurigakan ({})", check_port));
+        }
+
+        if input.direction == Direction::Inbound
+            && input.local_port == 3389
+            && !is_private_or_local(input.remote_addr)
+        {
+            score += self.rules.weights.rdp_inbound_internet;
+            reasons.push("RDP inbound dari internet".to_string());
+        }
+
+        if self.is_beaconing(&proc_lower, input.remote_addr, input.remote_port) {
+            score += self.rules.weights.beaconing;
+            reasons.push("Pola beaconing (interval sangat teratur)".to_string());
+        }
+
+        if input.wfp_blocked_count >= 3 {
+            score += self.rules.weights.wfp_blocked_repeated;
+            reasons.push(format!("Diblokir firewall {}x (WFP 5157)", input.wfp_blocked_count));
+        }
+
+        // 4. Cek apakah memenuhi WindowsCommon (jika tidak kena aturan sus di atas)
+        if score == 0 && self.is_windows_common(input, &proc_lower, &path_lower, signer_str) {
+            return (Verdict::WindowsCommon, vec!["Windows normal".to_string()]);
+        }
+
+        // 5. Aturan ringan (Unusual)
+        if input.direction == Direction::Outbound
+            && input.domain.is_none()
+            && !input.proc_info.has_visible_window
+            && !is_private_or_local(input.remote_addr)
+            && input.remote_port != 53
+            && input.proc_info.pid != 4
+            && input.proc_info.pid != 0
+            && !self.is_microsoft_signed(signer_str)
+        {
+            score += self.rules.weights.raw_ip_no_dns_headless;
+            reasons.push("Koneksi ke IP mentah tanpa DNS (proses tanpa jendela)".to_string());
+        }
+
+        if is_signed && !self.is_trusted_vendor(signer_str) {
+            score += self.rules.weights.untrusted_vendor;
+            reasons.push(format!("Signer belum dipercaya ({})", signer_str));
+        } else if !is_signed && input.proc_info.pid > 4 && !is_risky_directory(&path_lower) {
+            score += self.rules.weights.untrusted_vendor;
+            reasons.push("File tidak ditandatangani".to_string());
+        }
+
+        if input.direction == Direction::Outbound
+            && input.remote_port != 0
+            && !self.rules.lists.common_ports.contains(&input.remote_port)
+        {
+            score += self.rules.weights.uncommon_port;
+            reasons.push(format!("Port tujuan tidak umum ({})", input.remote_port));
+        }
+
+        // First-seen process check
+        if !path_lower.is_empty() && !self.seen_processes.contains(&path_lower) {
+            self.seen_processes.insert(path_lower);
+            self.state_dirty = true;
+            score += self.rules.weights.first_seen_process;
+            reasons.push("Proses baru pertama kali terlihat".to_string());
+        }
+
+        let verdict = if score >= self.rules.suspicious_threshold {
+            Verdict::Suspicious
+        } else if score >= self.rules.unusual_threshold {
+            Verdict::Unusual
+        } else {
+            if reasons.is_empty() {
+                reasons.push("Aplikasi normal".to_string());
+            }
+            Verdict::App
+        };
+
+        (verdict, reasons)
+    }
+
+    fn is_process_whitelisted(&self, path_lower: &str, signer: &str) -> bool {
+        if path_lower.is_empty() || signer.is_empty() {
+            return false;
+        }
+        self.whitelist.processes.iter().any(|w| {
+            w.path.eq_ignore_ascii_case(path_lower) && w.signer.eq_ignore_ascii_case(signer)
+        })
+    }
+
+    fn is_destination_whitelisted(
+        &self,
+        remote_addr: IpAddr,
+        remote_port: u16,
+        domain: Option<&str>,
+    ) -> bool {
+        let ip_str = remote_addr.to_string();
+        self.whitelist.destinations.iter().any(|d| {
+            let port_ok = d.port.map_or(true, |p| p == remote_port);
+            let host_ok = d.host.eq_ignore_ascii_case(&ip_str)
+                || domain.is_some_and(|dom| dom.eq_ignore_ascii_case(&d.host));
+            port_ok && host_ok
+        })
+    }
+
+    fn is_microsoft_signed(&self, signer: &str) -> bool {
+        signer.contains("Microsoft Windows") || signer.contains("Microsoft Corporation")
+    }
+
+    fn is_trusted_vendor(&self, signer: &str) -> bool {
+        self.whitelist
+            .trusted_vendors
+            .iter()
+            .any(|v| signer.eq_ignore_ascii_case(v) || signer.contains(v.as_str()))
+    }
+
+    fn is_windows_common(
+        &self,
+        input: &ClassifyInput<'_>,
+        proc_lower: &str,
+        path_lower: &str,
+        signer: &str,
+    ) -> bool {
+        if input.proc_info.pid == 0 || input.proc_info.pid == 4 {
+            return matches!(input.remote_port, 445 | 137..=139 | 5357 | 0)
+                && is_private_or_local(input.remote_addr);
+        }
+
+        let in_win_dir = path_lower.starts_with(r"c:\windows\system32\")
+            || path_lower.starts_with(r"c:\windows\syswow64\")
+            || path_lower.starts_with(r"c:\windows\systemapps\")
+            || path_lower.starts_with(r"c:\program files\windowsapps\microsoft.")
+            || path_lower.starts_with(r"c:\programdata\microsoft\windows defender\");
+
+        if !in_win_dir || !self.is_microsoft_signed(signer) {
+            return false;
+        }
+
+        let known_exe = self
+            .rules
+            .lists
+            .windows_common_exes
+            .iter()
+            .any(|e| e == proc_lower);
+        let known_svc = input.proc_info.service_name.as_deref().is_some_and(|svcs| {
+            svcs.split(',').any(|s| {
+                let s_low = s.trim().to_ascii_lowercase();
+                self.rules
+                    .lists
+                    .windows_common_services
+                    .iter()
+                    .any(|ws| ws == &s_low)
+            })
+        });
+
+        if !known_exe && !known_svc {
+            return false;
+        }
+
+        let port = if input.direction == Direction::Listen {
+            input.local_port
+        } else {
+            input.remote_port
+        };
+
+        if port == 445 && !is_private_or_local(input.remote_addr) {
+            return false;
+        }
+
+        port == 0 || self.rules.lists.common_ports.contains(&port)
+    }
+
+    fn is_beaconing(&self, proc_lower: &str, remote_addr: IpAddr, remote_port: u16) -> bool {
+        let key = format!("{}|{}:{}", proc_lower, remote_addr, remote_port);
+        let Some(times) = self.beacon_windows.get(&key) else {
+            return false;
+        };
+        if times.len() < 5 {
+            return false;
+        }
+        let mut intervals = Vec::with_capacity(times.len() - 1);
+        for pair in times.iter().collect::<Vec<_>>().windows(2) {
+            let dt = pair[1].saturating_sub(*pair[0]) as f64;
+            if dt >= 1.0 && dt <= 3600.0 {
+                intervals.push(dt);
+            }
+        }
+        if intervals.len() < 4 {
+            return false;
+        }
+        let mean = intervals.iter().sum::<f64>() / intervals.len() as f64;
+        if mean < 1.0 {
+            return false;
+        }
+        let variance = intervals
+            .iter()
+            .map(|&x| (x - mean).powi(2))
+            .sum::<f64>()
+            / intervals.len() as f64;
+        let stddev = variance.sqrt();
+        (stddev / mean) < 0.10
+    }
+}
+
+fn is_risky_directory(path_lower: &str) -> bool {
+    if path_lower.is_empty() {
+        return false;
+    }
+    if path_lower.contains(r"\temp\")
+        || path_lower.contains(r"\appdata\roaming\")
+        || path_lower.contains(r"\downloads\")
+        || path_lower.starts_with(r"c:\users\public\")
+        || path_lower.contains(r"\$recycle.bin\")
+    {
+        return true;
+    }
+    if path_lower.contains(r"\appdata\local\") && !path_lower.contains(r"\appdata\local\programs\") {
+        return true;
+    }
+    // Root C:\ProgramData\*.exe
+    if let Some(rest) = path_lower.strip_prefix(r"c:\programdata\") {
+        if !rest.contains('\\') {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_system_name_wrong_location(proc_lower: &str, path_lower: &str) -> bool {
+    if path_lower.is_empty() {
+        return false;
+    }
+    let sys_names = ["svchost.exe", "lsass.exe", "csrss.exe", "services.exe", "smss.exe"];
+    if sys_names.contains(&proc_lower) {
+        return !path_lower.starts_with(r"c:\windows\system32\")
+            && !path_lower.starts_with(r"c:\windows\syswow64\");
+    }
+    false
+}
+
+fn is_typosquat_system_name(proc_lower: &str) -> bool {
+    let typos = [
+        "scvhost.exe",
+        "svch0st.exe",
+        "svhost.exe",
+        "lsas.exe",
+        "lssas.exe",
+        "csrs.exe",
+        "servces.exe",
+    ];
+    typos.contains(&proc_lower)
+}
+
+fn is_wildcard_addr(ip: IpAddr) -> bool {
+    ip.is_unspecified()
+}
+
+fn is_loopback_or_unspec(ip: IpAddr) -> bool {
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+fn is_private_or_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unicast_link_local()
+                || v6.is_unique_local()
+                || v6.is_multicast()
+        }
+    }
+}
