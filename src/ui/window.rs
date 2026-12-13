@@ -47,6 +47,7 @@ use crate::aggregator::SharedState;
 use crate::capture::wfp::{
     enable_wfp_audit, revert_wfp_audit, start_wfp_subscription, WfpSubscription,
 };
+use crate::config::{load_settings, save_settings, ThemeSetting};
 use crate::model::{ConnEvent, Connection, Verdict};
 use crate::ui::theme::{self, Palette, ThemeMode};
 use crate::ui::tray::{
@@ -117,6 +118,7 @@ pub struct UiContext {
     pub theme_path: PathBuf,
     pub wfp_prev_path: PathBuf,
     pub wfp_sub: Option<WfpSubscription>,
+    pub settings_path: PathBuf,
 }
 
 struct WindowState {
@@ -199,7 +201,11 @@ pub fn run_gui(ctx: UiContext) -> anyhow::Result<()> {
         };
         RegisterClassW(&wc);
 
-        let theme_mode = ThemeMode::load(&ctx.theme_path);
+        let theme_mode = match load_settings(&ctx.settings_path).theme {
+            ThemeSetting::System => ThemeMode::System,
+            ThemeSetting::Light => ThemeMode::Light,
+            ThemeSetting::Dark => ThemeMode::Dark,
+        };
         let state = Box::new(WindowState {
             ctx,
             tray: None,
@@ -421,7 +427,13 @@ unsafe extern "system" fn wnd_proc(
                 }
                 IDC_BTN_THEME => {
                     state.theme_mode = state.theme_mode.next();
-                    state.theme_mode.save(&state.ctx.theme_path);
+                    let mut settings = load_settings(&state.ctx.settings_path);
+                    settings.theme = match state.theme_mode {
+                        ThemeMode::System => ThemeSetting::System,
+                        ThemeMode::Light => ThemeSetting::Light,
+                        ThemeMode::Dark => ThemeSetting::Dark,
+                    };
+                    let _ = save_settings(&state.ctx.settings_path, &settings);
                     apply_theme(hwnd, state);
                 }
                 IDC_CHK_HIDE_LOCAL => {
