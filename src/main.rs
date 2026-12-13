@@ -1,15 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod aggregator;
-mod capture;
-mod classify;
-mod config;
-mod dns;
-mod logger;
-mod model;
-mod procinfo;
-mod ui;
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -23,17 +13,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, MessageBoxW, PostMessageW, IDYES, MB_ICONQUESTION, MB_YESNO,
 };
 
-use crate::aggregator::{run_aggregator, SharedState};
-use crate::capture::etw::{query_etw_stats, start_etw};
-use crate::capture::snapshot::take_snapshot;
-use crate::capture::wfp::{
+use netwatch::aggregator::{run_aggregator, SharedState};
+use netwatch::capture::etw::{query_etw_stats, start_etw};
+use netwatch::capture::snapshot::take_snapshot;
+use netwatch::capture::wfp::{
     enable_wfp_audit, query_wfp_audit_state, start_wfp_subscription, AuditPolState,
 };
-use crate::classify::Classifier;
-use crate::config::{load_rules, load_whitelist, AppPaths};
-use crate::logger::{load_state, JsonlLogger};
-use crate::model::ConnEvent;
-use crate::ui::window::{run_gui, UiContext, WINDOW_CLASS_NAME, WM_RESTORE_INSTANCE};
+use netwatch::classify::Classifier;
+use netwatch::config::{load_rules, load_whitelist, AppPaths};
+use netwatch::logger::{load_state, JsonlLogger};
+use netwatch::model::ConnEvent;
+use netwatch::ui::window::{run_gui, UiContext, WINDOW_CLASS_NAME, WM_RESTORE_INSTANCE};
 
 fn main() -> Result<()> {
     // Single-instance guard memakai named mutex

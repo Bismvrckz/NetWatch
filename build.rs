@@ -1,13 +1,32 @@
+use std::path::PathBuf;
+
 use embed_manifest::manifest::ExecutionLevel;
-use embed_manifest::{embed_manifest, new_manifest};
+use embed_manifest::new_manifest;
 
 fn main() {
-    // Only embed the Windows manifest when building for Windows targets.
+    // Only embed the Windows manifest and icons when building the `netwatch` binary on Windows.
+    // Using `rustc-link-arg-bin=netwatch=` ensures `cargo test` executables do not require UAC elevation.
     if std::env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|os| os == "windows") {
+        let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR missing"));
+        let manifest_path = out_dir.join("netwatch.manifest");
+
         let manifest = new_manifest("NetWatch")
             .requested_execution_level(ExecutionLevel::RequireAdministrator);
-        embed_manifest(manifest).expect("unable to embed Windows manifest");
-        embed_resource::compile("assets/netwatch.rc", embed_resource::NONE)
+        std::fs::write(&manifest_path, manifest.to_string())
+            .expect("unable to write netwatch.manifest");
+
+        println!("cargo:rustc-link-arg-bin=netwatch=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=netwatch=/MANIFESTINPUT:{}",
+            manifest_path.display()
+        );
+        println!("cargo:rustc-link-arg-bin=netwatch=/MANIFESTUAC:NO");
+
+        embed_resource::compile_for(
+            "assets/netwatch.rc",
+            std::iter::empty::<&str>(),
+            &["netwatch"],
+        )
             .manifest_required()
             .expect("unable to embed icons");
     }
