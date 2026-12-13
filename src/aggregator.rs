@@ -14,6 +14,7 @@ use crate::model::{
     ConnEvent, ConnSource, Connection, ConnectionKey, Direction, Proto, SnapshotEntry, Verdict,
 };
 use crate::procinfo::{ProcCache, SignatureStatus};
+use crate::stats::{ProcessByteSnapshot, ProcessByteTracker};
 
 #[derive(Debug, Clone)]
 pub struct SuspiciousAlert {
@@ -32,6 +33,7 @@ pub struct SharedState {
     pub snapshot_only_count: usize,
     pub wfp_active: bool,
     pub pending_alerts: Vec<SuspiciousAlert>,
+    pub process_bytes: HashMap<String, ProcessByteSnapshot>,
 }
 
 pub struct Aggregator {
@@ -42,6 +44,7 @@ pub struct Aggregator {
     dns_cache: DnsCache,
     classifier: Classifier,
     logger: JsonlLogger,
+    byte_tracker: ProcessByteTracker,
     state_path: PathBuf,
     whitelist_path: PathBuf,
     paused: Arc<AtomicBool>,
@@ -70,6 +73,7 @@ impl Aggregator {
             dns_cache: DnsCache::new(),
             classifier,
             logger,
+            byte_tracker: ProcessByteTracker::new(),
             state_path,
             whitelist_path,
             paused,
@@ -228,9 +232,11 @@ impl Aggregator {
                 if is_send {
                     conn.bytes_sent = conn.bytes_sent.saturating_add(size);
                     conn.packets_sent = conn.packets_sent.saturating_add(1);
+                    self.byte_tracker.record(&conn.process_name, size, 0);
                 } else if !is_connect && !is_accept && !is_disconnect {
                     conn.bytes_recv = conn.bytes_recv.saturating_add(size);
                     conn.packets_recv = conn.packets_recv.saturating_add(1);
+                    self.byte_tracker.record(&conn.process_name, 0, size);
                 }
                 if is_disconnect {
                     conn.closed = true;
@@ -510,6 +516,7 @@ impl Aggregator {
             guard.events_processed = self.events_processed;
             guard.events_per_sec = self.events_per_sec;
             guard.snapshot_only_count = snapshot_only_count;
+            guard.process_bytes = self.byte_tracker.snapshot();
             if !self.pending_alerts.is_empty() {
                 guard.pending_alerts.append(&mut self.pending_alerts);
             }
