@@ -15,6 +15,7 @@ struct JsonlRecord<'a> {
     ts: String,
     event: &'a str,
     verdict: String,
+    score: u8,
     direction: String,
     proto: String,
     pid: u32,
@@ -26,7 +27,7 @@ struct JsonlRecord<'a> {
     remote: String,
     domain: Option<&'a str>,
     source: String,
-    reasons: &'a [String],
+    reasons: Vec<&'a str>,
 }
 
 pub struct JsonlLogger {
@@ -63,6 +64,7 @@ impl JsonlLogger {
             ts: Local::now().to_rfc3339(),
             event: event_kind,
             verdict: conn.verdict.to_string(),
+            score: conn.score,
             direction: conn.direction.to_string(),
             proto: conn.key.proto.to_string(),
             pid: conn.key.pid,
@@ -74,7 +76,7 @@ impl JsonlLogger {
             remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
             domain: conn.domain.as_deref(),
             source: conn.source.to_string(),
-            reasons: &conn.reasons,
+            reasons: conn.reasons.iter().map(|(r, _)| r.as_str()).collect(),
         };
 
         if let Ok(line) = serde_json::to_string(&record) {

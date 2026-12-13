@@ -165,7 +165,7 @@ impl Aggregator {
                     self.classifier
                         .record_connection_time(&proc_info.name, remote_addr, remote_port);
 
-                    let (verdict, reasons) = self.classifier.classify(&ClassifyInput {
+                    let (verdict, score, reasons) = self.classifier.classify(&ClassifyInput {
                         proc_info: &proc_info,
                         parent_name: parent_name.as_deref(),
                         proto,
@@ -196,13 +196,14 @@ impl Aggregator {
                         last_seen: at,
                         closed: false,
                         verdict,
+                        score,
                         reasons,
                     };
                     if conn.verdict == Verdict::Suspicious {
                         self.pending_alerts.push(SuspiciousAlert {
                             process_name: conn.process_name.clone(),
                             remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
-                            reason: conn.reasons.join("; "),
+                            reason: conn.reasons_text(),
                         });
                     }
                     self.logger.log_connection(&conn, "new");
@@ -306,7 +307,8 @@ impl Aggregator {
                         && conn.verdict != Verdict::Local
                     {
                         conn.verdict = Verdict::App;
-                        conn.reasons = vec!["Whitelist proses".to_string()];
+                        conn.score = 0;
+                        conn.reasons = vec![("Whitelist proses".to_string(), 0)];
                         self.logger.log_connection(conn, "verdict_change");
                     }
                 }
@@ -333,7 +335,8 @@ impl Aggregator {
                     let port_match = port.map_or(true, |p| p == conn.key.remote_port);
                     if host_match && port_match && conn.verdict != Verdict::Local {
                         conn.verdict = Verdict::App;
-                        conn.reasons = vec!["Whitelist tujuan".to_string()];
+                        conn.score = 0;
+                        conn.reasons = vec![("Whitelist tujuan".to_string(), 0)];
                         self.logger.log_connection(conn, "verdict_change");
                     }
                 }
@@ -411,7 +414,7 @@ impl Aggregator {
                     .map(|d| d.domain.clone());
                 let signer = format_signer(&proc_info.signature);
 
-                let (verdict, reasons) = self.classifier.classify(&ClassifyInput {
+                let (verdict, score, reasons) = self.classifier.classify(&ClassifyInput {
                     proc_info: &proc_info,
                     parent_name: parent_name.as_deref(),
                     proto: e.proto,
@@ -442,6 +445,7 @@ impl Aggregator {
                     last_seen: now,
                     closed: false,
                     verdict,
+                    score,
                     reasons,
                 };
                 self.logger.log_connection(&conn, "new");
@@ -543,7 +547,7 @@ impl Aggregator {
                 let parent_name = proc_info
                     .parent_pid
                     .map(|ppid| self.proc_cache.get_or_resolve(ppid).name);
-                let (new_verdict, new_reasons) = self.classifier.classify(&ClassifyInput {
+                let (new_verdict, new_score, new_reasons) = self.classifier.classify(&ClassifyInput {
                     proc_info: &proc_info,
                     parent_name: parent_name.as_deref(),
                     proto,
@@ -557,6 +561,7 @@ impl Aggregator {
                 });
                 if new_verdict != conn.verdict {
                     conn.verdict = new_verdict;
+                    conn.score = new_score;
                     conn.reasons = new_reasons;
                     self.logger.log_connection(conn, "verdict_change");
                 }
@@ -579,7 +584,7 @@ impl Aggregator {
             .map(|d| d.domain.clone());
         let signer = format_signer(&proc_info.signature);
 
-        let (verdict, mut reasons) = self.classifier.classify(&ClassifyInput {
+        let (verdict, score, mut reasons) = self.classifier.classify(&ClassifyInput {
             proc_info: &proc_info,
             parent_name: parent_name.as_deref(),
             proto,
@@ -592,7 +597,7 @@ impl Aggregator {
             wfp_blocked_count: blocked_count,
         });
         if blocked && blocked_count < 3 {
-            reasons.push("Diblokir firewall (WFP 5157)".to_string());
+            reasons.push(("Diblokir firewall (WFP 5157)".to_string(), 0));
         }
 
         let conn = Connection {
@@ -613,6 +618,7 @@ impl Aggregator {
             last_seen: at,
             closed: blocked,
             verdict,
+            score,
             reasons,
         };
         self.logger.log_connection(&conn, "new");

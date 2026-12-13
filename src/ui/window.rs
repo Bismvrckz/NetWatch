@@ -958,7 +958,7 @@ fn refresh_view(hwnd: HWND, state: &mut WindowState) {
             c.key.remote_port.to_string(),
             format!("{} / {}", fmt_bytes(c.bytes_sent), fmt_bytes(c.bytes_recv)),
             c.signer.clone(),
-            c.reasons.join("; "),
+            c.reasons_text(),
         ];
         new_rows.push(RowDisplay { conn: c, cols });
     }

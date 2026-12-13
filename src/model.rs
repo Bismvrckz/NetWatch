@@ -183,5 +183,17 @@ pub struct Connection {
     pub last_seen: Instant,
     pub closed: bool,
     pub verdict: Verdict,
-    pub reasons: Vec<String>,
+    pub score: u8,
+    pub reasons: Vec<(String, i32)>,
+}
+
+impl Connection {
+    /// Gabungkan daftar alasan tanpa bobot menjadi satu string ringkas untuk tampilan tabel.
+    pub fn reasons_text(&self) -> String {
+        self.reasons
+            .iter()
+            .map(|(r, _)| r.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
 }

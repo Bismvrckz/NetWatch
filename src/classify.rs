@@ -84,13 +84,13 @@ impl Classifier {
         self.state_dirty = true;
     }
 
-    pub fn classify(&mut self, input: &ClassifyInput<'_>) -> (Verdict, Vec<String>) {
+    pub fn classify(&mut self, input: &ClassifyInput<'_>) -> (Verdict, u8, Vec<(String, i32)>) {
         // 1. Loopback -> Local
         if is_loopback_or_unspec(input.remote_addr)
             && (is_loopback_or_unspec(input.local_addr) || input.direction != Direction::Listen)
         {
             if input.remote_addr.is_loopback() || input.local_addr.is_loopback() {
-                return (Verdict::Local, vec!["Loopback".to_string()]);
+                return (Verdict::Local, 0, vec![("Loopback".to_string(), 0)]);
             }
         }
 
@@ -108,44 +108,49 @@ impl Classifier {
 
         // 2. Whitelist proses (path + signer) & whitelist tujuan
         if self.is_process_whitelisted(&path_lower, signer_str) {
-            return (Verdict::App, vec!["Whitelist proses".to_string()]);
+            return (Verdict::App, 0, vec![("Whitelist proses".to_string(), 0)]);
         }
         if self.is_destination_whitelisted(input.remote_addr, input.remote_port, input.domain) {
-            return (Verdict::App, vec!["Whitelist tujuan".to_string()]);
+            return (Verdict::App, 0, vec![("Whitelist tujuan".to_string(), 0)]);
         }
 
         let mut score: i32 = 0;
-        let mut reasons: Vec<String> = Vec::new();
+        let mut reasons: Vec<(String, i32)> = Vec::new();
 
         // 3. Cek aturan Suspicious (bobot tinggi)
         let is_signed = matches!(input.proc_info.signature, SignatureStatus::Signed(_));
         if !is_signed && is_risky_directory(&path_lower) {
-            score += self.rules.weights.unsigned_temp_dir;
-            reasons.push("Tidak ditandatangani & berjalan dari folder berisiko".to_string());
+            let w = self.rules.weights.unsigned_temp_dir;
+            score += w;
+            reasons.push(("Tidak ditandatangani & berjalan dari folder berisiko".to_string(), w));
         }
 
         if is_system_name_wrong_location(&proc_lower, &path_lower) {
-            score += self.rules.weights.system_name_wrong_location;
-            reasons.push(format!("Nama proses sistem di lokasi salah: {}", path_lower));
+            let w = self.rules.weights.system_name_wrong_location;
+            score += w;
+            reasons.push((format!("Nama proses sistem di lokasi salah: {}", path_lower), w));
         }
 
         if is_typosquat_system_name(&proc_lower) {
-            score += self.rules.weights.typosquat_system_name;
-            reasons.push(format!("Nama mirip proses sistem (typosquat): {}", input.proc_info.name));
+            let w = self.rules.weights.typosquat_system_name;
+            score += w;
+            reasons.push((format!("Nama mirip proses sistem (typosquat): {}", input.proc_info.name), w));
         }
 
         let is_lolbin = self.rules.lists.lolbins.iter().any(|l| l == &proc_lower);
         if is_lolbin && input.direction == Direction::Outbound && !input.remote_addr.is_loopback() {
-            score += self.rules.weights.lolbin_outbound;
-            reasons.push(format!("LOLBin membuat koneksi keluar ({})", input.proc_info.name));
+            let w = self.rules.weights.lolbin_outbound;
+            score += w;
+            reasons.push((format!("LOLBin membuat koneksi keluar ({})", input.proc_info.name), w));
         }
 
         if is_lolbin {
             if let Some(parent) = input.parent_name {
                 let p_low = parent.to_ascii_lowercase();
                 if self.rules.lists.suspicious_parents.iter().any(|sp| sp == &p_low) {
-                    score += self.rules.weights.suspicious_parent_lolbin;
-                    reasons.push(format!("Parent mencurigakan ({} -> {})", parent, input.proc_info.name));
+                    let w = self.rules.weights.suspicious_parent_lolbin;
+                    score += w;
+                    reasons.push((format!("Parent mencurigakan ({} -> {})", parent, input.proc_info.name), w));
                 }
             }
         }
@@ -159,8 +164,9 @@ impl Classifier {
                 .iter()
                 .any(|t| t.eq_ignore_ascii_case(&input.proc_info.name))
         {
-            score += self.rules.weights.open_listen_untrusted;
-            reasons.push(format!("Listen terbuka ({}:{})", input.local_addr, input.local_port));
+            let w = self.rules.weights.open_listen_untrusted;
+            score += w;
+            reasons.push((format!("Listen terbuka ({}:{})", input.local_addr, input.local_port), w));
         }
 
         let check_port = if input.direction == Direction::Listen {
@@ -169,31 +175,35 @@ impl Classifier {
             input.remote_port
         };
         if check_port != 0 && self.rules.lists.suspicious_ports.contains(&check_port) {
-            score += self.rules.weights.suspicious_port;
-            reasons.push(format!("Port mencurigakan ({})", check_port));
+            let w = self.rules.weights.suspicious_port;
+            score += w;
+            reasons.push((format!("Port mencurigakan ({})", check_port), w));
         }
 
         if input.direction == Direction::Inbound
             && input.local_port == 3389
             && !is_private_or_local(input.remote_addr)
         {
-            score += self.rules.weights.rdp_inbound_internet;
-            reasons.push("RDP inbound dari internet".to_string());
+            let w = self.rules.weights.rdp_inbound_internet;
+            score += w;
+            reasons.push(("RDP inbound dari internet".to_string(), w));
         }
 
         if self.is_beaconing(&proc_lower, input.remote_addr, input.remote_port) {
-            score += self.rules.weights.beaconing;
-            reasons.push("Pola beaconing (interval sangat teratur)".to_string());
+            let w = self.rules.weights.beaconing;
+            score += w;
+            reasons.push(("Pola beaconing (interval sangat teratur)".to_string(), w));
         }
 
         if input.wfp_blocked_count >= 3 {
-            score += self.rules.weights.wfp_blocked_repeated;
-            reasons.push(format!("Diblokir firewall {}x (WFP 5157)", input.wfp_blocked_count));
+            let w = self.rules.weights.wfp_blocked_repeated;
+            score += w;
+            reasons.push((format!("Diblokir firewall {}x (WFP 5157)", input.wfp_blocked_count), w));
         }
 
         // 4. Cek apakah memenuhi WindowsCommon (jika tidak kena aturan sus di atas)
         if score == 0 && self.is_windows_common(input, &proc_lower, &path_lower, signer_str) {
-            return (Verdict::WindowsCommon, vec!["Windows normal".to_string()]);
+            return (Verdict::WindowsCommon, 0, vec![("Windows normal".to_string(), 0)]);
         }
 
         // 5. Aturan ringan (Unusual)
@@ -206,32 +216,37 @@ impl Classifier {
             && input.proc_info.pid != 0
             && !self.is_microsoft_signed(signer_str)
         {
-            score += self.rules.weights.raw_ip_no_dns_headless;
-            reasons.push("Koneksi ke IP mentah tanpa DNS (proses tanpa jendela)".to_string());
+            let w = self.rules.weights.raw_ip_no_dns_headless;
+            score += w;
+            reasons.push(("Koneksi ke IP mentah tanpa DNS (proses tanpa jendela)".to_string(), w));
         }
 
         if is_signed && !self.is_trusted_vendor(signer_str) {
-            score += self.rules.weights.untrusted_vendor;
-            reasons.push(format!("Signer belum dipercaya ({})", signer_str));
+            let w = self.rules.weights.untrusted_vendor;
+            score += w;
+            reasons.push((format!("Signer belum dipercaya ({})", signer_str), w));
         } else if !is_signed && input.proc_info.pid > 4 && !is_risky_directory(&path_lower) {
-            score += self.rules.weights.untrusted_vendor;
-            reasons.push("File tidak ditandatangani".to_string());
+            let w = self.rules.weights.untrusted_vendor;
+            score += w;
+            reasons.push(("File tidak ditandatangani".to_string(), w));
         }
 
         if input.direction == Direction::Outbound
             && input.remote_port != 0
             && !self.rules.lists.common_ports.contains(&input.remote_port)
         {
-            score += self.rules.weights.uncommon_port;
-            reasons.push(format!("Port tujuan tidak umum ({})", input.remote_port));
+            let w = self.rules.weights.uncommon_port;
+            score += w;
+            reasons.push((format!("Port tujuan tidak umum ({})", input.remote_port), w));
         }
 
         // First-seen process check
         if !path_lower.is_empty() && !self.seen_processes.contains(&path_lower) {
             self.seen_processes.insert(path_lower);
             self.state_dirty = true;
-            score += self.rules.weights.first_seen_process;
-            reasons.push("Proses baru pertama kali terlihat".to_string());
+            let w = self.rules.weights.first_seen_process;
+            score += w;
+            reasons.push(("Proses baru pertama kali terlihat".to_string(), w));
         }
 
         let verdict = if score >= self.rules.suspicious_threshold {
@@ -240,12 +255,13 @@ impl Classifier {
             Verdict::Unusual
         } else {
             if reasons.is_empty() {
-                reasons.push("Aplikasi normal".to_string());
+                reasons.push(("Aplikasi normal".to_string(), 0));
             }
             Verdict::App
         };
 
-        (verdict, reasons)
+        let clamped_score = score.clamp(0, 100) as u8;
+        (verdict, clamped_score, reasons)
     }
 
     fn is_process_whitelisted(&self, path_lower: &str, signer: &str) -> bool {
@@ -439,5 +455,93 @@ fn is_private_or_local(ip: IpAddr) -> bool {
                 || v6.is_unique_local()
                 || v6.is_multicast()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{load_rules, load_whitelist};
+    use std::net::Ipv4Addr;
+    use std::path::Path;
+
+    fn test_classifier() -> Classifier {
+        let rules = load_rules(Path::new("nonexistent-rules.toml"));
+        let whitelist = load_whitelist(Path::new("nonexistent-whitelist.toml"));
+        Classifier::new(rules, whitelist, PersistentState::default())
+    }
+
+    #[test]
+    fn score_sums_two_triggered_rules_and_clamps() {
+        let mut cls = test_classifier();
+        let proc_info = ProcInfo {
+            pid: 1234,
+            name: "powershell.exe".to_string(),
+            path: None, // tidak memicu first_seen_process
+            parent_pid: None,
+            service_name: None,
+            signature: SignatureStatus::Signed("Microsoft Windows".to_string()),
+            has_visible_window: true,
+        };
+
+        // Memicu tepat 2 aturan: lolbin_outbound (60) + suspicious_port 4444 (60) = 120 -> clamp 100
+        let (verdict, score, reasons) = cls.classify(&ClassifyInput {
+            proc_info: &proc_info,
+            parent_name: None,
+            proto: Proto::Tcp,
+            direction: Direction::Outbound,
+            local_addr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+            local_port: 50000,
+            remote_addr: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+            remote_port: 4444,
+            domain: Some("example.com"),
+            wfp_blocked_count: 0,
+        });
+
+        assert_eq!(verdict, Verdict::Suspicious);
+        assert_eq!(score, 100);
+        // lolbin_outbound (60) + suspicious_port (60) + uncommon_port (20)
+        assert_eq!(reasons.len(), 3);
+        assert_eq!(reasons[0].1, 60);
+        assert_eq!(reasons[1].1, 60);
+        assert_eq!(reasons[2].1, 20);
+    }
+
+    #[test]
+    fn score_sums_lightweight_rules_without_clamping() {
+        let mut cls = test_classifier();
+        let proc_info = ProcInfo {
+            pid: 5555,
+            name: "custom.exe".to_string(),
+            path: None,
+            parent_pid: None,
+            service_name: None,
+            signature: SignatureStatus::Signed("Microsoft Corporation".to_string()),
+            has_visible_window: true,
+        };
+
+        // Memicu 2 aturan ringan: untrusted_vendor? tidak (Microsoft trusted),
+        // kita pakai unsigned (20) + uncommon_port 8443 (20) = 40
+        let mut unsigned_proc = proc_info;
+        unsigned_proc.signature = SignatureStatus::Unsigned;
+
+        let (verdict, score, reasons) = cls.classify(&ClassifyInput {
+            proc_info: &unsigned_proc,
+            parent_name: None,
+            proto: Proto::Tcp,
+            direction: Direction::Outbound,
+            local_addr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+            local_port: 51234,
+            remote_addr: IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+            remote_port: 8443,
+            domain: Some("example.com"),
+            wfp_blocked_count: 0,
+        });
+
+        assert_eq!(verdict, Verdict::Unusual);
+        assert_eq!(score, 40);
+        assert_eq!(reasons.len(), 2);
+        assert_eq!(reasons[0].1, 20);
+        assert_eq!(reasons[1].1, 20);
     }
 }
