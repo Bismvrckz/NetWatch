@@ -326,6 +326,8 @@ impl Aggregator {
                             signer: signer.clone(),
                         });
                     let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                    self.logger
+                        .log_trust_change("trust_process", &format!("{} ({})", path, signer));
                 }
                 for conn in self.map.values_mut() {
                     if conn
@@ -354,6 +356,10 @@ impl Aggregator {
                             port,
                         });
                     let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                    self.logger.log_trust_change(
+                        "trust_destination",
+                        &format!("{}:{:?}", host, port),
+                    );
                 }
                 for conn in self.map.values_mut() {
                     let host_match = conn.key.remote_addr.to_string().eq_ignore_ascii_case(&host)
@@ -706,6 +712,7 @@ pub fn run_aggregator(
     paused: Arc<AtomicBool>,
 ) {
     let mut agg = Aggregator::new(classifier, logger, state_path, whitelist_path, paused);
+    agg.logger.log_capture("started", "NetWatch capture dimulai");
     let mut last_publish = Instant::now();
 
     loop {
@@ -719,6 +726,7 @@ pub fn run_aggregator(
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 agg.publish(&shared);
+                agg.logger.log_capture("stopped", "NetWatch capture berhenti");
                 agg.logger.flush();
                 save_state(&agg.state_path, &agg.classifier.export_state());
                 break;
