@@ -2,7 +2,9 @@ use std::fmt;
 use std::net::IpAddr;
 use std::time::{Instant, SystemTime};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Proto {
     Tcp,
     Udp,
@@ -23,7 +25,7 @@ impl fmt::Display for Proto {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Direction {
     Outbound,
     Inbound,
@@ -42,7 +44,7 @@ impl fmt::Display for Direction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnSource {
     Etw,
     SnapshotInitial,
@@ -59,7 +61,7 @@ impl fmt::Display for ConnSource {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Verdict {
     Suspicious,
     Unusual,
@@ -81,7 +83,7 @@ impl fmt::Display for Verdict {
 }
 
 /// Kunci unik untuk menggabungkan event ke satu baris koneksi.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConnectionKey {
     pub pid: u32,
     pub proto: Proto,
