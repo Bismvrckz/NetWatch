@@ -18,15 +18,47 @@ pub const DUR_DETAIL_FADE_MS: f32 = 150.0;
 pub const DUR_MODAL_MS: f32 = 160.0;
 pub const DUR_BEAM_CARD_MS: f32 = 160.0;
 
-/// Ambient frame interval (ms) for continuous Overview motion (scrolling Events/s chart &
-/// U2a subtle strand/beam pulses). 40 ms (25 fps) keeps motion fluid while holding single-core
-/// Overview CPU comfortably under 3%.
-pub const AMBIENT_OVERVIEW_INTERVAL_MS: u32 = 40;
+/// Target frame rate (Hz) for steady continuous Overview motion.
+///
+/// We never run a software timer (e.g. 25 fps / 40 ms), because software timers suffer Windows
+/// 15.6 ms tick quantization and beat irregularly against high-refresh displays (144/165/170/240 Hz).
+/// Instead, [`vblank_divisor`] picks the integer vblank divisor closest to this target so every
+/// frame lands on an exact display vblank with zero interval jitter.
+pub const TARGET_CONTINUOUS_FPS: f32 = 60.0;
+
+/// Choose an integer vblank divisor (`>= 1`) of `refresh_hz` whose resulting frame rate
+/// (`refresh_hz / divisor`) is closest to ~60 fps.
+///
+/// Examples:
+/// - 60 Hz → `1` (60.0 fps, every vblank)
+/// - 144 Hz → `2` (72.0 fps, every 2nd vblank; tied with 48 fps in Hz, closer in frame period)
+/// - 165 Hz → `3` (55.0 fps, every 3rd vblank)
+/// - 170 Hz → `3` (56.67 fps, every 3rd vblank)
+/// - 240 Hz → `4` (60.0 fps, every 4th vblank)
+pub fn vblank_divisor(refresh_hz: f32) -> u32 {
+    if !refresh_hz.is_finite() || refresh_hz <= TARGET_CONTINUOUS_FPS {
+        return 1;
+    }
+    let max_div = ((refresh_hz / TARGET_CONTINUOUS_FPS).ceil() as u32 + 1).clamp(1, 32);
+    let mut best_div = 1u32;
+    let mut best_err = f32::INFINITY;
+    for d in 1..=max_div {
+        let fps = refresh_hz / d as f32;
+        let err = (fps - TARGET_CONTINUOUS_FPS).abs();
+        // Strict `<` (minus tiny epsilon) breaks exact ties (like 144 Hz: 72 vs 48 fps) in favor
+        // of the smaller divisor, which has a smaller frame-time error and smoother feel.
+        if err < best_err - 1e-4 {
+            best_err = err;
+            best_div = d;
+        }
+    }
+    best_div
+}
 
 /// Frame pacing mode chosen by the UI message loop on every iteration.
 ///
-/// Pure Rust so pacing rules (idle `GetMessage`, vsync-locked `DwmFlush`, or capped ambient
-/// cadence) are 100% unit-testable without a display.
+/// Pure Rust so pacing rules (idle `GetMessage`, full-rate vsync `DwmFlush`, or even vblank
+/// divisor cadence) are 100% unit-testable without a display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FramePacing {
     /// Nothing is animating: sleep in blocking `GetMessageW` (~0% CPU, zero anim timer).
@@ -34,9 +66,9 @@ pub enum FramePacing {
     /// One or more short interactive transitions (tab switch, hover, toggle, modal appear) are
     /// active: render every frame synchronized to the display compositor (`DwmFlush`).
     DisplaySync,
-    /// Only continuous ambient Overview motion is active: cap frame rate to `interval_ms` so
-    /// Overview stays visually fluid while keeping single-core CPU under 3%.
-    AmbientCapped { interval_ms: u32 },
+    /// Continuous Overview motion is active: render on every `divisor`-th vblank (`DwmFlush`)
+    /// so the frame interval is a constant multiple of the monitor refresh period with zero jitter.
+    VBlankDivisor { divisor: u32 },
 }
 
 /// Decide how the Win32 message loop should wait and schedule the next frame.
@@ -44,8 +76,8 @@ pub fn choose_frame_pacing(
     window_visible: bool,
     animations_instant: bool,
     has_active_tweens: bool,
-    has_ambient_overview_motion: bool,
-    ambient_interval_ms: u32,
+    has_continuous_overview_motion: bool,
+    refresh_hz: f32,
 ) -> FramePacing {
     if !window_visible || animations_instant {
         return FramePacing::Idle;
@@ -53,9 +85,9 @@ pub fn choose_frame_pacing(
     if has_active_tweens {
         return FramePacing::DisplaySync;
     }
-    if has_ambient_overview_motion {
-        return FramePacing::AmbientCapped {
-            interval_ms: ambient_interval_ms.max(16),
+    if has_continuous_overview_motion {
+        return FramePacing::VBlankDivisor {
+            divisor: vblank_divisor(refresh_hz),
         };
     }
     FramePacing::Idle
@@ -544,30 +576,53 @@ mod tests {
     }
 
     #[test]
-    fn choose_frame_pacing_respects_visibility_instant_mode_tweens_and_ambient() {
+    fn vblank_divisor_picks_even_divisor_closest_to_60_fps() {
+        assert_eq!(vblank_divisor(60.0), 1);
+        assert_eq!(vblank_divisor(144.0), 2);
+        assert_eq!(vblank_divisor(165.0), 3);
+        assert_eq!(vblank_divisor(170.0), 3);
+        assert_eq!(vblank_divisor(240.0), 4);
+        // Additional common rates and defensive edge cases.
+        assert_eq!(vblank_divisor(30.0), 1);
+        assert_eq!(vblank_divisor(75.0), 1);
+        assert_eq!(vblank_divisor(120.0), 2);
+        assert_eq!(vblank_divisor(180.0), 3);
+        assert_eq!(vblank_divisor(360.0), 6);
+        assert_eq!(vblank_divisor(0.0), 1);
+        assert_eq!(vblank_divisor(-60.0), 1);
+        assert_eq!(vblank_divisor(f32::NAN), 1);
+        assert_eq!(vblank_divisor(f32::INFINITY), 1);
+    }
+
+    #[test]
+    fn choose_frame_pacing_respects_visibility_instant_mode_tweens_and_continuous_overview() {
         // Hidden window or Simple/SPI-off mode always stays fully idle.
         assert_eq!(
-            choose_frame_pacing(false, false, true, true, 33),
+            choose_frame_pacing(false, false, true, true, 170.0),
             FramePacing::Idle
         );
         assert_eq!(
-            choose_frame_pacing(true, true, true, true, 33),
+            choose_frame_pacing(true, true, true, true, 170.0),
             FramePacing::Idle
         );
         // Visible + Full + nothing animating -> idle GetMessage.
         assert_eq!(
-            choose_frame_pacing(true, false, false, false, 33),
+            choose_frame_pacing(true, false, false, false, 170.0),
             FramePacing::Idle
         );
-        // Active interactive tween overrides ambient cap for vsync-locked smoothness.
+        // Active interactive tween overrides divisor for full-rate vsync smoothness.
         assert_eq!(
-            choose_frame_pacing(true, false, true, true, 33),
+            choose_frame_pacing(true, false, true, true, 170.0),
             FramePacing::DisplaySync
         );
-        // Only continuous Overview motion -> capped ambient interval.
+        // Only continuous Overview motion -> steady vblank divisor closest to ~60 fps.
         assert_eq!(
-            choose_frame_pacing(true, false, false, true, 33),
-            FramePacing::AmbientCapped { interval_ms: 33 }
+            choose_frame_pacing(true, false, false, true, 170.0),
+            FramePacing::VBlankDivisor { divisor: 3 }
+        );
+        assert_eq!(
+            choose_frame_pacing(true, false, false, true, 60.0),
+            FramePacing::VBlankDivisor { divisor: 1 }
         );
     }
 

@@ -43,6 +43,39 @@ pub(crate) fn sanitize_f32(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
+/// Map a sample's wall-clock age (`age_secs = now_secs - sample_time_secs`) onto a horizontal
+/// time axis `[x0, x1]` covering `window_secs` seconds.
+///
+/// - `age_secs == 0.0` ("now") maps to `x1` (right edge).
+/// - `age_secs == window_secs` (oldest edge) maps to `x0` (left edge).
+/// - Ages outside `[0, window_secs]` extrapolate linearly (never clamped) so incoming points at
+///   the right edge and outgoing points at the left edge glide at a strictly constant velocity
+///   under the plot clip rect.
+#[inline]
+pub fn time_age_to_x(age_secs: f64, window_secs: f64, x0: f32, x1: f32) -> f32 {
+    if !age_secs.is_finite() || !window_secs.is_finite() || window_secs <= 0.0 {
+        return sanitize_f32(x1);
+    }
+    let span = sanitize_f32(x1) - sanitize_f32(x0);
+    let frac = 1.0 - (age_secs / window_secs);
+    sanitize_f32(x0) + (frac as f32) * span
+}
+
+/// Convenience wrapper computing `x = f(now_secs - sample_time_secs)` for wall-clock scrolling.
+#[inline]
+pub fn sample_time_to_x(
+    now_secs: f64,
+    sample_time_secs: f64,
+    window_secs: f64,
+    x0: f32,
+    x1: f32,
+) -> f32 {
+    if !now_secs.is_finite() || !sample_time_secs.is_finite() {
+        return sanitize_f32(x1);
+    }
+    time_age_to_x(now_secs - sample_time_secs, window_secs, x0, x1)
+}
+
 /// Format byte counts compactly for chart axis labels (`"0"`, `"640 KB"`, `"1.2 MB"`).
 pub(crate) fn format_bytes_short(bytes: u64) -> String {
     if bytes == 0 {
@@ -67,6 +100,44 @@ pub(crate) fn format_bytes_short(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::ui::shapes::{Point, all_shapes_finite};
+
+    #[test]
+    fn sample_time_to_x_maps_endpoints_and_moves_at_constant_wall_clock_velocity() {
+        let x0 = 40.0_f32;
+        let x1 = 630.0_f32;
+        let window = 59.0_f64; // 10.0 DIP per second
+
+        // age = 0 -> right edge (now); age = window -> left edge (-59s)
+        assert!((sample_time_to_x(100.0, 100.0, window, x0, x1) - x1).abs() < 1e-4);
+        assert!((sample_time_to_x(100.0, 41.0, window, x0, x1) - x0).abs() < 1e-4);
+
+        // Constant velocity: every 0.25 s shifts X left by exactly 2.5 DIP (no easing, no clamping).
+        let sample_t = 95.0;
+        let mut prev_x = sample_time_to_x(94.5, sample_t, window, x0, x1);
+        assert!(prev_x > x1, "future/buffered sample starts off right edge");
+        for step in 1..=20 {
+            let now = 94.5 + step as f64 * 0.25;
+            let x = sample_time_to_x(now, sample_t, window, x0, x1);
+            let dx = x - prev_x;
+            assert!(
+                (dx - (-2.5)).abs() < 1e-3,
+                "expected constant dx=-2.5 at step {step}, got {dx}"
+            );
+            prev_x = x;
+        }
+
+        // Works for 60-minute (3600 s) window as well.
+        let x_now = time_age_to_x(0.0, 3600.0, 64.0, 456.0);
+        let x_half = time_age_to_x(1800.0, 3600.0, 64.0, 456.0);
+        let x_old = time_age_to_x(3600.0, 3600.0, 64.0, 456.0);
+        assert!((x_now - 456.0).abs() < 1e-4);
+        assert!((x_half - 260.0).abs() < 1e-4);
+        assert!((x_old - 64.0).abs() < 1e-4);
+
+        // Non-finite / zero window falls back safely to finite x1.
+        assert!(time_age_to_x(f64::NAN, 60.0, x0, x1).is_finite());
+        assert!(time_age_to_x(5.0, 0.0, x0, x1).is_finite());
+    }
 
     #[test]
     fn layouts_never_emit_nan_or_inf_even_with_non_finite_inputs() {
