@@ -27,6 +27,13 @@ pub struct Classifier {
     pub seen_destinations: HashMap<String, HashSet<String>>,
     beacon_windows: HashMap<String, VecDeque<u64>>,
     pub state_dirty: bool,
+    /// Hash reputation per lower-case exe path, filled by the hash worker.
+    pub hash_verdicts: HashMap<String, crate::hashcheck::HashVerdict>,
+    /// True when Settings picked Defender or VirusTotal.
+    pub hash_check_enabled: bool,
+    hash_requested: HashSet<String>,
+    /// Paths worth a hash check, drained by the aggregator after each classify.
+    pub hash_wanted: Vec<String>,
 }
 
 pub struct ClassifyInput<'a> {
@@ -55,6 +62,10 @@ impl Classifier {
             seen_destinations: state.seen_destinations,
             beacon_windows,
             state_dirty: false,
+            hash_verdicts: HashMap::new(),
+            hash_check_enabled: false,
+            hash_requested: HashSet::new(),
+            hash_wanted: Vec::new(),
         }
     }
 
@@ -363,6 +374,31 @@ impl Classifier {
                 Reason::with_arg(ReasonKey::UncommonPort, input.remote_port.to_string()),
                 w,
             ));
+        }
+
+        // Hash reputation (optional). Only exes that already scored something get checked, so
+        // ordinary trusted apps never cost a Defender scan or a VirusTotal lookup.
+        if !path_lower.is_empty() {
+            match self.hash_verdicts.get(&path_lower) {
+                Some(crate::hashcheck::HashVerdict::Malicious { engines, source }) => {
+                    let w = 90;
+                    score += w;
+                    reasons.push((
+                        Reason::with_arg(ReasonKey::HashMalicious, format!("{source}: {engines}")),
+                        w,
+                    ));
+                }
+                Some(crate::hashcheck::HashVerdict::Clean { source }) if source == "VirusTotal" => {
+                    score = (score - 20).max(0);
+                    reasons.push((Reason::with_arg(ReasonKey::HashClean, source.clone()), -20));
+                }
+                Some(_) => {}
+                None => {
+                    if self.hash_check_enabled && score > 0 && self.hash_requested.insert(path_lower.clone()) {
+                        self.hash_wanted.push(path_lower.clone());
+                    }
+                }
+            }
         }
 
         // First-seen process check
@@ -856,5 +892,24 @@ mod tests {
         );
         let (v, _, _) = cls.classify(&input(&ps, [8, 8, 8, 8], 4444, Some("example.com")));
         assert_eq!(v, Verdict::Suspicious, "LOLBin to a known bad port");
+
+        // Hash reputation: the weak-signal tool above becomes Suspicious once a provider flags its
+        // hash, and a VirusTotal-clean hash lowers its score. Unknown paths are queued only when enabled.
+        let mut cls = test_classifier();
+        cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
+        assert!(cls.hash_wanted.is_empty(), "hash check is off by default");
+        cls.hash_check_enabled = true;
+        cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
+        cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
+        assert_eq!(cls.hash_wanted.len(), 1, "each exe is queued once");
+        let path = tool.path.clone().unwrap().to_ascii_lowercase();
+        cls.hash_verdicts.insert(path.clone(), crate::hashcheck::HashVerdict::Malicious { engines: 12, source: "VirusTotal".into() });
+        let (v, _, _) = cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
+        assert_eq!(v, Verdict::Suspicious, "known-bad hash is a strong signal");
+        cls.hash_verdicts.insert(path.clone(), crate::hashcheck::HashVerdict::Unknown);
+        let (_, before, _) = cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
+        cls.hash_verdicts.insert(path, crate::hashcheck::HashVerdict::Clean { source: "VirusTotal".into() });
+        let (v, after, _) = cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
+        assert!(after < before && v != Verdict::Suspicious, "clean hash lowers the score");
     }
 }

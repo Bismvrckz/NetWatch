@@ -105,6 +105,17 @@ pub enum DashboardEffects {
     Simple,
 }
 
+/// Where to check executable hashes. Off by default: VirusTotal sends the file hash (never the
+/// file) to the internet, Defender stays local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HashProvider {
+    #[default]
+    Off,
+    Defender,
+    VirusTotal,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationSettings {
@@ -141,6 +152,9 @@ pub struct SettingsConfig {
     pub log_retention_days: u64,
     pub dashboard_effects: DashboardEffects,
     pub start_with_windows: bool,
+    pub hash_provider: HashProvider,
+    /// User's own VirusTotal API key (free tier: 4 lookups/min, 500/day). Never logged.
+    pub vt_api_key: String,
     /// Buka jendela dashboard langsung saat user menjalankan `netwatch.exe` manual.
     /// Memakai `default_true` agar file `settings.toml` versi lama otomatis tetap aktif (`true`).
     #[serde(default = "default_true")]
@@ -159,6 +173,8 @@ impl Default for SettingsConfig {
             log_retention_days: 30,
             dashboard_effects: DashboardEffects::Auto,
             start_with_windows: false,
+            hash_provider: HashProvider::Off,
+            vt_api_key: String::new(),
             open_dashboard_on_start: true,
         }
     }

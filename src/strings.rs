@@ -476,6 +476,14 @@ define_strings! {
         "First-seen process",
         "Proses baru pertama kali terlihat"
     ),
+    ReasonHashMalicious => (
+        "Known malware hash ({0})",
+        "Hash dikenal sebagai malware ({0})"
+    ),
+    ReasonHashClean => (
+        "Hash checked clean ({0})",
+        "Hash dicek bersih ({0})"
+    ),
     ReasonNormalApp => (
         "Normal application",
         "Aplikasi normal"
@@ -539,6 +547,8 @@ pub enum ReasonKey {
     UnsignedFile,
     UncommonPort,
     FirstSeenProcess,
+    HashMalicious,
+    HashClean,
     NormalApp,
     /// Free-text fallback (e.g., offline demo fixtures).
     Custom,
@@ -562,6 +572,7 @@ impl ReasonKey {
                 | ReasonKey::RdpInboundInternet
                 | ReasonKey::Beaconing
                 | ReasonKey::WfpBlockedRepeated
+                | ReasonKey::HashMalicious
         )
     }
 
@@ -587,6 +598,8 @@ impl ReasonKey {
         ReasonKey::UnsignedFile,
         ReasonKey::UncommonPort,
         ReasonKey::FirstSeenProcess,
+        ReasonKey::HashMalicious,
+        ReasonKey::HashClean,
         ReasonKey::NormalApp,
     ];
 
@@ -613,6 +626,8 @@ impl ReasonKey {
             ReasonKey::UnsignedFile => Some(StrKey::ReasonUnsignedFile),
             ReasonKey::UncommonPort => Some(StrKey::ReasonUncommonPort),
             ReasonKey::FirstSeenProcess => Some(StrKey::ReasonFirstSeenProcess),
+            ReasonKey::HashMalicious => Some(StrKey::ReasonHashMalicious),
+            ReasonKey::HashClean => Some(StrKey::ReasonHashClean),
             ReasonKey::NormalApp => Some(StrKey::ReasonNormalApp),
             ReasonKey::Custom => None,
         }

@@ -206,6 +206,11 @@ pub fn run_core_process(autostart: bool) -> Result<()> {
             );
         })?;
 
+    // Hash-check provider and other runtime settings reach the aggregator the same way a UI change does.
+    if let Ok(s) = shared_settings.read() {
+        let _ = tx.send(ConnEvent::ApplySettings(s.clone()));
+    }
+
     // 7. Jalankan ETW session.
     let trace = start_etw(tx.clone())?;
 

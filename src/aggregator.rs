@@ -84,6 +84,9 @@ pub struct Aggregator {
     events_per_sec: u64,
     last_prune: Instant,
     last_state_save: Instant,
+    hash_worker: Option<crate::hashcheck::HashWorker>,
+    hash_provider: crate::config::HashProvider,
+    vt_api_key: String,
 }
 
 impl Aggregator {
@@ -116,6 +119,95 @@ impl Aggregator {
             events_per_sec: 0,
             last_prune: Instant::now(),
             last_state_save: Instant::now(),
+            hash_worker: None,
+            hash_provider: crate::config::HashProvider::Off,
+            vt_api_key: String::new(),
+        }
+    }
+
+    /// Send newly wanted hash checks to the worker and apply finished ones: store the verdict and
+    /// re-classify every live connection of that exe so the UI and toasts update.
+    fn pump_hash_checks(&mut self) {
+        if self.classifier.hash_check_enabled {
+            let wanted = std::mem::take(&mut self.classifier.hash_wanted);
+            if !wanted.is_empty() {
+                let worker = self.hash_worker.get_or_insert_with(crate::hashcheck::HashWorker::spawn);
+                for path in wanted {
+                    worker.submit(crate::hashcheck::HashJob {
+                        path,
+                        provider: self.hash_provider,
+                        vt_api_key: self.vt_api_key.clone(),
+                    });
+                }
+            }
+        }
+        let mut done = Vec::new();
+        if let Some(w) = &self.hash_worker {
+            while let Some(r) = w.try_result() {
+                done.push(r);
+            }
+        }
+        for r in done {
+            if let Some(sha) = &r.sha256 {
+                self.logger.log_capture("hash_check", &format!("{} sha256={} {:?}", r.path_lower, sha, r.verdict));
+            }
+            self.classifier.hash_verdicts.insert(r.path_lower.clone(), r.verdict);
+            self.reclassify_path(&r.path_lower);
+        }
+    }
+
+    /// Re-run the classifier for every live connection of one exe (after its hash check ends).
+    fn reclassify_path(&mut self, path_lower: &str) {
+        let keys: Vec<ConnectionKey> = self
+            .map
+            .values()
+            .filter(|c| {
+                c.verdict != Verdict::Local
+                    && c.process_path.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(path_lower))
+            })
+            .map(|c| c.key.clone())
+            .collect();
+        for key in keys {
+            let proc_info = self.proc_cache.get_or_resolve(key.pid);
+            let parent_name = proc_info
+                .parent_pid
+                .map(|ppid| self.proc_cache.get_or_resolve(ppid).name);
+            let blocked = self
+                .wfp_blocked_counts
+                .get(&(key.pid, key.remote_addr, key.remote_port))
+                .copied()
+                .unwrap_or(0);
+            let Some(conn) = self.map.get(&key) else { continue };
+            let (direction, domain) = (conn.direction, conn.domain.clone());
+            let (verdict, score, reasons) = self.classifier.classify(&ClassifyInput {
+                proc_info: &proc_info,
+                parent_name: parent_name.as_deref(),
+                proto: key.proto,
+                direction,
+                local_addr: key.local_addr,
+                local_port: key.local_port,
+                remote_addr: key.remote_addr,
+                remote_port: key.remote_port,
+                domain: domain.as_deref(),
+                wfp_blocked_count: blocked,
+            });
+            let Some(conn) = self.map.get_mut(&key) else { continue };
+            let escalated = verdict == Verdict::Suspicious && conn.verdict != Verdict::Suspicious;
+            conn.verdict = verdict;
+            conn.score = score;
+            conn.reasons = reasons;
+            if escalated {
+                self.pending_alerts.push(SuspiciousAlert {
+                    key: conn.key.clone(),
+                    verdict: conn.verdict,
+                    process_name: conn.process_name.clone(),
+                    process_path: conn.process_path.clone(),
+                    signer: conn.signer.clone(),
+                    remote: format_alert_remote(conn),
+                    reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
+                });
+            }
+            self.logger.log_connection(conn, "verdict_change");
         }
     }
 
@@ -493,6 +585,12 @@ impl Aggregator {
                 self.classifier.rules.suspicious_threshold = safe.suspicious_threshold;
                 self.classifier.rules.unusual_threshold = safe.unusual_threshold;
                 self.classifier.rules.flag_new_destination = safe.flag_new_destination;
+                self.hash_provider = safe.hash_provider;
+                self.vt_api_key = safe.vt_api_key.clone();
+                self.classifier.hash_check_enabled = safe.hash_provider != crate::config::HashProvider::Off;
+                if !self.classifier.hash_check_enabled {
+                    self.hash_worker = None;
+                }
                 self.classifier.rules.log_retention_days = safe.log_retention_days;
                 self.logger.set_retention_days(safe.log_retention_days);
 
@@ -921,6 +1019,7 @@ pub fn run_aggregator(
             }
         }
 
+        agg.pump_hash_checks();
         agg.logger.maybe_flush();
 
         if agg.classifier.state_dirty && agg.last_state_save.elapsed().as_secs() >= 30 {
