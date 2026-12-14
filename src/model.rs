@@ -165,6 +165,18 @@ pub enum ConnEvent {
         host: String,
         port: Option<u16>,
     },
+    /// Hapus proses dari whitelist (divalidasi terhadap entri yang benar-benar ada di core).
+    RemoveTrustProcess {
+        path: String,
+        signer: String,
+    },
+    /// Hapus tujuan dari whitelist (divalidasi terhadap entri yang benar-benar ada di core).
+    RemoveTrustDestination {
+        host: String,
+        port: Option<u16>,
+    },
+    /// Bersihkan state pembelajaran (`seen_processes`, `seen_destinations`, `beacon_history`).
+    ResetLearnedState,
     /// Bersihkan daftar koneksi yang tersimpan di memori aggregator.
     Clear,
     /// Terapkan konfigurasi settings terbaru ke classifier & logger tanpa restart.
@@ -177,6 +189,7 @@ pub struct Connection {
     pub key: ConnectionKey,
     pub process_name: String,
     pub process_path: Option<String>,
+    pub parent_name: Option<String>,
     pub service_name: Option<String>,
     pub signer: String,
     pub domain: Option<String>,

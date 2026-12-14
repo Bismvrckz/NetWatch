@@ -4,13 +4,19 @@
 
 use crate::config::SettingsConfig;
 use crate::ipc::pipe::ClientConnection;
-use crate::ipc::protocol::{CoreToUi, SnapshotDto, UiToCore};
+use crate::ipc::protocol::{CoreToUi, SnapshotDto, UiToCore, WhitelistDto};
+use crate::logger::LogEntry;
 
 /// Incoming UI update delivered by a [`UiDataSource`].
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     Snapshot(SnapshotDto),
     SettingsChanged(SettingsConfig),
+    WhitelistChanged(WhitelistDto),
+    LogResult {
+        entries: Vec<LogEntry>,
+        truncated: bool,
+    },
     Focus,
     Shutdown,
     Disconnected,
@@ -48,13 +54,17 @@ impl UiDataSource for PipeDataSource {
             match res {
                 Ok(CoreToUi::Snapshot(snap)) => events.push(UiEvent::Snapshot(snap)),
                 Ok(CoreToUi::SettingsChanged(cfg)) => events.push(UiEvent::SettingsChanged(cfg)),
+                Ok(CoreToUi::WhitelistChanged(wl)) => events.push(UiEvent::WhitelistChanged(wl)),
                 Ok(CoreToUi::Focus) => events.push(UiEvent::Focus),
                 Ok(CoreToUi::Shutdown) => {
                     events.push(UiEvent::Shutdown);
                     drop_conn = true;
                     break;
                 }
-                Ok(CoreToUi::Alert(_)) | Ok(CoreToUi::LogResult { .. }) => {}
+                Ok(CoreToUi::LogResult { entries, truncated }) => {
+                    events.push(UiEvent::LogResult { entries, truncated });
+                }
+                Ok(CoreToUi::Alert(_)) => {}
                 Err(_) => {
                     events.push(UiEvent::Disconnected);
                     drop_conn = true;

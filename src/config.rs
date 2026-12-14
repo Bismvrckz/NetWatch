@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 const DEFAULT_WHITELIST_TOML: &str = include_str!("../config/whitelist.toml");
 const DEFAULT_RULES_TOML: &str = include_str!("../config/rules.toml");
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhitelistedProcess {
     pub path: String,
     pub signer: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhitelistedDestination {
     pub host: String,
     pub port: Option<u16>,
@@ -233,6 +233,19 @@ pub fn load_settings(path: &Path) -> SettingsConfig {
     }
 }
 
+/// Validasi dan rapikan `SettingsConfig` dari UI sebelum disimpan/diterapkan di core.
+///
+/// Kenapa perlu di sisi core? Proses UI tidak boleh bisa mengirim threshold di luar 1..=100,
+/// jam quiet hours >= 24, atau retensi log 0/berlebihan ke core yang berjalan elevated.
+pub fn sanitize_settings(mut cfg: SettingsConfig) -> SettingsConfig {
+    cfg.suspicious_threshold = cfg.suspicious_threshold.clamp(1, 100);
+    cfg.unusual_threshold = cfg.unusual_threshold.clamp(1, cfg.suspicious_threshold);
+    cfg.log_retention_days = cfg.log_retention_days.clamp(1, 365);
+    cfg.notifications.quiet_start_hour = cfg.notifications.quiet_start_hour.min(23);
+    cfg.notifications.quiet_end_hour = cfg.notifications.quiet_end_hour.min(23);
+    cfg
+}
+
 pub fn save_settings(path: &Path, cfg: &SettingsConfig) -> Result<()> {
     let text = toml::to_string_pretty(cfg)?;
     fs::write(path, text)?;
@@ -283,6 +296,30 @@ mod tests {
         assert_eq!(load_settings(&path), cfg);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sanitize_settings_clamps_out_of_range_values() {
+        let mut cfg = SettingsConfig::default();
+        cfg.suspicious_threshold = 250;
+        cfg.unusual_threshold = 120;
+        cfg.log_retention_days = 0;
+        cfg.notifications.quiet_start_hour = 99;
+        cfg.notifications.quiet_end_hour = 42;
+
+        let clean = sanitize_settings(cfg);
+        assert_eq!(clean.suspicious_threshold, 100);
+        assert_eq!(clean.unusual_threshold, 100);
+        assert_eq!(clean.log_retention_days, 1);
+        assert_eq!(clean.notifications.quiet_start_hour, 23);
+        assert_eq!(clean.notifications.quiet_end_hour, 23);
+
+        let mut inverted = SettingsConfig::default();
+        inverted.suspicious_threshold = 40;
+        inverted.unusual_threshold = 70;
+        let clean2 = sanitize_settings(inverted);
+        assert_eq!(clean2.suspicious_threshold, 40);
+        assert_eq!(clean2.unusual_threshold, 40);
     }
 }
 

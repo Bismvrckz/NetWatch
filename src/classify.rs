@@ -69,6 +69,14 @@ impl Classifier {
         }
     }
 
+    /// Bersihkan seluruh state pembelajaran (dipanggil dari tombol "Reset learned state" di Settings).
+    pub fn reset_learned_state(&mut self) {
+        self.seen_processes.clear();
+        self.seen_destinations.clear();
+        self.beacon_windows.clear();
+        self.state_dirty = true;
+    }
+
     /// Catat tujuan remote per proses; kembalikan `true` jika ini kontak pertama ke tujuan tersebut.
     pub fn check_and_mark_destination(
         &mut self,

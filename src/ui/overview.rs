@@ -1040,6 +1040,7 @@ mod tests {
             },
             process_name: proc.to_string(),
             process_path: Some(format!(r"C:\Users\u\AppData\Local\Temp\{proc}")),
+            parent_name: Some("cmd.exe".to_string()),
             service_name: None,
             signer: if verdict == Verdict::Suspicious {
                 String::new()
@@ -1131,6 +1132,7 @@ mod tests {
 
         SnapshotDto {
             connections,
+            processes: Vec::new(),
             event_rates: rate_tracker.snapshot_at(59_500),
             process_bytes: byte_tracker.snapshot_at(59),
             events_processed: 500,

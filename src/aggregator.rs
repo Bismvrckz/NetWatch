@@ -37,6 +37,10 @@ pub struct SharedState {
     pub pending_alerts: Vec<SuspiciousAlert>,
     pub process_bytes: HashMap<String, ProcessByteSnapshot>,
     pub event_rates: EventRateSnapshot,
+    pub trusted_processes: Vec<WhitelistedProcess>,
+    pub trusted_destinations: Vec<WhitelistedDestination>,
+    /// Naik setiap kali `whitelist.toml` diubah agar thread IPC otomatis mengirim `WhitelistChanged` ke UI.
+    pub whitelist_version: u64,
 }
 
 pub struct Aggregator {
@@ -50,6 +54,7 @@ pub struct Aggregator {
     byte_tracker: ProcessByteTracker,
     rate_tracker: EventRateTracker,
     last_observed_lost: u32,
+    whitelist_version: u64,
     state_path: PathBuf,
     whitelist_path: PathBuf,
     paused: Arc<AtomicBool>,
@@ -81,6 +86,7 @@ impl Aggregator {
             byte_tracker: ProcessByteTracker::new(),
             rate_tracker: EventRateTracker::new(),
             last_observed_lost: 0,
+            whitelist_version: 1,
             state_path,
             whitelist_path,
             paused,
@@ -103,6 +109,9 @@ impl Aggregator {
                     | ConnEvent::DnsQuery { .. }
                     | ConnEvent::TrustProcess { .. }
                     | ConnEvent::TrustDestination { .. }
+                    | ConnEvent::RemoveTrustProcess { .. }
+                    | ConnEvent::RemoveTrustDestination { .. }
+                    | ConnEvent::ResetLearnedState
                     | ConnEvent::Clear
                     | ConnEvent::ApplySettings(_)
             )
@@ -209,6 +218,7 @@ impl Aggregator {
                         key: key.clone(),
                         process_name: proc_info.name,
                         process_path: proc_info.path,
+                        parent_name,
                         service_name: proc_info.service_name,
                         signer,
                         domain,
@@ -329,6 +339,7 @@ impl Aggregator {
                             signer: signer.clone(),
                         });
                     let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                    self.whitelist_version = self.whitelist_version.wrapping_add(1);
                     self.logger
                         .log_trust_change("trust_process", &format!("{} ({})", path, signer));
                 }
@@ -359,6 +370,7 @@ impl Aggregator {
                             port,
                         });
                     let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                    self.whitelist_version = self.whitelist_version.wrapping_add(1);
                     self.logger.log_trust_change(
                         "trust_destination",
                         &format!("{}:{:?}", host, port),
@@ -379,6 +391,48 @@ impl Aggregator {
                     }
                 }
             }
+            ConnEvent::RemoveTrustProcess { path, signer } => {
+                // Validasi keamanan: hanya hapus jika entri benar-benar ada di whitelist saat ini.
+                let before = self.classifier.whitelist.processes.len();
+                self.classifier.whitelist.processes.retain(|p| {
+                    !(p.path.eq_ignore_ascii_case(&path) && p.signer.eq_ignore_ascii_case(&signer))
+                });
+                if self.classifier.whitelist.processes.len() < before {
+                    let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                    self.whitelist_version = self.whitelist_version.wrapping_add(1);
+                    self.logger.log_trust_change(
+                        "remove_trust_process",
+                        &format!("Removed {} ({}) from trusted list", path, signer),
+                    );
+                }
+            }
+            ConnEvent::RemoveTrustDestination { host, port } => {
+                let before = self.classifier.whitelist.destinations.len();
+                self.classifier.whitelist.destinations.retain(|d| {
+                    !(d.host.eq_ignore_ascii_case(&host) && d.port == port)
+                });
+                if self.classifier.whitelist.destinations.len() < before {
+                    let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                    self.whitelist_version = self.whitelist_version.wrapping_add(1);
+                    let target = match port {
+                        Some(p) => format!("{host}:{p}"),
+                        None => host.clone(),
+                    };
+                    self.logger.log_trust_change(
+                        "remove_trust_destination",
+                        &format!("Removed {target} from trusted destinations"),
+                    );
+                }
+            }
+            ConnEvent::ResetLearnedState => {
+                self.classifier.reset_learned_state();
+                save_state(&self.state_path, &self.classifier.export_state());
+                self.classifier.state_dirty = false;
+                self.logger.log_capture(
+                    "reset_learned_state",
+                    "Learned destinations and process history reset",
+                );
+            }
             ConnEvent::Clear => {
                 self.map.clear();
                 self.map.shrink_to(64);
@@ -386,11 +440,33 @@ impl Aggregator {
                 self.wfp_blocked_counts.shrink_to(32);
             }
             ConnEvent::ApplySettings(settings) => {
-                self.classifier.rules.suspicious_threshold = settings.suspicious_threshold;
-                self.classifier.rules.unusual_threshold = settings.unusual_threshold;
-                self.classifier.rules.flag_new_destination = settings.flag_new_destination;
-                self.classifier.rules.log_retention_days = settings.log_retention_days;
-                self.logger.set_retention_days(settings.log_retention_days);
+                let safe = crate::config::sanitize_settings(settings);
+                self.classifier.rules.suspicious_threshold = safe.suspicious_threshold;
+                self.classifier.rules.unusual_threshold = safe.unusual_threshold;
+                self.classifier.rules.flag_new_destination = safe.flag_new_destination;
+                self.classifier.rules.log_retention_days = safe.log_retention_days;
+                self.logger.set_retention_days(safe.log_retention_days);
+
+                // Terapkan threshold baru secara langsung ke koneksi yang ada tanpa restart.
+                let sus_th = safe.suspicious_threshold;
+                let un_th = safe.unusual_threshold;
+                for conn in self.map.values_mut() {
+                    if matches!(conn.verdict, Verdict::Local | Verdict::WindowsCommon) {
+                        continue;
+                    }
+                    let has_weighted = conn.reasons.iter().any(|(_, w)| *w > 0);
+                    if !has_weighted {
+                        continue;
+                    }
+                    let s = conn.score as i32;
+                    conn.verdict = if s >= sus_th {
+                        Verdict::Suspicious
+                    } else if s >= un_th {
+                        Verdict::Unusual
+                    } else {
+                        Verdict::App
+                    };
+                }
             }
         }
 
@@ -494,6 +570,7 @@ impl Aggregator {
                     key: key.clone(),
                     process_name: proc_info.name,
                     process_path: proc_info.path,
+                    parent_name,
                     service_name: proc_info.service_name,
                     signer,
                     domain,
@@ -562,6 +639,11 @@ impl Aggregator {
             guard.snapshot_only_count = snapshot_only_count;
             guard.process_bytes = self.byte_tracker.snapshot();
             guard.event_rates = self.rate_tracker.snapshot();
+            if guard.whitelist_version != self.whitelist_version {
+                guard.trusted_processes = self.classifier.whitelist.processes.clone();
+                guard.trusted_destinations = self.classifier.whitelist.destinations.clone();
+                guard.whitelist_version = self.whitelist_version;
+            }
             if !self.pending_alerts.is_empty() {
                 guard.pending_alerts.append(&mut self.pending_alerts);
             }
@@ -688,6 +770,7 @@ impl Aggregator {
             key: key.clone(),
             process_name: proc_info.name,
             process_path: proc_info.path,
+            parent_name,
             service_name: proc_info.service_name,
             signer,
             domain,

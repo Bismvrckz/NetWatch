@@ -5,6 +5,8 @@ pub mod layout;
 pub mod overview;
 pub mod panels;
 pub mod shapes;
+pub mod tabs;
 pub mod theme;
 pub mod tray;
+pub mod win_actions;
 pub mod window;

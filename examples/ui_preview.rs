@@ -11,13 +11,17 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
-use netwatch::config::SettingsConfig;
-use netwatch::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore};
+use chrono::NaiveDate;
+use netwatch::config::{SettingsConfig, ThemeSetting, WhitelistedDestination, WhitelistedProcess};
+use netwatch::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
+use netwatch::logger::{LogEntry, LogEventType};
 use netwatch::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
+use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
 use netwatch::ui::d2d::D2dRenderer;
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
@@ -26,8 +30,11 @@ use netwatch::ui::layout::frame::{FrameInput, Tab, frame_colors, layout_frame};
 use netwatch::ui::overview::{
     overview_panels, snapshot_to_beams, snapshot_to_events, snapshot_to_flow, snapshot_to_status,
 };
-use netwatch::ui::panels::VerdictFilter;
+use netwatch::ui::panels::ConnectionsFilterState;
 use netwatch::ui::shapes::{Point, all_shapes_finite};
+use netwatch::ui::tabs::log::LogTabState;
+use netwatch::ui::tabs::processes::ProcessesTabState;
+use netwatch::ui::tabs::settings::SettingsTabState;
 use netwatch::ui::window::{
     DashboardSceneInput, build_dashboard_scene, count_connections_by_verdict,
     run_ui_window_with_source,
@@ -90,6 +97,14 @@ pub fn demo_snapshot() -> SnapshotDto {
             },
             process_name: proc_name.to_string(),
             process_path: Some(path.to_string()),
+            parent_name: Some(match proc_name {
+                "updater_x.exe" | "powershell.exe" => "cmd.exe ← explorer.exe",
+                "svchost.exe" | "MsMpEng.exe" => "services.exe",
+                "node.exe" => "Code.exe",
+                "postgres.exe" => "pg_ctl.exe",
+                _ => "explorer.exe",
+            }
+            .to_string()),
             service_name: service.map(str::to_string),
             signer: signer.to_string(),
             domain: domain.map(str::to_string),
@@ -733,12 +748,42 @@ pub fn demo_snapshot() -> SnapshotDto {
 
     // Background normal apps + loopback to reach ~214 active connections.
     for k in 0..50u16 {
-        let (proc, pid, signer, dom) = match k % 5 {
-            0 => ("Spotify.exe", 6020, "Spotify AB", "audio.example.net"),
-            1 => ("OneDrive.exe", 5544, "Microsoft Corporation", "sync.example.com"),
-            2 => ("MsMpEng.exe", 3300, "Microsoft Windows", "defs.example.com"),
-            3 => ("Discord.exe", 4488, "Discord Inc.", "gateway.example.net"),
-            _ => ("Code.exe", 3920, "Microsoft Corporation", "api.example.org"),
+        let (proc, pid, path, signer, dom) = match k % 5 {
+            0 => (
+                "Spotify.exe",
+                6020,
+                r"C:\Program Files\Spotify.exe",
+                "Spotify AB",
+                "audio.example.net",
+            ),
+            1 => (
+                "OneDrive.exe",
+                5544,
+                r"C:\Program Files\OneDrive.exe",
+                "Microsoft Corporation",
+                "sync.example.com",
+            ),
+            2 => (
+                "MsMpEng.exe",
+                3300,
+                r"C:\ProgramData\Microsoft\Windows Defender\MsMpEng.exe",
+                "Microsoft Windows",
+                "defs.example.com",
+            ),
+            3 => (
+                "Discord.exe",
+                4488,
+                r"C:\Users\user\AppData\Local\Discord\Discord.exe",
+                "Discord Inc.",
+                "gateway.example.net",
+            ),
+            _ => (
+                "Code.exe",
+                3920,
+                r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+                "Microsoft Corporation",
+                "api.example.org",
+            ),
         };
         connections.push(mk(
             pid,
@@ -747,7 +792,7 @@ pub fn demo_snapshot() -> SnapshotDto {
             Ipv4Addr::new(198, 51, 100, 120 + (k % 20) as u8),
             443,
             proc,
-            &format!(r"C:\Program Files\{proc}"),
+            path,
             None,
             signer,
             Some(dom),
@@ -787,6 +832,143 @@ pub fn demo_snapshot() -> SnapshotDto {
             vec![],
         ));
     }
+
+    // Listening sockets matching mockup `#v-procs` (shown in Processes -> Listening ports).
+    let listen_specs: [(u32, Proto, IpAddr, u16, &str, &str, &str, Verdict, u8); 9] = [
+        (
+            9120,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            51800,
+            "updater_x.exe",
+            r"C:\Users\user\AppData\Local\Temp\updater_x.exe",
+            "",
+            Verdict::Suspicious,
+            87,
+        ),
+        (
+            1240,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            135,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            "Microsoft Windows",
+            Verdict::WindowsCommon,
+            0,
+        ),
+        (
+            1240,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            445,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            "Microsoft Windows",
+            Verdict::WindowsCommon,
+            0,
+        ),
+        (
+            1240,
+            Proto::Udp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            1900,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            "Microsoft Windows",
+            Verdict::WindowsCommon,
+            0,
+        ),
+        (
+            1240,
+            Proto::Tcp,
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            5357,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            "Microsoft Windows",
+            Verdict::WindowsCommon,
+            0,
+        ),
+        (
+            3920,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            52110,
+            "Code.exe",
+            r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+            "Microsoft Corporation",
+            Verdict::Local,
+            0,
+        ),
+        (
+            7732,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            3000,
+            "node.exe",
+            r"C:\Program Files\nodejs\node.exe",
+            "OpenJS Foundation",
+            Verdict::Unusual,
+            30,
+        ),
+        (
+            6020,
+            Proto::Udp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            57621,
+            "Spotify.exe",
+            r"C:\Program Files\Spotify.exe",
+            "Spotify AB",
+            Verdict::App,
+            0,
+        ),
+        (
+            1720,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            5432,
+            "postgres.exe",
+            r"C:\Program Files\PostgreSQL\16\bin\postgres.exe",
+            "PostgreSQL Global Dev.",
+            Verdict::Local,
+            0,
+        ),
+    ];
+    let mut listen_conns = Vec::with_capacity(listen_specs.len());
+    for (pid, proto, local_addr, local_port, proc_name, path, signer, verdict, score) in listen_specs {
+        let mut c = mk(
+            pid,
+            proto,
+            local_port,
+            Ipv4Addr::UNSPECIFIED,
+            0,
+            proc_name,
+            path,
+            None,
+            signer,
+            None,
+            Direction::Listen,
+            0,
+            0,
+            verdict,
+            score,
+            false,
+            mins_ago(55),
+            vec![],
+        );
+        c.key.local_addr = local_addr;
+        listen_conns.push(c);
+    }
+
+    // Aggregate per-process summaries using the exact backend `aggregate_processes` function.
+    let epoch = Instant::now();
+    let all_for_agg: Vec<_> = connections
+        .iter()
+        .chain(listen_conns.iter())
+        .map(|dto| dto.to_connection(epoch))
+        .collect();
+    let processes = aggregate_processes(&all_for_agg);
 
     // 7. 60-minute process byte history matching mockup's top ribbon strands.
     let strand_defs: [(&str, f64, f64, Option<(f64, f64)>); 10] = [
@@ -881,6 +1063,7 @@ pub fn demo_snapshot() -> SnapshotDto {
 
     SnapshotDto {
         connections,
+        processes,
         event_rates: EventRateSnapshot {
             by_kind,
             lost_per_sec,
@@ -898,21 +1081,276 @@ pub fn demo_snapshot() -> SnapshotDto {
     }
 }
 
+/// Build realistic demo log entries matching `logs` in `design/mockup/index.html`.
+pub fn demo_log_entries() -> Vec<LogEntry> {
+    let mk_alert = |ts: &str,
+                    verdict: &str,
+                    score: u8,
+                    dir: &str,
+                    proto: &str,
+                    pid: u32,
+                    proc_name: &str,
+                    svc: Option<&str>,
+                    local: &str,
+                    remote: &str,
+                    domain: Option<&str>,
+                    reasons: Vec<&str>|
+     -> LogEntry {
+        LogEntry {
+            ts: ts.to_string(),
+            entry_type: LogEventType::Alert,
+            event: "new".to_string(),
+            verdict: Some(verdict.to_string()),
+            score: Some(score),
+            direction: Some(dir.to_string()),
+            proto: Some(proto.to_string()),
+            pid: Some(pid),
+            process: Some(proc_name.to_string()),
+            path: None,
+            service: svc.map(str::to_string),
+            signer: None,
+            local: Some(local.to_string()),
+            remote: Some(remote.to_string()),
+            domain: domain.map(str::to_string),
+            source: Some("etw".to_string()),
+            reasons: reasons.into_iter().map(str::to_string).collect(),
+            message: None,
+        }
+    };
+    let mk_new = |ts: &str, pid: u32, proc_name: &str, remote: &str, dom: &str| -> LogEntry {
+        LogEntry {
+            ts: ts.to_string(),
+            entry_type: LogEventType::NewDestination,
+            event: "new".to_string(),
+            verdict: Some("APP".to_string()),
+            score: Some(12),
+            direction: Some("OUT".to_string()),
+            proto: Some("TCP".to_string()),
+            pid: Some(pid),
+            process: Some(proc_name.to_string()),
+            path: None,
+            service: None,
+            signer: None,
+            local: Some("192.168.1.20:51281".to_string()),
+            remote: Some(remote.to_string()),
+            domain: Some(dom.to_string()),
+            source: Some("etw".to_string()),
+            reasons: vec!["First contact with this destination".to_string()],
+            message: None,
+        }
+    };
+    let mk_msg = |ts: &str, entry_type: LogEventType, event: &str, msg: &str| -> LogEntry {
+        LogEntry {
+            ts: ts.to_string(),
+            entry_type,
+            event: event.to_string(),
+            verdict: None,
+            score: None,
+            direction: None,
+            proto: None,
+            pid: None,
+            process: None,
+            path: None,
+            service: None,
+            signer: None,
+            local: None,
+            remote: None,
+            domain: None,
+            source: None,
+            reasons: Vec::new(),
+            message: Some(msg.to_string()),
+        }
+    };
+
+    vec![
+        mk_alert(
+            "2026-12-14T14:02:11+07:00",
+            "SUS",
+            87,
+            "OUT",
+            "TCP",
+            9120,
+            "updater_x.exe",
+            None,
+            "192.168.1.20:51344",
+            "203.0.113.77:4444",
+            None,
+            vec![
+                "Unsigned binary in temp folder",
+                "Suspicious port 4444",
+                "Raw IP, no DNS lookup",
+            ],
+        ),
+        mk_alert(
+            "2026-12-14T14:01:58+07:00",
+            "SUS",
+            72,
+            "IN",
+            "TCP",
+            1240,
+            "svchost.exe",
+            Some("RemoteRegistry"),
+            "192.168.1.20:445",
+            "198.51.100.9:445",
+            None,
+            vec![
+                "Inbound SMB from public internet",
+                "Service rarely used (RemoteRegistry)",
+            ],
+        ),
+        mk_alert(
+            "2026-12-14T14:01:40+07:00",
+            "UNUSUAL",
+            35,
+            "OUT",
+            "UDP",
+            7732,
+            "node.exe",
+            None,
+            "0.0.0.0:61022",
+            "198.51.100.200:9999",
+            None,
+            vec!["Uncommon port for this app", "40 connections in 10 s"],
+        ),
+        mk_alert(
+            "2026-12-14T14:01:22+07:00",
+            "UNUSUAL",
+            48,
+            "OUT",
+            "TCP",
+            6604,
+            "powershell.exe",
+            None,
+            "192.168.1.20:51290",
+            "203.0.113.15:443",
+            Some("files.example.net"),
+            vec!["LOLBin making outbound connection", "Parent is cmd.exe"],
+        ),
+        mk_new(
+            "2026-12-14T14:00:58+07:00",
+            3920,
+            "Code.exe",
+            "198.51.100.60:443",
+            "marketplace.example.org",
+        ),
+        mk_msg(
+            "2026-12-14T13:59:47+07:00",
+            LogEventType::Capture,
+            "events_lost",
+            "12 events lost · ETW buffer full for 1 s",
+        ),
+        mk_new(
+            "2026-12-14T13:57:13+07:00",
+            2780,
+            "steam.exe",
+            "198.51.100.92:443",
+            "cdn.example.org",
+        ),
+        mk_msg(
+            "2026-12-14T12:58:03+07:00",
+            LogEventType::TrustChange,
+            "trust_process",
+            "Discord.exe added to trusted list (by you)",
+        ),
+        mk_msg(
+            "2026-12-14T09:12:40+07:00",
+            LogEventType::Capture,
+            "started",
+            "Capture started · ETW + WFP audit on",
+        ),
+        mk_alert(
+            "2026-12-13T22:41:05+07:00",
+            "UNUSUAL",
+            42,
+            "OUT",
+            "TCP",
+            5144,
+            "rundll32.exe",
+            None,
+            "192.168.1.20:50122",
+            "203.0.113.201:8080",
+            None,
+            vec!["LOLBin making outbound connection"],
+        ),
+        mk_new(
+            "2026-12-13T18:03:19+07:00",
+            5120,
+            "firefox.exe",
+            "198.51.100.41:443",
+            "new-site.example.com",
+        ),
+        mk_msg(
+            "2026-12-13T17:30:00+07:00",
+            LogEventType::Capture,
+            "wfp_restored",
+            "WFP audit policy restored on exit",
+        ),
+        mk_msg(
+            "2026-12-13T09:05:51+07:00",
+            LogEventType::Capture,
+            "started",
+            "Capture started · ETW + WFP audit on",
+        ),
+    ]
+}
+
+/// Demo user whitelist entries matching `#v-settings` in `design/mockup/index.html`.
+pub fn demo_whitelist() -> WhitelistDto {
+    WhitelistDto {
+        processes: vec![
+            WhitelistedProcess {
+                path: r"C:\Users\user\AppData\Local\Discord\Discord.exe".into(),
+                signer: "Discord Inc.".into(),
+            },
+            WhitelistedProcess {
+                path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+                signer: "Valve Corp.".into(),
+            },
+            WhitelistedProcess {
+                path: r"C:\Program Files\Spotify.exe".into(),
+                signer: "Spotify AB".into(),
+            },
+        ],
+        destinations: vec![
+            WhitelistedDestination {
+                host: "api.example.org".into(),
+                port: Some(443),
+            },
+            WhitelistedDestination {
+                host: "update.example.com".into(),
+                port: Some(443),
+            },
+        ],
+    }
+}
+
 /// Offline [`UiDataSource`] that feeds [`demo_snapshot`] into the real UI window without a pipe.
 struct DemoDataSource {
     snapshot: SnapshotDto,
     settings: SettingsConfig,
+    whitelist: WhitelistDto,
+    logs: Vec<LogEntry>,
     sent_initial: bool,
     pending_snapshot: bool,
+    pending_whitelist: bool,
+    pending_logs: Option<Vec<LogEntry>>,
 }
 
 impl DemoDataSource {
     fn new() -> Self {
+        let mut settings = SettingsConfig::default();
+        settings.theme = ThemeSetting::Dark;
+        settings.suspicious_threshold = 60;
+        settings.unusual_threshold = 30;
         Self {
             snapshot: demo_snapshot(),
-            settings: SettingsConfig::default(),
+            settings,
+            whitelist: demo_whitelist(),
+            logs: demo_log_entries(),
             sent_initial: false,
             pending_snapshot: false,
+            pending_whitelist: false,
+            pending_logs: None,
         }
     }
 }
@@ -923,9 +1361,23 @@ impl UiDataSource for DemoDataSource {
         if !self.sent_initial {
             self.sent_initial = true;
             out.push(UiEvent::Snapshot(self.snapshot.clone()));
-        } else if self.pending_snapshot {
-            self.pending_snapshot = false;
-            out.push(UiEvent::Snapshot(self.snapshot.clone()));
+            out.push(UiEvent::SettingsChanged(self.settings.clone()));
+            out.push(UiEvent::WhitelistChanged(self.whitelist.clone()));
+        } else {
+            if self.pending_snapshot {
+                self.pending_snapshot = false;
+                out.push(UiEvent::Snapshot(self.snapshot.clone()));
+            }
+            if self.pending_whitelist {
+                self.pending_whitelist = false;
+                out.push(UiEvent::WhitelistChanged(self.whitelist.clone()));
+            }
+        }
+        if let Some(entries) = self.pending_logs.take() {
+            out.push(UiEvent::LogResult {
+                entries,
+                truncated: false,
+            });
         }
         out
     }
@@ -947,6 +1399,14 @@ impl UiDataSource for DemoDataSource {
                         c.reasons.clear();
                     }
                 }
+                let epoch = Instant::now();
+                let all: Vec<_> = self
+                    .snapshot
+                    .connections
+                    .iter()
+                    .map(|d| d.to_connection(epoch))
+                    .collect();
+                self.snapshot.processes = aggregate_processes(&all);
                 self.pending_snapshot = true;
             }
             UiToCore::TrustDestination { host, .. } => {
@@ -961,16 +1421,56 @@ impl UiDataSource for DemoDataSource {
                         c.reasons.clear();
                     }
                 }
+                let epoch = Instant::now();
+                let all: Vec<_> = self
+                    .snapshot
+                    .connections
+                    .iter()
+                    .map(|d| d.to_connection(epoch))
+                    .collect();
+                self.snapshot.processes = aggregate_processes(&all);
                 self.pending_snapshot = true;
             }
             UiToCore::Clear => {
                 self.snapshot.connections.clear();
+                self.snapshot.processes.clear();
                 self.pending_snapshot = true;
             }
-            UiToCore::Hello { .. }
-            | UiToCore::ReadLog { .. }
-            | UiToCore::SetWfpAudit(_)
-            | UiToCore::Bye => {}
+            UiToCore::ReadLog { days, .. } => {
+                let filtered = if days <= 1 {
+                    self.logs
+                        .iter()
+                        .filter(|e| e.ts.starts_with("2026-12-14"))
+                        .cloned()
+                        .collect()
+                } else {
+                    self.logs.clone()
+                };
+                self.pending_logs = Some(filtered);
+            }
+            UiToCore::RemoveTrustProcess { path, signer } => {
+                self.whitelist.processes.retain(|p| {
+                    !(p.path.eq_ignore_ascii_case(&path) && p.signer.eq_ignore_ascii_case(&signer))
+                });
+                self.pending_whitelist = true;
+            }
+            UiToCore::RemoveTrustDestination { host, port } => {
+                self.whitelist
+                    .destinations
+                    .retain(|d| !(d.host.eq_ignore_ascii_case(&host) && d.port == port));
+                self.pending_whitelist = true;
+            }
+            UiToCore::SetWfpAudit(on) => {
+                self.snapshot.wfp_active = on;
+                self.pending_snapshot = true;
+            }
+            UiToCore::ResetLearnedState => {
+                for c in &mut self.snapshot.connections {
+                    c.is_new_destination = false;
+                }
+                self.pending_snapshot = true;
+            }
+            UiToCore::Hello { .. } | UiToCore::Bye => {}
         }
         true
     }
@@ -985,7 +1485,25 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     let flow = snapshot_to_flow(&snap);
     let beams = snapshot_to_beams(&snap);
     let events = snapshot_to_events(&snap);
-    let counts = count_connections_by_verdict(&snap.connections, true, true);
+    let conn_filter = ConnectionsFilterState::default();
+    let procs_state = ProcessesTabState {
+        selected_name: Some("updater_x.exe".to_string()),
+        ..Default::default()
+    };
+    let log_state = LogTabState {
+        entries: demo_log_entries(),
+        truncated: false,
+        loaded: true,
+        ..Default::default()
+    };
+    let mut demo_settings = SettingsConfig::default();
+    demo_settings.theme = ThemeSetting::Dark;
+    demo_settings.suspicious_threshold = 60;
+    demo_settings.unusual_threshold = 30;
+    let demo_wl = demo_whitelist();
+    let settings_state = SettingsTabState::default();
+    let demo_today = NaiveDate::from_ymd_opt(2026, 12, 14).expect("valid demo date");
+    let counts = count_connections_by_verdict(&snap.connections, false, true);
     let size_dip = (PREVIEW_W as f32, PREVIEW_H as f32);
 
     let mut renderer = D2dRenderer::new()?;
@@ -1002,10 +1520,19 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: None,
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1061,10 +1588,19 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: Some(hover_pt),
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1081,7 +1617,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("overview-hover.png"),
     )?;
 
-    // 3. Connections tab
+    // 3. Connections tab (V2 full: toolbar + table + 340 px right detail panel + footer)
     let conn_scene = build_dashboard_scene(
         &DashboardSceneInput {
             snapshot: &snap,
@@ -1093,10 +1629,19 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: None,
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1121,10 +1666,19 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: None,
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1137,7 +1691,81 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("processes.png"),
     )?;
 
-    // 5. Light theme Overview (visual verification that light theme is readable)
+    // 5. Log tab (V4 full: chips + range + search + grouped list + 400px JSONL detail)
+    let log_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Log,
+            dark_theme: true,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&log_scene.shapes));
+    renderer.render_to_png(
+        &log_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("log.png"),
+    )?;
+
+    // 6. Settings tab (V5 full: left nav + 7 frosted glass cards)
+    let settings_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Settings,
+            dark_theme: true,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&settings_scene.shapes));
+    renderer.render_to_png(
+        &settings_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("settings.png"),
+    )?;
+
+    // 7. Light theme Overview (visual verification that light theme is readable)
     let light_scene = build_dashboard_scene(
         &DashboardSceneInput {
             snapshot: &snap,
@@ -1149,10 +1777,19 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: None,
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1167,7 +1804,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     )?;
 
     println!(
-        "Generated 5 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
+        "Generated 7 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
         out_dir.display()
     );
     println!("  overview.png        ({} shapes)", ov_scene.shapes.len());
@@ -1177,6 +1814,11 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     );
     println!("  connections.png     ({} shapes)", conn_scene.shapes.len());
     println!("  processes.png       ({} shapes)", proc_scene.shapes.len());
+    println!("  log.png             ({} shapes)", log_scene.shapes.len());
+    println!(
+        "  settings.png        ({} shapes)",
+        settings_scene.shapes.len()
+    );
     println!("  overview-light.png  ({} shapes)", light_scene.shapes.len());
     Ok(())
 }
@@ -1208,6 +1850,8 @@ mod tests {
             "overview-hover.png",
             "connections.png",
             "processes.png",
+            "log.png",
+            "settings.png",
             "overview-light.png",
         ] {
             let bytes = fs::read(tmp.join(name)).expect("PNG should exist");

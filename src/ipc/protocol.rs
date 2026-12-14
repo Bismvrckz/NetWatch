@@ -24,9 +24,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::aggregator::{SharedState, SuspiciousAlert};
-use crate::config::SettingsConfig;
+use crate::config::{SettingsConfig, WhitelistedDestination, WhitelistedProcess};
 use crate::logger::{LogEntry, LogEventType};
 use crate::model::{ConnSource, Connection, ConnectionKey, Direction, Verdict};
+use crate::processes::{ProcessSummary, aggregate_processes};
 use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 
 /// Versi protokol IPC. Core menolak `Hello` jika versi UI berbeda agar struktur
@@ -36,7 +37,11 @@ use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 /// - v1: protokol awal (I1)
 /// - v2: tambah `CoreToUi::Focus`, `CoreToUi::Shutdown`, dan `UiToCore::SetWfpAudit` (S1)
 /// - v3: tambah `SnapshotDto::core_ram_bytes` untuk menampilkan RAM proses core di status bar UI (R4)
-pub const VERSION: u32 = 3;
+/// - v4: tambah `ConnectionDto::parent_name` untuk panel detail Connections & header Processes (V2)
+/// - v5: tambah `SnapshotDto::processes` hasil `aggregate_processes` untuk tab Processes (V3)
+/// - v6: tambah `CoreToUi::LogResult::truncated` untuk batas 5.000 entri log (V4)
+/// - v7: tambah `WhitelistDto`, `CoreToUi::WhitelistChanged`, `UiToCore::RemoveTrust*`, dan `ResetLearnedState` (V5)
+pub const VERSION: u32 = 7;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -142,6 +147,8 @@ pub struct ConnectionDto {
     pub key: ConnectionKey,
     pub process_name: String,
     pub process_path: Option<String>,
+    #[serde(default)]
+    pub parent_name: Option<String>,
     pub service_name: Option<String>,
     pub signer: String,
     pub domain: Option<String>,
@@ -197,6 +204,7 @@ impl ConnectionDto {
             key: conn.key.clone(),
             process_name: conn.process_name.clone(),
             process_path: conn.process_path.clone(),
+            parent_name: conn.parent_name.clone(),
             service_name: conn.service_name.clone(),
             signer: conn.signer.clone(),
             domain: conn.domain.clone(),
@@ -228,6 +236,7 @@ impl ConnectionDto {
             key: self.key.clone(),
             process_name: self.process_name.clone(),
             process_path: self.process_path.clone(),
+            parent_name: self.parent_name.clone(),
             service_name: self.service_name.clone(),
             signer: self.signer.clone(),
             domain: self.domain.clone(),
@@ -296,6 +305,10 @@ impl From<SuspiciousAlert> for AlertDto {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotDto {
     pub connections: Vec<ConnectionDto>,
+    /// Agregasi per program dari `processes::aggregate_processes` — hanya dihitung di core
+    /// ketika UI sedang terhubung (zero overhead saat idle di tray).
+    #[serde(default)]
+    pub processes: Vec<ProcessSummary>,
     pub event_rates: EventRateSnapshot,
     pub process_bytes: HashMap<String, ProcessByteSnapshot>,
     pub events_processed: u64,
@@ -338,6 +351,9 @@ impl SnapshotDto {
                 .shrink_to(self.connections.len().max(MIN_KEEP_CAP));
         }
 
+        // Hanya dijalankan di thread IPC saat sesi UI aktif; core idle tidak memanggil fungsi ini.
+        self.processes = aggregate_processes(&state.connections);
+
         self.event_rates = state.event_rates.clone();
         self.process_bytes = state.process_bytes.clone();
         self.events_processed = state.events_processed;
@@ -350,6 +366,15 @@ impl SnapshotDto {
     }
 }
 
+/// Daftar whitelist user (proses & tujuan) yang dikirim core ke UI untuk tab Settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhitelistDto {
+    #[serde(default)]
+    pub processes: Vec<WhitelistedProcess>,
+    #[serde(default)]
+    pub destinations: Vec<WhitelistedDestination>,
+}
+
 /// Pesan yang dikirim dari proses **core** ke proses **UI**.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreToUi {
@@ -358,9 +383,16 @@ pub enum CoreToUi {
     /// Peringatan koneksi mencurigakan baru.
     Alert(AlertDto),
     /// Balasan untuk permintaan `UiToCore::ReadLog`.
-    LogResult { entries: Vec<LogEntry> },
+    LogResult {
+        entries: Vec<LogEntry>,
+        /// `true` jika hasil dipotong pada batas `MAX_LOG_RESULTS` (5.000 entri terbaru).
+        #[serde(default)]
+        truncated: bool,
+    },
     /// Pemberitahuan bahwa konfigurasi settings berubah (atau kirim nilai awal saat connect).
     SettingsChanged(SettingsConfig),
+    /// Daftar proses/tujuan terpercaya saat ini dari `whitelist.toml`.
+    WhitelistChanged(WhitelistDto),
     /// Minta jendela UI tampil di depan (dipakai saat user klik Open di tray / jalankan exe lagi).
     Focus,
     /// Minta proses UI menutup jendela dan keluar dengan bersih (saat user klik Keluar di tray).
@@ -376,11 +408,15 @@ pub enum UiToCore {
     TrustProcess { path: String, signer: String },
     /// Masukkan tujuan (host/IP dan port opsional) ke whitelist.
     TrustDestination { host: String, port: Option<u16> },
+    /// Hapus proses dari whitelist (hanya jika benar-benar ada di `whitelist.toml`).
+    RemoveTrustProcess { path: String, signer: String },
+    /// Hapus tujuan dari whitelist (hanya jika benar-benar ada di `whitelist.toml`).
+    RemoveTrustDestination { host: String, port: Option<u16> },
     /// Jeda atau lanjutkan pencatatan event baru di aggregator.
     Pause(bool),
     /// Bersihkan daftar koneksi di tampilan/memori core.
     Clear,
-    /// Simpan dan terapkan konfigurasi settings baru di core.
+    /// Simpan dan terapkan konfigurasi settings baru di core (divalidasi di core).
     SetSettings(SettingsConfig),
     /// Minta core membaca file log JSONL dengan filter tertentu.
     ReadLog {
@@ -390,6 +426,8 @@ pub enum UiToCore {
     },
     /// Aktifkan atau nonaktifkan audit WFP (ICMP & raw socket) di core.
     SetWfpAudit(bool),
+    /// Reset state pembelajaran (`seen_processes`, `seen_destinations`, `beacon_history`).
+    ResetLearnedState,
     /// Penutupan sopan sebelum UI keluar.
     Bye,
 }
@@ -527,6 +565,7 @@ mod tests {
             },
             process_name: format!("app_{}.exe", idx % 50),
             process_path: Some(format!(r"C:\Program Files\Vendor\app_{}.exe", idx % 50)),
+            parent_name: Some("explorer.exe".to_string()),
             service_name: if idx % 5 == 0 {
                 Some("Dnscache".to_string())
             } else {
@@ -598,6 +637,7 @@ mod tests {
 
         let snapshot = SnapshotDto {
             connections: vec![ConnectionDto::from_connection(&conn, start)],
+            processes: aggregate_processes(&[conn]),
             event_rates: rate_tracker.snapshot_at(900),
             process_bytes: byte_tracker.snapshot_at(0),
             events_processed: 98765,
@@ -624,8 +664,19 @@ mod tests {
             })),
             CoreToUi::LogResult {
                 entries: vec![sample_log_entry()],
+                truncated: true,
             },
             CoreToUi::SettingsChanged(settings),
+            CoreToUi::WhitelistChanged(WhitelistDto {
+                processes: vec![WhitelistedProcess {
+                    path: r"C:\Apps\discord.exe".to_string(),
+                    signer: "Discord Inc.".to_string(),
+                }],
+                destinations: vec![WhitelistedDestination {
+                    host: "example.com".to_string(),
+                    port: Some(443),
+                }],
+            }),
             CoreToUi::Focus,
             CoreToUi::Shutdown,
         ];
@@ -664,6 +715,14 @@ mod tests {
                 host: "10.0.0.5".to_string(),
                 port: None,
             },
+            UiToCore::RemoveTrustProcess {
+                path: r"C:\Tools\mytool.exe".to_string(),
+                signer: "My Corp".to_string(),
+            },
+            UiToCore::RemoveTrustDestination {
+                host: "api.example.com".to_string(),
+                port: Some(443),
+            },
             UiToCore::Pause(true),
             UiToCore::Pause(false),
             UiToCore::Clear,
@@ -680,6 +739,7 @@ mod tests {
             },
             UiToCore::SetWfpAudit(true),
             UiToCore::SetWfpAudit(false),
+            UiToCore::ResetLearnedState,
             UiToCore::Bye,
         ];
 
@@ -840,6 +900,7 @@ mod tests {
 
         let msg = CoreToUi::Snapshot(SnapshotDto {
             connections,
+            processes: Vec::new(),
             event_rates: rate_tracker.snapshot_at(59_500),
             process_bytes: byte_tracker.snapshot_at(0),
             events_processed: 500_000,
