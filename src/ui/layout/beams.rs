@@ -153,7 +153,6 @@ pub struct BeamsLayout {
 const MUTED_TEXT: Color = Color::rgb8(138, 154, 171); // #8a9aab
 const BRIGHT_TEXT: Color = Color::rgb8(232, 238, 244); // #e8eef4
 const TIME_BLUE: Color = Color::rgb8(92, 200, 255); // #5cc8ff
-const RIBBON_BLUE: Color = Color::rgb8(127, 211, 255);
 
 /// Fibre count formula from the mockup: `round(10 + min(conns, 40) * 1.3)`.
 /// Capping `conns` at 40 keeps huge bursts visually readable without saturating GPU fill.
@@ -301,22 +300,6 @@ struct ComputedBeam<'a> {
     y_end: f32,
     fibre_count: usize,
     half_width: f32,
-}
-
-/// Evaluate a cubic Bezier curve `p0 -> (c1, c2) -> p3` at parameter `t` in `0.0..=1.0`.
-pub(crate) fn eval_cubic(p0: Point, c1: Point, c2: Point, p3: Point, t: f32) -> Point {
-    let t = t.clamp(0.0, 1.0);
-    let u = 1.0 - t;
-    let u2 = u * u;
-    let t2 = t * t;
-    let b0 = u2 * u;
-    let b1 = 3.0 * u2 * t;
-    let b2 = 3.0 * u * t2;
-    let b3 = t2 * t;
-    Point::new(
-        b0 * p0.x + b1 * c1.x + b2 * c2.x + b3 * p3.x,
-        b0 * p0.y + b1 * c1.y + b2 * c2.y + b3 * p3.y,
-    )
 }
 
 /// Gentle organic S-curve spine connecting a beam's strand anchor `(x, y0)` to its risk dot `(x, y_end)`.
@@ -479,119 +462,6 @@ pub fn layout_beams_with_selection(
         hovered_strand,
         highlighted_strand_idx,
     }
-}
-
-/// Emit subtle travelling light pulses along the top process strands and down each alert beam
-/// (U2a ambient motion). Returns an empty list in `EffectsMode::Simple` so Simple stays static.
-///
-/// Designed as a tiny pure-circle overlay (~15-22 radial circles, zero paths/text) drawn on top
-/// of the cached static Overview base at the U2b ambient cadence (< 0.1% single-core CPU).
-pub fn layout_beams_pulses(
-    data: &BeamsData,
-    size: (f32, f32),
-    hovered_beam: Option<u64>,
-    selected_beam: Option<u64>,
-    phase_secs: f32,
-    effects: EffectsMode,
-) -> Vec<Shape> {
-    if effects.is_simple() || !phase_secs.is_finite() {
-        return Vec::new();
-    }
-    let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
-    let Some(frame) = BeamsFrame::new(data, w, h) else {
-        return Vec::new();
-    };
-
-    let active_focus = hovered_beam.or(selected_beam);
-    let mut shapes = Vec::with_capacity(28);
-
-    // 1. Slow cyan shimmer beads gliding along up to 5 prominent process strands.
-    let weights = strand_traffic_weights(&data.strands);
-    let strand_limit = data.strands.len().min(5);
-    for (k, strand) in data.strands.iter().take(strand_limit).enumerate() {
-        let period = 8.5 + (k as f32) * 1.4;
-        let u = ((phase_secs / period) + (k as f32) * 0.23).rem_euclid(1.0);
-        let m = u * 60.0;
-        let x = frame.x_at(m);
-        let y = frame.strand_y(strand, m).clamp(18.0, (frame.ry + 4.0).max(18.0));
-        // Fade gently at both ends of the 60m ribbon so pulses never pop in/out.
-        let edge_fade = (u / 0.10).min(1.0).min(((1.0 - u) / 0.10).min(1.0));
-        let weight = weights.get(k).copied().unwrap_or(0.5);
-        let dim = if active_focus.is_some() { 0.45 } else { 1.0 };
-        let alpha = (0.34 + 0.22 * weight) * edge_fade * dim;
-        if alpha <= 0.01 {
-            continue;
-        }
-        let radius = 7.5 + 3.5 * weight;
-        let center = Point::new(x, y);
-        shapes.push(Shape::Circle {
-            center,
-            radius,
-            fill: Some(Brush::RadialGradient {
-                center,
-                radius,
-                stops: vec![
-                    GradientStop::new(0.0, Color::rgba8(225, 248, 255, alpha)),
-                    GradientStop::new(0.42, RIBBON_BLUE.with_alpha(alpha * 0.45)),
-                    GradientStop::new(1.0, RIBBON_BLUE.with_alpha(0.0)),
-                ],
-            }),
-            stroke: None,
-            blend: BlendMode::Additive,
-        });
-    }
-
-    // 2. Verdict-tinted light pulses travelling down each alert beam's curved spine from the
-    //    strand anchor node `(x, y0)` to the risk dot `(x, y_end)`.
-    for (idx, alert) in data.alerts.iter().enumerate() {
-        let x = frame.x_at(alert.minute);
-        let (source_strand_idx, y0) = frame.alert_start_y(&data.strands, alert);
-        let y_end = frame.risk_y(alert.risk as f32);
-        let comp = ComputedBeam {
-            alert,
-            source_strand_idx,
-            x,
-            y0,
-            y_end,
-            fibre_count: 1,
-            half_width: 6.0,
-        };
-        let (p0, c1, c2, p3) = beam_spine_points(&comp);
-        let period = 2.8 + ((idx % 4) as f32) * 0.45;
-        let u = ((phase_secs / period) + (alert.id % 100) as f32 * 0.01).rem_euclid(1.0);
-        // Smooth ease along the beam with soft fade at top/bottom tips.
-        let edge_fade = (u / 0.12).min(1.0).min(((1.0 - u) / 0.12).min(1.0));
-        let is_hot = active_focus == Some(alert.id);
-        let dim = match active_focus {
-            Some(id) if id != alert.id => 0.25,
-            Some(_) => 1.20,
-            None => 1.0,
-        };
-        let col = alert.verdict.color();
-        let center = eval_cubic(p0, c1, c2, p3, u);
-        let radius = if is_hot { 10.0 } else { 7.5 };
-        let core_a = (0.72 * edge_fade * dim).clamp(0.0, 0.95);
-        if core_a <= 0.01 {
-            continue;
-        }
-        shapes.push(Shape::Circle {
-            center,
-            radius,
-            fill: Some(Brush::RadialGradient {
-                center,
-                radius,
-                stops: vec![
-                    GradientStop::new(0.0, Color::rgba8(255, 255, 255, core_a)),
-                    GradientStop::new(0.32, col.with_alpha((0.60 * edge_fade * dim).clamp(0.0, 0.85))),
-                    GradientStop::new(1.0, col.with_alpha(0.0)),
-                ],
-            }),
-            stroke: None,
-            blend: BlendMode::Additive,
-        });
-    }
-
-    shapes
 }
 
 /// Pure hit-test: find the beam whose axis X is nearest to `point.x` within `max_dx` DIP,
@@ -2022,7 +1892,7 @@ mod tests {
     }
 
     #[test]
-    fn traffic_weights_scale_strands_and_pulses_move_only_in_full_mode() {
+    fn traffic_weights_scale_strands() {
         let data = sample_beams_data();
         let weights = strand_traffic_weights(&data.strands);
         assert_eq!(weights.len(), 2);
@@ -2030,24 +1900,5 @@ mod tests {
             weights[1] > weights[0],
             "higher-traffic node.exe strand should weigh more than updater_x.exe"
         );
-
-        // Simple mode emits zero ambient pulses.
-        assert!(layout_beams_pulses(
-            &data,
-            (526.0, 756.0),
-            None,
-            None,
-            1.5,
-            EffectsMode::Simple
-        )
-        .is_empty());
-
-        // Full mode emits finite moving pulses whose positions advance with `phase_secs`.
-        let p_a = layout_beams_pulses(&data, (526.0, 756.0), None, None, 0.6, EffectsMode::Full);
-        let p_b = layout_beams_pulses(&data, (526.0, 756.0), None, None, 1.4, EffectsMode::Full);
-        assert!(!p_a.is_empty());
-        assert!(all_shapes_finite(&p_a));
-        assert!(all_shapes_finite(&p_b));
-        assert_ne!(p_a, p_b, "ambient strand/beam pulses should travel over time");
     }
 }

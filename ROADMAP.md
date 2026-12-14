@@ -970,3 +970,38 @@ Prinsip: UX tidak boleh kalah dari fungsinya. User harus merasa enak, nyaman, da
 1. **Events per second dan Connection activity masih patah-patah:** jalan, berhenti, jalan lagi, berhenti lagi. Ilusi strand yang mengalir jadi hilang.
 2. **Bola-bola lampu kecil yang berjalan di Connection activity:** hapus, norak. Ditambah animasinya yang patah-patah, strand jadi terlihat jelek.
 3. **Ganti tab:** elemen hilang dulu baru muncul lagi, jadi background (mata) terlihat sepersekian detik. Tidak boleh ada frame kosong.
+
+## Laporan D1 (dikerjakan Claude, 15 Des dini hari)
+Gemini dihentikan karena kuota mingguan, jadi D1 diselesaikan langsung.
+
+**Penyebab gerak patah-patah (D1a):**
+- Grafik Events per second bergeser satu kolom menuju snapshot terbaru, lalu **berhenti menunggu**. Snapshot datang sekitar tiap 1 detik tapi tidak pas (timer core + poll IPC 100 ms). Kalau telat, grafik diam. Kalau cepat, posisinya di-reset. Hasilnya: jalan, berhenti, jalan lagi.
+- Gerakan Overview memakai timer tidur 25 fps. Timer ini tidak sinkron dengan monitor 170 Hz dan tick Windows 15,6 ms, jadi jarak antar-frame tidak rata.
+
+**Perbaikan:**
+- **D1a:**
+  - Grafik diputar sekitar 1 snapshot di belakang, dari antrean kecil. Sisa geseran dibawa ke kolom berikutnya, jadi tidak pernah reset. Kecepatan disesuaikan pelan, maksimal ±15%, supaya selalu ada cadangan 1 snapshot.
+  - Setiap frame animasi menunggu sejumlah vblank yang tetap lewat `DwmFlush`. Jumlahnya dipilih supaya paling dekat ke ~60 fps: di 170 Hz itu tiap 3 vblank (56,7 fps). Refresh rate dibaca ulang tiap detik.
+  - Kalau DWM langsung kembali (monitor mati atau remote), loop tidur satu periode frame, jadi tidak muter-muter.
+- **D1b:** bola-bola lampu di strand dan beam dihapus beserta kodenya. Beam yang nyambung ke strand dan efek hover tetap ada.
+- **D1c:** tab baru mulai dari opasitas 0,88, bukan 0, jadi panel tidak pernah hilang dan background tidak berkedip. Ada test yang memastikan opasitasnya tidak pernah turun di bawah 0,85.
+
+**Commit:** `d8c5fc6` (D1a/D1b), D1c sesudahnya.
+
+**Verifikasi:**
+- 115/115 test lulus. Build release dan examples tanpa warning.
+- `dumpbin`: d2d1/dwrite tetap delay-load, Resource Directory `37F68`.
+- CPU (`ui_preview --bench`, 1440×900):
+  - Idle 0,31%.
+  - Overview Full 57 fps: 3,12%.
+  - Bench "Tab switching" 22% masih memakai flush tiap vblank. Di app asli, ganti tab sekarang ikut pembagi vblank (~57 fps), jadi seharusnya lebih ringan. Ini belum diukur di app asli.
+
+**Uji manual pemilik (jalankan sebagai admin):**
+1. Buka Overview selama 30 detik. Events per second harus bergeser terus dengan kecepatan rata, tanpa berhenti.
+2. Ganti tab bolak-balik. Background (mata) tidak boleh terlihat berkedip.
+3. Connection activity: tidak ada bola lampu, beam tetap nyambung ke strand.
+4. Matikan monitor atau kunci layar sebentar, lalu cek CPU proses `--ui` di Task Manager. Harus tetap kecil.
+
+**Catatan:**
+- Grafik sekarang tertinggal sekitar 1–2 detik dari data asli. Ini sengaja, sebagai cadangan supaya tidak patah.
+- Kalau masih terasa kurang halus di app asli, penyebab berikutnya yang dicurigai adalah biaya gambar per frame. Langkah berikutnya: tracing di app asli.
