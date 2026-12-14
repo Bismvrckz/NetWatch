@@ -33,8 +33,8 @@ fn main() {
 
         embed_resource::compile_for(
             "assets/netwatch.rc",
-            std::iter::empty::<&str>(),
-            &["netwatch"],
+            ["netwatch"], // bins to link the icons into (2nd arg; 3rd is rc macros)
+            embed_resource::NONE,
         )
             .manifest_required()
             .expect("unable to embed icons");
