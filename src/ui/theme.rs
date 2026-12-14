@@ -13,6 +13,9 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Controls::SetWindowTheme;
 
+use crate::config::LanguageSetting;
+use crate::strings::{StrKey, t};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     System,
@@ -47,10 +50,14 @@ impl ThemeMode {
     }
 
     pub fn label(self) -> &'static str {
+        self.label_lang(LanguageSetting::En)
+    }
+
+    pub fn label_lang(self, lang: LanguageSetting) -> &'static str {
         match self {
-            Self::System => "Tema: Sistem",
-            Self::Light => "Tema: Terang",
-            Self::Dark => "Tema: Gelap",
+            Self::System => t(lang, StrKey::ThemeModeSystemLabel),
+            Self::Light => t(lang, StrKey::ThemeModeLightLabel),
+            Self::Dark => t(lang, StrKey::ThemeModeDarkLabel),
         }
     }
 

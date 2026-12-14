@@ -6,6 +6,8 @@
 //! - Middle: cubic Bezier links connecting each process card to its destinations (1 glowing line
 //!   for SUS/UNUSUAL, 4 soft strands for normal traffic).
 
+use crate::config::LanguageSetting;
+use crate::strings::{StrKey, t};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
@@ -63,6 +65,30 @@ impl FlowProcess {
         unusual: u32,
         normal: u32,
     ) -> Self {
+        Self::from_counts_lang(
+            id,
+            name,
+            pid_label,
+            subtitle,
+            sus,
+            unusual,
+            normal,
+            LanguageSetting::En,
+        )
+    }
+
+    /// Localized variant of [`Self::from_counts`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_counts_lang(
+        id: u64,
+        name: impl Into<String>,
+        pid_label: impl Into<String>,
+        subtitle: impl Into<String>,
+        sus: u32,
+        unusual: u32,
+        normal: u32,
+        lang: LanguageSetting,
+    ) -> Self {
         let total = (sus + unusual + normal).max(1) as f32;
         let ratio = |n: u32| -> f32 {
             if n == 0 {
@@ -87,19 +113,19 @@ impl FlowProcess {
             meters: vec![
                 FlowMeter {
                     count: sus,
-                    label: "Sus".into(),
+                    label: t(lang, StrKey::MeterSus).into(),
                     color: Color::rgb8(255, 77, 61),
                     fill_ratio: ratio(sus),
                 },
                 FlowMeter {
                     count: unusual,
-                    label: "Unusual".into(),
+                    label: t(lang, StrKey::MeterUnusual).into(),
                     color: Color::rgb8(255, 181, 71),
                     fill_ratio: ratio(unusual),
                 },
                 FlowMeter {
                     count: normal,
-                    label: "Normal".into(),
+                    label: t(lang, StrKey::MeterNormal).into(),
                     color: Color::rgb8(92, 200, 255),
                     fill_ratio: ratio(normal),
                 },
@@ -165,6 +191,17 @@ pub fn layout_flow_with_effects(
     hover: Option<Point>,
     effects: EffectsMode,
 ) -> FlowLayout {
+    layout_flow_with_options(data, size, hover, effects, LanguageSetting::En)
+}
+
+/// Full-options variant of [`layout_flow`] taking [`EffectsMode`] and [`LanguageSetting`].
+pub fn layout_flow_with_options(
+    data: &FlowData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+) -> FlowLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     if w < 120.0 || h < 80.0 {
         return FlowLayout {
@@ -198,7 +235,7 @@ pub fn layout_flow_with_effects(
     // Column headers.
     shapes.push(Shape::Text {
         pos: Point::new(margin_left, header_y),
-        text: "PROCESSES".to_string(),
+        text: t(lang, StrKey::OverviewProcesses).to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
         color: TEXT_MUTED,
@@ -206,7 +243,7 @@ pub fn layout_flow_with_effects(
     });
     shapes.push(Shape::Text {
         pos: Point::new(dst_x, header_y),
-        text: "DESTINATIONS".to_string(),
+        text: t(lang, StrKey::OverviewDestinations).to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
         color: TEXT_MUTED,

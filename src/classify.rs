@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{RulesConfig, WhitelistConfig};
 use crate::model::{Direction, Proto, Verdict};
 use crate::procinfo::{ProcInfo, SignatureStatus};
+use crate::strings::{Reason, ReasonKey};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PersistentState {
@@ -132,13 +133,17 @@ impl Classifier {
         self.state_dirty = true;
     }
 
-    pub fn classify(&mut self, input: &ClassifyInput<'_>) -> (Verdict, u8, Vec<(String, i32)>) {
+    pub fn classify(&mut self, input: &ClassifyInput<'_>) -> (Verdict, u8, Vec<(Reason, i32)>) {
         // 1. Loopback -> Local
         if is_loopback_or_unspec(input.remote_addr)
             && (is_loopback_or_unspec(input.local_addr) || input.direction != Direction::Listen)
         {
             if input.remote_addr.is_loopback() || input.local_addr.is_loopback() {
-                return (Verdict::Local, 0, vec![("Loopback".to_string(), 0)]);
+                return (
+                    Verdict::Local,
+                    0,
+                    vec![(Reason::simple(ReasonKey::Loopback), 0)],
+                );
             }
         }
 
@@ -156,40 +161,57 @@ impl Classifier {
 
         // 2. Whitelist proses (path + signer) & whitelist tujuan
         if self.is_process_whitelisted(&path_lower, signer_str) {
-            return (Verdict::App, 0, vec![("Whitelist proses".to_string(), 0)]);
+            return (
+                Verdict::App,
+                0,
+                vec![(Reason::simple(ReasonKey::WhitelistProcess), 0)],
+            );
         }
         if self.is_destination_whitelisted(input.remote_addr, input.remote_port, input.domain) {
-            return (Verdict::App, 0, vec![("Whitelist tujuan".to_string(), 0)]);
+            return (
+                Verdict::App,
+                0,
+                vec![(Reason::simple(ReasonKey::WhitelistDestination), 0)],
+            );
         }
 
         let mut score: i32 = 0;
-        let mut reasons: Vec<(String, i32)> = Vec::new();
+        let mut reasons: Vec<(Reason, i32)> = Vec::new();
 
         // 3. Cek aturan Suspicious (bobot tinggi)
         let is_signed = matches!(input.proc_info.signature, SignatureStatus::Signed(_));
         if !is_signed && is_risky_directory(&path_lower) {
             let w = self.rules.weights.unsigned_temp_dir;
             score += w;
-            reasons.push(("Tidak ditandatangani & berjalan dari folder berisiko".to_string(), w));
+            reasons.push((Reason::simple(ReasonKey::UnsignedRiskyDir), w));
         }
 
         if is_system_name_wrong_location(&proc_lower, &path_lower) {
             let w = self.rules.weights.system_name_wrong_location;
             score += w;
-            reasons.push((format!("Nama proses sistem di lokasi salah: {}", path_lower), w));
+            reasons.push((
+                Reason::with_arg(ReasonKey::SystemNameWrongLocation, path_lower.clone()),
+                w,
+            ));
         }
 
         if is_typosquat_system_name(&proc_lower) {
             let w = self.rules.weights.typosquat_system_name;
             score += w;
-            reasons.push((format!("Nama mirip proses sistem (typosquat): {}", input.proc_info.name), w));
+            reasons.push((
+                Reason::with_arg(ReasonKey::TyposquatSystemName, input.proc_info.name.clone()),
+                w,
+            ));
         }
 
         let is_lolbin = self.rules.lists.lolbins.iter().any(|l| l == &proc_lower);
         if is_lolbin && input.direction == Direction::Outbound && !input.remote_addr.is_loopback() {
             let w = self.rules.weights.lolbin_outbound;
             score += w;
-            reasons.push((format!("LOLBin membuat koneksi keluar ({})", input.proc_info.name), w));
+            reasons.push((
+                Reason::with_arg(ReasonKey::LolbinOutbound, input.proc_info.name.clone()),
+                w,
+            ));
         }
 
         if is_lolbin {
@@ -198,7 +220,13 @@ impl Classifier {
                 if self.rules.lists.suspicious_parents.iter().any(|sp| sp == &p_low) {
                     let w = self.rules.weights.suspicious_parent_lolbin;
                     score += w;
-                    reasons.push((format!("Parent mencurigakan ({} -> {})", parent, input.proc_info.name), w));
+                    reasons.push((
+                        Reason::with_args(
+                            ReasonKey::SuspiciousParentLolbin,
+                            vec![parent.to_string(), input.proc_info.name.clone()],
+                        ),
+                        w,
+                    ));
                 }
             }
         }
@@ -214,7 +242,13 @@ impl Classifier {
         {
             let w = self.rules.weights.open_listen_untrusted;
             score += w;
-            reasons.push((format!("Listen terbuka ({}:{})", input.local_addr, input.local_port), w));
+            reasons.push((
+                Reason::with_args(
+                    ReasonKey::OpenListenUntrusted,
+                    vec![input.local_addr.to_string(), input.local_port.to_string()],
+                ),
+                w,
+            ));
         }
 
         let check_port = if input.direction == Direction::Listen {
@@ -225,7 +259,10 @@ impl Classifier {
         if check_port != 0 && self.rules.lists.suspicious_ports.contains(&check_port) {
             let w = self.rules.weights.suspicious_port;
             score += w;
-            reasons.push((format!("Port mencurigakan ({})", check_port), w));
+            reasons.push((
+                Reason::with_arg(ReasonKey::SuspiciousPort, check_port.to_string()),
+                w,
+            ));
         }
 
         if input.direction == Direction::Inbound
@@ -234,24 +271,34 @@ impl Classifier {
         {
             let w = self.rules.weights.rdp_inbound_internet;
             score += w;
-            reasons.push(("RDP inbound dari internet".to_string(), w));
+            reasons.push((Reason::simple(ReasonKey::RdpInboundInternet), w));
         }
 
         if self.is_beaconing(&proc_lower, input.remote_addr, input.remote_port) {
             let w = self.rules.weights.beaconing;
             score += w;
-            reasons.push(("Pola beaconing (interval sangat teratur)".to_string(), w));
+            reasons.push((Reason::simple(ReasonKey::Beaconing), w));
         }
 
         if input.wfp_blocked_count >= 3 {
             let w = self.rules.weights.wfp_blocked_repeated;
             score += w;
-            reasons.push((format!("Diblokir firewall {}x (WFP 5157)", input.wfp_blocked_count), w));
+            reasons.push((
+                Reason::with_arg(
+                    ReasonKey::WfpBlockedRepeated,
+                    input.wfp_blocked_count.to_string(),
+                ),
+                w,
+            ));
         }
 
         // 4. Cek apakah memenuhi WindowsCommon (jika tidak kena aturan sus di atas)
         if score == 0 && self.is_windows_common(input, &proc_lower, &path_lower, signer_str) {
-            return (Verdict::WindowsCommon, 0, vec![("Windows normal".to_string(), 0)]);
+            return (
+                Verdict::WindowsCommon,
+                0,
+                vec![(Reason::simple(ReasonKey::WindowsCommon), 0)],
+            );
         }
 
         // 5. Aturan ringan (Unusual)
@@ -266,17 +313,20 @@ impl Classifier {
         {
             let w = self.rules.weights.raw_ip_no_dns_headless;
             score += w;
-            reasons.push(("Koneksi ke IP mentah tanpa DNS (proses tanpa jendela)".to_string(), w));
+            reasons.push((Reason::simple(ReasonKey::RawIpNoDnsHeadless), w));
         }
 
         if is_signed && !self.is_trusted_vendor(signer_str) {
             let w = self.rules.weights.untrusted_vendor;
             score += w;
-            reasons.push((format!("Signer belum dipercaya ({})", signer_str), w));
+            reasons.push((
+                Reason::with_arg(ReasonKey::UntrustedVendor, signer_str.to_string()),
+                w,
+            ));
         } else if !is_signed && input.proc_info.pid > 4 && !is_risky_directory(&path_lower) {
             let w = self.rules.weights.untrusted_vendor;
             score += w;
-            reasons.push(("File tidak ditandatangani".to_string(), w));
+            reasons.push((Reason::simple(ReasonKey::UnsignedFile), w));
         }
 
         if input.direction == Direction::Outbound
@@ -285,7 +335,10 @@ impl Classifier {
         {
             let w = self.rules.weights.uncommon_port;
             score += w;
-            reasons.push((format!("Port tujuan tidak umum ({})", input.remote_port), w));
+            reasons.push((
+                Reason::with_arg(ReasonKey::UncommonPort, input.remote_port.to_string()),
+                w,
+            ));
         }
 
         // First-seen process check
@@ -294,7 +347,7 @@ impl Classifier {
             self.state_dirty = true;
             let w = self.rules.weights.first_seen_process;
             score += w;
-            reasons.push(("Proses baru pertama kali terlihat".to_string(), w));
+            reasons.push((Reason::simple(ReasonKey::FirstSeenProcess), w));
         }
 
         let verdict = if score >= self.rules.suspicious_threshold {
@@ -303,7 +356,7 @@ impl Classifier {
             Verdict::Unusual
         } else {
             if reasons.is_empty() {
-                reasons.push(("Aplikasi normal".to_string(), 0));
+                reasons.push((Reason::simple(ReasonKey::NormalApp), 0));
             }
             Verdict::App
         };

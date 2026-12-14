@@ -5,7 +5,9 @@
 //! bundles across each second's `[min..max]` 100 ms bucket spread; the quieter types
 //! stay single thin lines so the lower range never tangles.
 
+use crate::config::LanguageSetting;
 use crate::stats::{EventKind, EventRateSnapshot};
+use crate::strings::{StrKey, t, tf1};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
@@ -110,6 +112,15 @@ pub const SERIES_SPECS: [SeriesSpec; EventKind::COUNT] = [
 impl EventsData {
     /// Convert a backend [`EventRateSnapshot`] into plain chart data using Version B defaults.
     pub fn from_snapshot(snapshot: &EventRateSnapshot, marks: Vec<ChartMark>) -> Self {
+        Self::from_snapshot_lang(snapshot, marks, LanguageSetting::En)
+    }
+
+    /// Localized variant of [`Self::from_snapshot`].
+    pub fn from_snapshot_lang(
+        snapshot: &EventRateSnapshot,
+        marks: Vec<ChartMark>,
+        lang: LanguageSetting,
+    ) -> Self {
         let series = SERIES_SPECS
             .iter()
             .map(|spec| {
@@ -127,8 +138,17 @@ impl EventsData {
                             .collect()
                     })
                     .unwrap_or_default();
+                let name = match spec.kind {
+                    EventKind::Udp => t(lang, StrKey::SeriesUdp),
+                    EventKind::TcpConnect => t(lang, StrKey::SeriesTcpConnect),
+                    EventKind::Wfp5156 => t(lang, StrKey::SeriesWfp5156),
+                    EventKind::Dns => t(lang, StrKey::SeriesDns),
+                    EventKind::TcpAccept => t(lang, StrKey::SeriesTcpAccept),
+                    EventKind::Wfp5157 => t(lang, StrKey::SeriesWfp5157),
+                    EventKind::ProcessStart => t(lang, StrKey::SeriesProcessStart),
+                };
                 EventSeries {
-                    name: spec.name.to_string(),
+                    name: name.to_string(),
                     color: Color::rgb8(r, g, b),
                     bundle_procs: spec.bundle_procs,
                     points,
@@ -213,6 +233,17 @@ pub fn layout_events_with_effects(
     hover: Option<Point>,
     effects: EffectsMode,
 ) -> EventsLayout {
+    layout_events_with_options(data, size, hover, effects, LanguageSetting::En)
+}
+
+/// Full-options variant of [`layout_events`] taking [`EffectsMode`] and [`LanguageSetting`].
+pub fn layout_events_with_options(
+    data: &EventsData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+) -> EventsLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     if w < 24.0 || h < 24.0 {
         return EventsLayout {
@@ -232,8 +263,8 @@ pub fn layout_events_with_effects(
 
     let mut shapes = Vec::with_capacity(220);
 
-    push_header(&mut shapes, data, &frame);
-    push_axes(&mut shapes, &frame);
+    push_header(&mut shapes, data, &frame, lang);
+    push_axes(&mut shapes, &frame, lang);
     push_lost_bands(&mut shapes, &data.lost_per_sec, &frame);
     push_series(&mut shapes, &data.series, &frame, effects);
     push_marks(&mut shapes, &data.marks, &frame);
@@ -317,7 +348,12 @@ fn compute_frame(data: &EventsData, w: f32, h: f32) -> Option<ChartFrame> {
     })
 }
 
-fn push_header(shapes: &mut Vec<Shape>, data: &EventsData, f: &ChartFrame) {
+fn push_header(
+    shapes: &mut Vec<Shape>,
+    data: &EventsData,
+    f: &ChartFrame,
+    lang: LanguageSetting,
+) {
     if let Some(title) = &data.title {
         shapes.push(Shape::Text {
             pos: Point::new(f.pad_x, 18.0),
@@ -342,7 +378,7 @@ fn push_header(shapes: &mut Vec<Shape>, data: &EventsData, f: &ChartFrame) {
         if f.w >= 540.0 {
             shapes.push(Shape::Text {
                 pos: Point::new(right - 260.0, 18.0),
-                text: format!("Events lost: {total_lost} (60 s)"),
+                text: tf1(lang, StrKey::ChartEventsLostHeader, total_lost),
                 size: 10.0,
                 weight: FontWeight::Normal,
                 color: if total_lost > 0 {
@@ -356,7 +392,7 @@ fn push_header(shapes: &mut Vec<Shape>, data: &EventsData, f: &ChartFrame) {
     }
 }
 
-fn push_axes(shapes: &mut Vec<Shape>, f: &ChartFrame) {
+fn push_axes(shapes: &mut Vec<Shape>, f: &ChartFrame, lang: LanguageSetting) {
     // Horizontal dashed Y-grid lines + labels.
     let step = (f.max_rate / 3.0).round().max(20.0);
     let mut tick = 0.0_f32;
@@ -387,7 +423,7 @@ fn push_axes(shapes: &mut Vec<Shape>, f: &ChartFrame) {
     for &sec in &ticks {
         let x = f.ex(sec);
         let label = if sec == last {
-            "now".to_string()
+            t(lang, StrKey::ChartNow).to_string()
         } else {
             format!("-{}s", last - sec)
         };

@@ -171,7 +171,7 @@ impl AppPaths {
         let logs_dir = data_dir.join("logs");
 
         fs::create_dir_all(&logs_dir)
-            .with_context(|| format!("Gagal membuat folder {}", logs_dir.display()))?;
+            .with_context(|| format!("Failed to create folder {}", logs_dir.display()))?;
 
         let whitelist_path = data_dir.join("whitelist.toml");
         let rules_path = data_dir.join("rules.toml");
@@ -180,11 +180,11 @@ impl AppPaths {
 
         if !whitelist_path.exists() {
             fs::write(&whitelist_path, DEFAULT_WHITELIST_TOML)
-                .with_context(|| format!("Gagal menulis {}", whitelist_path.display()))?;
+                .with_context(|| format!("Failed to write {}", whitelist_path.display()))?;
         }
         if !rules_path.exists() {
             fs::write(&rules_path, DEFAULT_RULES_TOML)
-                .with_context(|| format!("Gagal menulis {}", rules_path.display()))?;
+                .with_context(|| format!("Failed to write {}", rules_path.display()))?;
         }
         if !settings_path.exists() {
             let mut settings = SettingsConfig::default();

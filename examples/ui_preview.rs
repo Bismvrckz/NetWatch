@@ -17,12 +17,15 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use chrono::NaiveDate;
-use netwatch::config::{SettingsConfig, ThemeSetting, WhitelistedDestination, WhitelistedProcess};
+use netwatch::config::{
+    LanguageSetting, SettingsConfig, ThemeSetting, WhitelistedDestination, WhitelistedProcess,
+};
 use netwatch::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use netwatch::logger::{LogEntry, LogEventType};
 use netwatch::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
 use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
+use netwatch::strings::{Reason, ReasonKey};
 use netwatch::ui::d2d::D2dRenderer;
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
 use netwatch::ui::effects::EffectsMode;
@@ -87,7 +90,7 @@ pub fn demo_snapshot() -> SnapshotDto {
               score: u8,
               is_new: bool,
               unix_ms: u64,
-              reasons: Vec<(&str, i32)>|
+              reasons: Vec<(Reason, i32)>|
      -> ConnectionDto {
         ConnectionDto {
             key: ConnectionKey {
@@ -124,10 +127,7 @@ pub fn demo_snapshot() -> SnapshotDto {
             is_new_destination: is_new,
             verdict,
             score,
-            reasons: reasons
-                .into_iter()
-                .map(|(r, w)| (r.to_string(), w))
-                .collect(),
+            reasons,
         }
     };
 
@@ -153,9 +153,9 @@ pub fn demo_snapshot() -> SnapshotDto {
         false,
         mins_ago(48),
         vec![
-            ("Unsigned binary in temp folder", 40),
-            ("Suspicious port 4444", 30),
-            ("Raw IP, no DNS lookup", 17),
+            (Reason::simple(ReasonKey::UnsignedRiskyDir), 40),
+            (Reason::with_arg(ReasonKey::SuspiciousPort, "4444"), 30),
+            (Reason::simple(ReasonKey::RawIpNoDnsHeadless), 17),
         ],
     ));
 
@@ -179,8 +179,8 @@ pub fn demo_snapshot() -> SnapshotDto {
         false,
         mins_ago(19),
         vec![
-            ("Inbound SMB from public internet", 50),
-            ("Service rarely used (RemoteRegistry)", 22),
+            (Reason::custom("Inbound SMB from public internet"), 50),
+            (Reason::custom("Service rarely used (RemoteRegistry)"), 22),
         ],
     ));
 
@@ -204,8 +204,8 @@ pub fn demo_snapshot() -> SnapshotDto {
         false,
         mins_ago(10),
         vec![
-            ("Uncommon port for this app", 20),
-            ("40 connections in 10 s", 15),
+            (Reason::with_arg(ReasonKey::UncommonPort, "9999"), 20),
+            (Reason::custom("40 connections in 10 s"), 15),
         ],
     ));
 
@@ -229,8 +229,14 @@ pub fn demo_snapshot() -> SnapshotDto {
         false,
         mins_ago(33),
         vec![
-            ("LOLBin making outbound connection", 30),
-            ("Parent is cmd.exe", 18),
+            (Reason::with_arg(ReasonKey::LolbinOutbound, "powershell.exe"), 30),
+            (
+                Reason::with_args(
+                    ReasonKey::SuspiciousParentLolbin,
+                    vec!["cmd.exe".into(), "powershell.exe".into()],
+                ),
+                18,
+            ),
         ],
     ));
 
@@ -253,7 +259,7 @@ pub fn demo_snapshot() -> SnapshotDto {
         12,
         true,
         mins_ago(54),
-        vec![("First contact with this destination", 12)],
+        vec![(Reason::custom("First contact with this destination"), 12)],
     ));
     connections.push(mk(
         4488,
@@ -273,7 +279,7 @@ pub fn demo_snapshot() -> SnapshotDto {
         20,
         true,
         mins_ago(39),
-        vec![("First contact with this destination", 20)],
+        vec![(Reason::custom("First contact with this destination"), 20)],
     ));
     connections.push(mk(
         2780,
@@ -293,7 +299,7 @@ pub fn demo_snapshot() -> SnapshotDto {
         9,
         true,
         mins_ago(5),
-        vec![("First contact with this destination", 9)],
+        vec![(Reason::custom("First contact with this destination"), 9)],
     ));
 
     // Representative WIN & APP rows right below the alerts in Connections table.
@@ -315,7 +321,7 @@ pub fn demo_snapshot() -> SnapshotDto {
         0,
         false,
         mins_ago(2),
-        vec![],
+        vec![(Reason::simple(ReasonKey::WindowsCommon), 0)],
     ));
     connections.push(mk(
         5120,
@@ -335,7 +341,7 @@ pub fn demo_snapshot() -> SnapshotDto {
         0,
         false,
         mins_ago(6),
-        vec![],
+        vec![(Reason::simple(ReasonKey::NormalApp), 0)],
     ));
     connections.push(mk(
         7732,
@@ -460,8 +466,8 @@ pub fn demo_snapshot() -> SnapshotDto {
             false,
             mins_ago(19) + (k as u64) * 500,
             vec![
-                ("Inbound SMB from public internet", 50),
-                ("Service rarely used (RemoteRegistry)", 22),
+                (Reason::custom("Inbound SMB from public internet"), 50),
+                (Reason::custom("Service rarely used (RemoteRegistry)"), 22),
             ],
         ));
     }
@@ -487,8 +493,14 @@ pub fn demo_snapshot() -> SnapshotDto {
             false,
             mins_ago(33) + (k as u64) * 1000,
             vec![
-                ("LOLBin making outbound connection", 30),
-                ("Parent is cmd.exe", 18),
+                (Reason::with_arg(ReasonKey::LolbinOutbound, "powershell.exe"), 30),
+                (
+                    Reason::with_args(
+                        ReasonKey::SuspiciousParentLolbin,
+                        vec!["cmd.exe".into(), "powershell.exe".into()],
+                    ),
+                    18,
+                ),
             ],
         ));
     }
@@ -514,8 +526,8 @@ pub fn demo_snapshot() -> SnapshotDto {
             false,
             mins_ago(10) + (k as u64) * 200,
             vec![
-                ("Uncommon port for this app", 20),
-                ("40 connections in 10 s", 15),
+                (Reason::with_arg(ReasonKey::UncommonPort, "9999"), 20),
+                (Reason::custom("40 connections in 10 s"), 15),
             ],
         ));
     }
@@ -539,7 +551,7 @@ pub fn demo_snapshot() -> SnapshotDto {
         12,
         true,
         mins_ago(54) + 1000,
-        vec![("First contact with this destination", 12)],
+        vec![(Reason::custom("First contact with this destination"), 12)],
     ));
     for k in 1..6u16 {
         connections.push(mk(
@@ -560,7 +572,7 @@ pub fn demo_snapshot() -> SnapshotDto {
             20,
             true,
             mins_ago(39) + (k as u64) * 800,
-            vec![("First contact with this destination", 20)],
+            vec![(Reason::custom("First contact with this destination"), 20)],
         ));
     }
     for k in 1..4u16 {
@@ -582,7 +594,7 @@ pub fn demo_snapshot() -> SnapshotDto {
             9,
             true,
             mins_ago(5) + (k as u64) * 700,
-            vec![("First contact with this destination", 9)],
+            vec![(Reason::custom("First contact with this destination"), 9)],
         ));
     }
 
@@ -1557,6 +1569,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             active_tab: Tab::Overview,
             dark_theme: true,
             effects: EffectsMode::Full,
+            lang: LanguageSetting::En,
             paused: false,
             status: snapshot_to_status(&snap, false),
             hover: None,

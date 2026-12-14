@@ -13,7 +13,9 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
+use chrono::{Local, Timelike};
 use crossbeam_channel::Sender;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -27,13 +29,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::aggregator::SharedState;
-use crate::config::{SettingsConfig, ThemeSetting};
+use crate::config::{LanguageSetting, NotificationSettings, SettingsConfig, ThemeSetting};
 use crate::core_ipc::{IpcControl, WfpController};
-use crate::model::{Connection, Verdict};
+use crate::model::{Connection, ConnectionKey, Verdict};
+use crate::notify::{NotificationScheduler, NotifyKind, ToastAction, format_toast};
 use crate::ui::theme::{self, ThemeMode};
 use crate::ui::tray::{
     TrayManager, TrayStatus, IDM_TRAY_EXIT, IDM_TRAY_LOGS, IDM_TRAY_OPEN, IDM_TRAY_PAUSE,
-    IDM_TRAY_WFP, WM_TRAYICON,
+    IDM_TRAY_WFP, NIN_BALLOONUSERCLICK, WM_TRAYICON,
 };
 
 /// Nama kelas jendela tersembunyi milik proses core (berbeda dari jendela UI).
@@ -56,6 +59,9 @@ pub struct TrayHostContext {
 struct TrayHostState {
     ctx: TrayHostContext,
     tray: Option<TrayManager>,
+    scheduler: NotificationScheduler,
+    last_events_lost: u32,
+    last_toast_conn: Option<ConnectionKey>,
 }
 
 /// Kirim sinyal `WM_RESTORE_INSTANCE` ke proses core yang sudah berjalan agar membuka/memfokuskan UI.
@@ -110,7 +116,13 @@ pub fn run_tray_host(ctx: TrayHostContext) -> anyhow::Result<()> {
         };
         RegisterClassW(&wc);
 
-        let state = Box::new(TrayHostState { ctx, tray: None });
+        let state = Box::new(TrayHostState {
+            ctx,
+            tray: None,
+            scheduler: NotificationScheduler::new(),
+            last_events_lost: 0,
+            last_toast_conn: None,
+        });
         let state_ptr = Box::into_raw(state);
 
         // Jendela top-level tersembunyi (tanpa `WS_VISIBLE`, tidak pernah dipanggil `ShowWindow`).
@@ -151,7 +163,8 @@ unsafe extern "system" fn tray_wnd_proc(
         let state_ptr = cs.lpCreateParams as *mut TrayHostState;
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
         let state = unsafe { &mut *state_ptr };
-        state.tray = Some(TrayManager::new(hwnd));
+        let lang = current_lang(&state.ctx.settings);
+        state.tray = Some(TrayManager::new(hwnd, lang));
         unsafe { SetTimer(Some(hwnd), IDT_TRAY_TICK, 1000, None) };
         tick_tray_and_alerts(state);
         return LRESULT(0);
@@ -180,8 +193,15 @@ unsafe extern "system" fn tray_wnd_proc(
                 0x0203 /* WM_LBUTTONDBLCLK */ | 0x0202 /* WM_LBUTTONUP */ => {
                     let _ = state.ctx.ipc_tx.send(IpcControl::OpenOrFocusUi);
                 }
+                NIN_BALLOONUSERCLICK => {
+                    let _ = state
+                        .ctx
+                        .ipc_tx
+                        .send(IpcControl::OpenConnections(state.last_toast_conn.clone()));
+                }
                 0x0205 /* WM_RBUTTONUP */ => {
                     apply_tray_menu_theme(&state.ctx.settings);
+                    let lang = current_lang(&state.ctx.settings);
                     let paused = state.ctx.paused.load(Ordering::Relaxed);
                     let wfp_active = state
                         .ctx
@@ -190,7 +210,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         .map(|w| w.is_active())
                         .unwrap_or(false);
                     if let Some(tray) = &state.tray {
-                        tray.show_context_menu(paused, wfp_active);
+                        tray.show_context_menu(paused, wfp_active, lang);
                     }
                 }
                 _ => {}
@@ -248,38 +268,85 @@ unsafe extern "system" fn tray_wnd_proc(
     }
 }
 
-/// Perbarui warna ikon tray, tampilkan notifikasi balloon untuk koneksi Suspicious baru,
+/// Perbarui warna ikon tray, jalankan penjadwal notifikasi toast (quiet hours + rate limit),
 /// dan teruskan alert ke thread IPC (hanya dikirim jika UI sedang terhubung).
 fn tick_tray_and_alerts(state: &mut TrayHostState) {
-    let (status, alerts) = {
+    let (status, alerts, events_lost) = {
         let Ok(mut guard) = state.ctx.shared.write() else {
             return;
         };
         let status = compute_tray_status(&guard.connections);
         let alerts = std::mem::take(&mut guard.pending_alerts);
-        (status, alerts)
+        let events_lost = guard.events_lost;
+        (status, alerts, events_lost)
     };
 
+    let (lang, notif_settings) = state
+        .ctx
+        .settings
+        .read()
+        .map(|s| (s.language, s.notifications.clone()))
+        .unwrap_or_else(|_| (LanguageSetting::En, NotificationSettings::default()));
+
+    let mut candidates = Vec::with_capacity(alerts.len() + 1);
+    for alert in &alerts {
+        match alert.verdict {
+            Verdict::Suspicious => candidates.push(NotifyKind::Suspicious {
+                key: alert.key.clone(),
+                process_name: alert.process_name.clone(),
+                remote: alert.remote.clone(),
+                reasons: alert.reasons.clone(),
+            }),
+            Verdict::Unusual => candidates.push(NotifyKind::Unusual {
+                key: alert.key.clone(),
+                process_name: alert.process_name.clone(),
+                remote: alert.remote.clone(),
+                reasons: alert.reasons.clone(),
+            }),
+            _ => {}
+        }
+    }
+
+    if events_lost > state.last_events_lost {
+        let delta = events_lost - state.last_events_lost;
+        state.last_events_lost = events_lost;
+        candidates.push(NotifyKind::EventsLost { delta });
+    } else if events_lost < state.last_events_lost {
+        // Session reset or counter wrapped; resync baseline.
+        state.last_events_lost = events_lost;
+    }
+
+    let now_local = Local::now();
+    let actions = state.scheduler.schedule(
+        candidates,
+        Instant::now(),
+        now_local.hour() as u8,
+        now_local.minute() as u8,
+        &notif_settings,
+    );
+
     if let Some(tray) = &mut state.tray {
-        tray.update_status(status);
-        if !alerts.is_empty() {
-            let notify_enabled = state
-                .ctx
-                .settings
-                .read()
-                .map(|s| s.notifications.notify_suspicious)
-                .unwrap_or(true);
-            if notify_enabled {
-                for alert in &alerts {
-                    tray.notify_suspicious(&alert.process_name, &alert.remote, &alert.reason);
-                }
-            }
+        tray.update_status(status, lang);
+        for action in &actions {
+            state.last_toast_conn = match action {
+                ToastAction::Alert(kind) => kind.connection_key().cloned(),
+                ToastAction::Summary { .. } => None,
+            };
+            let (title, body, is_warning) = format_toast(action, lang);
+            tray.show_notification(&title, &body, is_warning);
         }
     }
 
     if !alerts.is_empty() {
         let _ = state.ctx.ipc_tx.send(IpcControl::ForwardAlerts(alerts));
     }
+}
+
+fn current_lang(settings: &Arc<RwLock<SettingsConfig>>) -> LanguageSetting {
+    settings
+        .read()
+        .map(|s| s.language)
+        .unwrap_or(LanguageSetting::En)
 }
 
 fn apply_tray_menu_theme(settings: &Arc<RwLock<SettingsConfig>>) {

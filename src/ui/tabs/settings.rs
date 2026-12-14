@@ -9,6 +9,7 @@
 
 use crate::config::{DashboardEffects, LanguageSetting, SettingsConfig, ThemeSetting};
 use crate::ipc::protocol::WhitelistDto;
+use crate::strings::{StrKey, t};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{BlendMode, DashKind, FontWeight, Point, Rect, Shape, TextAlign};
@@ -188,6 +189,7 @@ pub fn layout_settings_tab(
 
     let vp = body_viewport_rect;
     let body_hover = input.hover.filter(|pt| vp.contains(*pt));
+    let lang = input.settings.language;
 
     // Card 0: General
     push_card_general(
@@ -197,6 +199,7 @@ pub fn layout_settings_tab(
         vp,
         input.settings,
         body_hover,
+        lang,
         &c,
     );
 
@@ -208,6 +211,7 @@ pub fn layout_settings_tab(
         vp,
         input.settings,
         body_hover,
+        lang,
         &c,
     );
 
@@ -220,6 +224,7 @@ pub fn layout_settings_tab(
         input.whitelist,
         input.state.trusted_tab,
         body_hover,
+        lang,
         &c,
     );
 
@@ -231,6 +236,7 @@ pub fn layout_settings_tab(
         vp,
         input.wfp_active,
         body_hover,
+        lang,
         &c,
     );
 
@@ -242,6 +248,7 @@ pub fn layout_settings_tab(
         vp,
         input.settings,
         body_hover,
+        lang,
         &c,
     );
 
@@ -253,11 +260,12 @@ pub fn layout_settings_tab(
         vp,
         input.settings,
         body_hover,
+        lang,
         &c,
     );
 
     // Card 6: About
-    push_card_about(&mut shapes, card_rects[6], &c);
+    push_card_about(&mut shapes, card_rects[6], lang, &c);
 
     if body_max_scroll > 0.5 {
         let track = Rect::new(
@@ -334,17 +342,18 @@ fn push_card_general(
     vp: Rect,
     settings: &SettingsConfig,
     hover: Option<Point>,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
-    push_section_header(shapes, x, card.y + 24.0, "General", c);
+    push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsGeneral), c);
 
     let mut y = card.y + 34.0;
     let row_h = 34.0;
 
-    // 1. Language: English / Bahasa Indonesia
-    push_card_row_label_and_divider(shapes, x, y, w, row_h, "Language", c);
+    // 1. Language: English / Bahasa Indonesia (keep native language names always)
+    push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetLanguage), c);
     let lang_widths = [58.0_f32, 110.0];
     let lang_w = lang_widths.iter().sum::<f32>() + 6.0;
     let lang_outer = Rect::new(x + w - lang_w, y + 3.0, lang_w, 27.0);
@@ -365,8 +374,17 @@ fn push_card_general(
     y += row_h;
 
     // 2. Theme: System / Light / Dark
-    push_card_row_label_and_divider(shapes, x, y, w, row_h, "Theme", c);
-    let theme_widths = [56.0_f32, 46.0, 44.0];
+    push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetTheme), c);
+    let theme_labels = [
+        t(lang, StrKey::ThemeSystem),
+        t(lang, StrKey::ThemeLight),
+        t(lang, StrKey::ThemeDark),
+    ];
+    let theme_widths = [
+        (approx_text_w(theme_labels[0], 11.0) + 18.0).max(56.0),
+        (approx_text_w(theme_labels[1], 11.0) + 18.0).max(46.0),
+        (approx_text_w(theme_labels[2], 11.0) + 18.0).max(44.0),
+    ];
     let theme_w = theme_widths.iter().sum::<f32>() + 6.0;
     let theme_outer = Rect::new(x + w - theme_w, y + 3.0, theme_w, 27.0);
     let theme_active = match settings.theme {
@@ -377,7 +395,7 @@ fn push_card_general(
     let theme_rects = push_segmented_control(
         shapes,
         theme_outer,
-        &["System", "Light", "Dark"],
+        &theme_labels,
         &theme_widths,
         theme_active,
         None,
@@ -391,7 +409,15 @@ fn push_card_general(
     y += row_h;
 
     // 3. Start with Windows (store only, default OFF)
-    push_card_row_label_and_divider(shapes, x, y, w, row_h, "Start with Windows", c);
+    push_card_row_label_and_divider(
+        shapes,
+        x,
+        y,
+        w,
+        row_h,
+        t(lang, StrKey::SetStartWithWindows),
+        c,
+    );
     let sw_r = Rect::new(x + w - 34.0, y + (row_h - 19.0) * 0.5, 34.0, 19.0);
     push_toggle_switch(
         shapes,
@@ -411,8 +437,8 @@ fn push_card_general(
         x,
         y + 4.0,
         w,
-        "Close button behavior",
-        "Exits UI (frees GPU RAM)",
+        t(lang, StrKey::SetCloseBehavior),
+        t(lang, StrKey::SetCloseBehaviorVal),
         c.text,
         c,
     );
@@ -426,18 +452,19 @@ fn push_card_detection(
     vp: Rect,
     settings: &SettingsConfig,
     hover: Option<Point>,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> (Rect, Rect) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
-    push_section_header(shapes, x, card.y + 24.0, "Detection rules", c);
+    push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsDetection), c);
 
     let mut y = card.y + 34.0;
     let row_h = 31.0;
     let slider_w = (w * 0.36).clamp(90.0, 170.0);
 
     // 1. Suspicious from score
-    push_card_row_label_and_divider(shapes, x, y, w, row_h, "Suspicious from score", c);
+    push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetSusScore), c);
     let sus_track = Rect::new(x + w - slider_w - 32.0, y + 5.5, slider_w, 20.0);
     push_slider(
         shapes,
@@ -462,7 +489,7 @@ fn push_card_detection(
     y += row_h;
 
     // 2. Unusual from score
-    push_card_row_label_and_divider(shapes, x, y, w, row_h, "Unusual from score", c);
+    push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetUnusualScore), c);
     let un_track = Rect::new(x + w - slider_w - 32.0, y + 5.5, slider_w, 20.0);
     push_slider(
         shapes,
@@ -493,7 +520,7 @@ fn push_card_detection(
         y,
         w,
         row_h,
-        "Flag first contact with new destinations",
+        t(lang, StrKey::SetFlagNewDest),
         c,
     );
     let flag_sw = Rect::new(x + w - 34.0, y + (row_h - 19.0) * 0.5, 34.0, 19.0);
@@ -510,11 +537,13 @@ fn push_card_detection(
     y += row_h + 10.0;
 
     // 4. Edit rules.toml button + note
-    let edit_r = Rect::new(x, y, 178.0, 26.0);
+    let edit_lbl = t(lang, StrKey::BtnEditRules);
+    let edit_w = (approx_text_w(edit_lbl, 11.0) + 24.0).clamp(178.0, w);
+    let edit_r = Rect::new(x, y, edit_w, 26.0);
     push_button(
         shapes,
         edit_r,
-        "Edit rule weights (rules.toml)",
+        edit_lbl,
         false,
         hover.is_some_and(|pt| edit_r.contains(pt)),
         false,
@@ -525,7 +554,7 @@ fn push_card_detection(
     }
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 41.0),
-        text: "Thresholds re-classify live. Weights stay in TOML for power users.".to_string(),
+        text: t(lang, StrKey::NoteThresholds).to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -544,15 +573,20 @@ fn push_card_trusted(
     whitelist: &WhitelistDto,
     tab: TrustedSubTab,
     hover: Option<Point>,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
-    push_section_header(shapes, x, card.y + 24.0, "Trusted list", c);
+    push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsTrusted), c);
 
     let mut y = card.y + 34.0;
-    let p_lbl = format!("Processes  {}", whitelist.processes.len());
-    let d_lbl = format!("Destinations  {}", whitelist.destinations.len());
+    let p_lbl = format!("{}  {}", t(lang, StrKey::TabProcesses), whitelist.processes.len());
+    let d_lbl = format!(
+        "{}  {}",
+        t(lang, StrKey::DestinationsHeading),
+        whitelist.destinations.len()
+    );
     let pw = (approx_text_w(&p_lbl, 11.0) + 18.0).max(84.0);
     let dw = (approx_text_w(&d_lbl, 11.0) + 18.0).max(96.0);
     let seg_outer = Rect::new(x, y, pw + dw + 6.0, 27.0);
@@ -575,7 +609,8 @@ fn push_card_trusted(
     y += 33.0;
 
     let row_h = 30.0;
-    let rem_w = 64.0;
+    let rem_lbl = t(lang, StrKey::BtnRemove);
+    let rem_w = (approx_text_w(rem_lbl, 11.0) + 20.0).max(64.0);
     let max_label_ch = ((w - rem_w - 14.0) / 6.0).max(14.0) as usize;
 
     match tab {
@@ -583,7 +618,7 @@ fn push_card_trusted(
             if whitelist.processes.is_empty() {
                 shapes.push(Shape::Text {
                     pos: Point::new(x, y + 18.0),
-                    text: "No user-trusted processes yet.".to_string(),
+                    text: t(lang, StrKey::TrustedNoProcesses).to_string(),
                     size: 11.0,
                     weight: FontWeight::Normal,
                     color: c.muted,
@@ -594,7 +629,7 @@ fn push_card_trusted(
                 for (i, item) in whitelist.processes.iter().take(6).enumerate() {
                     let name = display_filename(&item.path);
                     let label = if item.signer.is_empty() {
-                        format!("{name} · unsigned")
+                        format!("{name} · {}", t(lang, StrKey::TagUnsigned))
                     } else {
                         format!("{name} · {}", item.signer)
                     };
@@ -611,7 +646,7 @@ fn push_card_trusted(
                     push_button(
                         shapes,
                         btn_r,
-                        "Remove",
+                        rem_lbl,
                         false,
                         hover.is_some_and(|pt| btn_r.contains(pt)),
                         false,
@@ -628,7 +663,7 @@ fn push_card_trusted(
             if whitelist.destinations.is_empty() {
                 shapes.push(Shape::Text {
                     pos: Point::new(x, y + 18.0),
-                    text: "No user-trusted destinations yet.".to_string(),
+                    text: t(lang, StrKey::TrustedNoDestinations).to_string(),
                     size: 11.0,
                     weight: FontWeight::Normal,
                     color: c.muted,
@@ -654,7 +689,7 @@ fn push_card_trusted(
                     push_button(
                         shapes,
                         btn_r,
-                        "Remove",
+                        rem_lbl,
                         false,
                         hover.is_some_and(|pt| btn_r.contains(pt)),
                         false,
@@ -671,8 +706,7 @@ fn push_card_trusted(
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 18.0),
-        text: "Trust matches path + signer, so a renamed copy elsewhere is still flagged."
-            .to_string(),
+        text: t(lang, StrKey::NoteTrustMatch).to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -688,15 +722,17 @@ fn push_card_capture(
     vp: Rect,
     wfp_active: bool,
     hover: Option<Point>,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
-    push_section_header(shapes, x, card.y + 24.0, "Capture", c);
+    push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsCapture), c);
 
     let mut y = card.y + 34.0;
-    y = push_kv_row(shapes, x, y, w, "ETW kernel network", "● running", c.green, c);
-    y = push_kv_row(shapes, x, y, w, "DNS client cache", "● running", c.green, c);
+    let running_lbl = t(lang, StrKey::SetStatusRunning);
+    y = push_kv_row(shapes, x, y, w, t(lang, StrKey::SetEtwKernel), running_lbl, c.green, c);
+    y = push_kv_row(shapes, x, y, w, t(lang, StrKey::SetDnsCache), running_lbl, c.green, c);
 
     let row_h = 32.0;
     push_card_row_label_and_divider(
@@ -705,7 +741,7 @@ fn push_card_capture(
         y,
         w,
         row_h,
-        "WFP audit (ICMP / raw sockets)",
+        t(lang, StrKey::SetWfpAudit),
         c,
     );
     let sw_r = Rect::new(x + w - 34.0, y + (row_h - 19.0) * 0.5, 34.0, 19.0);
@@ -726,15 +762,15 @@ fn push_card_capture(
         x,
         y + 2.0,
         w,
-        "Restore audit policy on exit",
-        "Always enabled",
+        t(lang, StrKey::SetRestoreAudit),
+        t(lang, StrKey::SetAlwaysEnabled),
         c.green,
         c,
     );
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 18.0),
-        text: "WFP audit changes the Windows audit policy and is reverted on exit.".to_string(),
+        text: t(lang, StrKey::NoteWfpAudit).to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -750,21 +786,30 @@ fn push_card_notifications(
     vp: Rect,
     settings: &SettingsConfig,
     hover: Option<Point>,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
-    push_section_header(shapes, x, card.y + 24.0, "Notifications", c);
+    push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsNotifications), c);
 
     let mut y = card.y + 34.0;
     let row_h = 34.0;
     let n = &settings.notifications;
 
     let toggles = [
-        ("Toast on Suspicious", n.notify_suspicious, SettingsHit::ToggleNotifySuspicious),
-        ("Toast on Unusual", n.notify_unusual, SettingsHit::ToggleNotifyUnusual),
         (
-            "Toast when events are lost",
+            t(lang, StrKey::SetToastSus),
+            n.notify_suspicious,
+            SettingsHit::ToggleNotifySuspicious,
+        ),
+        (
+            t(lang, StrKey::SetToastUnusual),
+            n.notify_unusual,
+            SettingsHit::ToggleNotifyUnusual,
+        ),
+        (
+            t(lang, StrKey::SetToastEventsLost),
             n.notify_events_lost,
             SettingsHit::ToggleNotifyEventsLost,
         ),
@@ -780,7 +825,7 @@ fn push_card_notifications(
     }
 
     // Quiet hours: toggle + clickable start & end hour buttons (`23:00` – `07:00`)
-    push_card_row_label_and_divider(shapes, x, y, w, row_h, "Quiet hours", c);
+    push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetQuietHours), c);
     let q_sw = Rect::new(x + w - 34.0, y + (row_h - 19.0) * 0.5, 34.0, 19.0);
     push_toggle_switch(
         shapes,
@@ -837,18 +882,28 @@ fn push_card_data_perf(
     vp: Rect,
     settings: &SettingsConfig,
     hover: Option<Point>,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
-    push_section_header(shapes, x, card.y + 24.0, "Data & performance", c);
+    push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsDataPerf), c);
 
     let mut y = card.y + 34.0;
     let row_h = 33.0;
 
     // 1. Keep log: 7 days / 30 days / 90 days
-    push_card_row_label_and_divider(shapes, x, y, w, row_h, "Keep log", c);
-    let keep_widths = [50.0_f32, 56.0, 56.0];
+    push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetKeepLog), c);
+    let keep_labels = [
+        t(lang, StrKey::Range7Days),
+        t(lang, StrKey::Range30Days),
+        t(lang, StrKey::Range90Days),
+    ];
+    let keep_widths = [
+        (approx_text_w(keep_labels[0], 11.0) + 16.0).max(50.0),
+        (approx_text_w(keep_labels[1], 11.0) + 16.0).max(56.0),
+        (approx_text_w(keep_labels[2], 11.0) + 16.0).max(56.0),
+    ];
     let keep_w = keep_widths.iter().sum::<f32>() + 6.0;
     let keep_outer = Rect::new(x + w - keep_w, y + 3.0, keep_w, 27.0);
     let keep_active = if settings.log_retention_days <= 7 {
@@ -861,7 +916,7 @@ fn push_card_data_perf(
     let keep_rects = push_segmented_control(
         shapes,
         keep_outer,
-        &["7 days", "30 days", "90 days"],
+        &keep_labels,
         &keep_widths,
         keep_active,
         None,
@@ -875,8 +930,25 @@ fn push_card_data_perf(
     y += row_h;
 
     // 2. Dashboard effects: Auto / Full / Simple
-    push_card_row_label_and_divider(shapes, x, y, w, row_h, "Dashboard effects", c);
-    let eff_widths = [46.0_f32, 42.0, 54.0];
+    push_card_row_label_and_divider(
+        shapes,
+        x,
+        y,
+        w,
+        row_h,
+        t(lang, StrKey::SetDashboardEffects),
+        c,
+    );
+    let eff_labels = [
+        t(lang, StrKey::EffectsAuto),
+        t(lang, StrKey::EffectsFull),
+        t(lang, StrKey::EffectsSimple),
+    ];
+    let eff_widths = [
+        (approx_text_w(eff_labels[0], 11.0) + 16.0).max(46.0),
+        (approx_text_w(eff_labels[1], 11.0) + 16.0).max(42.0),
+        (approx_text_w(eff_labels[2], 11.0) + 16.0).max(54.0),
+    ];
     let eff_w = eff_widths.iter().sum::<f32>() + 6.0;
     let eff_outer = Rect::new(x + w - eff_w, y + 3.0, eff_w, 27.0);
     let eff_active = match settings.dashboard_effects {
@@ -887,7 +959,7 @@ fn push_card_data_perf(
     let eff_rects = push_segmented_control(
         shapes,
         eff_outer,
-        &["Auto", "Full", "Simple"],
+        &eff_labels,
         &eff_widths,
         eff_active,
         None,
@@ -906,20 +978,24 @@ fn push_card_data_perf(
         x,
         y + 2.0,
         w,
-        "Free GPU renderer on close",
-        "Enabled (separate UI process)",
+        t(lang, StrKey::SetFreeGpu),
+        t(lang, StrKey::SetFreeGpuVal),
         c.green,
         c,
     );
     y += 10.0;
 
     // 4. Buttons: Open log folder + Reset learned state…
-    let open_r = Rect::new(x, y, 114.0, 26.0);
-    let reset_r = Rect::new(open_r.x + open_r.w + 8.0, y, 136.0, 26.0);
+    let open_lbl = t(lang, StrKey::BtnOpenLogFolder);
+    let reset_lbl = t(lang, StrKey::BtnResetLearned);
+    let open_w = (approx_text_w(open_lbl, 11.0) + 24.0).max(114.0);
+    let reset_w = (approx_text_w(reset_lbl, 11.0) + 24.0).max(136.0);
+    let open_r = Rect::new(x, y, open_w, 26.0);
+    let reset_r = Rect::new(open_r.x + open_r.w + 8.0, y, reset_w, 26.0);
     push_button(
         shapes,
         open_r,
-        "Open log folder",
+        open_lbl,
         false,
         hover.is_some_and(|pt| open_r.contains(pt)),
         false,
@@ -928,7 +1004,7 @@ fn push_card_data_perf(
     push_button(
         shapes,
         reset_r,
-        "Reset learned state…",
+        reset_lbl,
         false,
         hover.is_some_and(|pt| reset_r.contains(pt)),
         false,
@@ -941,7 +1017,7 @@ fn push_card_data_perf(
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 40.0),
-        text: "Simple = no glow (no GPU or Remote Desktop). Auto picks it for you.".to_string(),
+        text: t(lang, StrKey::NoteSimpleEffects).to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -949,28 +1025,36 @@ fn push_card_data_perf(
     });
 }
 
-fn push_card_about(shapes: &mut Vec<Shape>, card: Rect, c: &FrameColors) {
+fn push_card_about(shapes: &mut Vec<Shape>, card: Rect, lang: LanguageSetting, c: &FrameColors) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
-    push_section_header(shapes, x, card.y + 24.0, "About", c);
+    push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsAbout), c);
 
     let mut y = card.y + 34.0;
-    y = push_kv_row(shapes, x, y, w, "Version", env!("CARGO_PKG_VERSION"), c.text, c);
     y = push_kv_row(
         shapes,
         x,
         y,
         w,
-        "Data sent anywhere",
-        "nothing — 100% local",
+        t(lang, StrKey::SetVersion),
+        env!("CARGO_PKG_VERSION"),
+        c.text,
+        c,
+    );
+    y = push_kv_row(
+        shapes,
+        x,
+        y,
+        w,
+        t(lang, StrKey::SetDataSent),
+        t(lang, StrKey::SetDataSentVal),
         c.green,
         c,
     );
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 18.0),
-        text: "100% local Windows network monitor. Never blocks connections, no telemetry."
-            .to_string(),
+        text: t(lang, StrKey::NoteAbout).to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -1036,6 +1120,7 @@ mod tests {
                 active_tab: Tab::Settings,
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,
@@ -1096,6 +1181,7 @@ mod tests {
                 active_tab: Tab::Settings,
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,

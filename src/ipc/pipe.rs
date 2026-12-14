@@ -945,7 +945,7 @@ mod tests {
             conn.send(&CoreToUi::Alert(AlertDto {
                 process_name: "test.exe".to_string(),
                 remote: "1.2.3.4:4444".to_string(),
-                reason: "Test alert".to_string(),
+                reasons: vec![crate::strings::Reason::custom("Test alert")],
             }))
             .expect("send alert");
 
@@ -1093,7 +1093,7 @@ mod tests {
         conn.send(&CoreToUi::Alert(AlertDto {
             process_name: "ok.exe".to_string(),
             remote: "127.0.0.1:80".to_string(),
-            reason: "accepted".to_string(),
+            reasons: vec![crate::strings::Reason::custom("accepted")],
         }))
         .unwrap();
 
