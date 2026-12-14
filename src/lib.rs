@@ -3,6 +3,7 @@ pub mod capture;
 pub mod classify;
 pub mod config;
 pub mod dns;
+pub mod ipc;
 pub mod logger;
 pub mod model;
 pub mod processes;

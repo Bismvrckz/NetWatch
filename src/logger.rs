@@ -21,7 +21,7 @@ pub enum LogEventType {
     Capture,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
     pub ts: String,
     #[serde(default)]

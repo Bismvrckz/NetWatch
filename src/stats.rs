@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 const MINUTE_SLOTS: usize = 60;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -25,7 +27,7 @@ impl Default for ProcessByteHistory {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessByteSnapshot {
     /// 60 titik (oldest -> newest) berisi `(bytes_sent, bytes_recv)` per menit.
     pub minutes: Vec<(u64, u64)>,
@@ -131,7 +133,7 @@ const BUCKET_MS: u64 = 100;
 const EVENT_BUCKETS: usize = 600; // 60 detik × 10 bucket/detik
 const EVENT_SECONDS: usize = 60;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(usize)]
 pub enum EventKind {
     TcpConnect = 0,
@@ -170,7 +172,7 @@ struct LostSecSlot {
     lost: u32,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SecondRateStats {
     pub total: u64,
     /// Rata-rata laju per detik dari 10 bucket 100ms (= total event pada detik tersebut).
@@ -181,7 +183,7 @@ pub struct SecondRateStats {
     pub max_per_sec: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EventRateSnapshot {
     /// 60 detik (oldest -> newest) untuk masing-masing 7 `EventKind`.
     pub by_kind: HashMap<EventKind, Vec<SecondRateStats>>,
