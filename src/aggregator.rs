@@ -187,6 +187,7 @@ impl Aggregator {
                         remote_addr,
                         remote_port,
                         domain.as_deref(),
+                        direction,
                     );
 
                     let (verdict, score, reasons) = self.classifier.classify(&ClassifyInput {
@@ -470,6 +471,7 @@ impl Aggregator {
                         e.remote_addr,
                         e.remote_port,
                         domain.as_deref(),
+                        direction,
                     )
                 };
 
@@ -664,6 +666,7 @@ impl Aggregator {
             remote_addr,
             remote_port,
             domain.as_deref(),
+            direction,
         );
 
         let conn = Connection {

@@ -76,6 +76,7 @@ impl Classifier {
         remote_addr: IpAddr,
         remote_port: u16,
         domain: Option<&str>,
+        direction: Direction,
     ) -> bool {
         if !self.rules.flag_new_destination || is_loopback_or_unspec(remote_addr) {
             return false;
@@ -84,7 +85,13 @@ impl Classifier {
         let host = domain
             .map(|d| d.to_ascii_lowercase())
             .unwrap_or_else(|| remote_addr.to_string());
-        let dest_key = format!("{}:{}", host, remote_port);
+        // Inbound: remote_port is the sender's random ephemeral port, so key by host only;
+        // otherwise every inbound connection looks new and the state file grows forever.
+        let dest_key = if direction == Direction::Inbound {
+            format!("{} (inbound)", host)
+        } else {
+            format!("{}:{}", host, remote_port)
+        };
 
         let inserted = self
             .seen_destinations
@@ -583,8 +590,8 @@ mod tests {
         let mut cls = test_classifier();
         let ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
 
-        assert!(cls.check_and_mark_destination("curl.exe", ip, 443, Some("example.com")));
-        assert!(!cls.check_and_mark_destination("curl.exe", ip, 443, Some("example.com")));
+        assert!(cls.check_and_mark_destination("curl.exe", ip, 443, Some("example.com"), Direction::Outbound));
+        assert!(!cls.check_and_mark_destination("curl.exe", ip, 443, Some("example.com"), Direction::Outbound));
 
         // Simpan dan muat ulang state lewat JSON
         let json = serde_json::to_string(&cls.export_state()).unwrap();
@@ -593,7 +600,16 @@ mod tests {
         let rules = load_rules(Path::new("nonexistent-rules.toml"));
         let whitelist = load_whitelist(Path::new("nonexistent-whitelist.toml"));
         let mut cls2 = Classifier::new(rules, whitelist, reloaded);
-        assert!(!cls2.check_and_mark_destination("curl.exe", ip, 443, Some("example.com")));
-        assert!(cls2.check_and_mark_destination("curl.exe", ip, 80, Some("example.com")));
+        assert!(!cls2.check_and_mark_destination("curl.exe", ip, 443, Some("example.com"), Direction::Outbound));
+        assert!(cls2.check_and_mark_destination("curl.exe", ip, 80, Some("example.com"), Direction::Outbound));
+    }
+
+    #[test]
+    fn inbound_from_same_host_is_new_only_once() {
+        let mut cls = test_classifier();
+        let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        // Inbound remote ports are random per connection; only the first should count as new.
+        assert!(cls.check_and_mark_destination("sshd.exe", ip, 51234, None, Direction::Inbound));
+        assert!(!cls.check_and_mark_destination("sshd.exe", ip, 51999, None, Direction::Inbound));
     }
 }
