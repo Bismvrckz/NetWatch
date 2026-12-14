@@ -951,3 +951,16 @@ Seluruh paket **U3 (U3a & U3b)** selesai dikerjakan di branch **`gemini/U3`** (d
 2. **Toast nyepam** → whitelist default untuk app umum (Claude, agy/Antigravity, VS Code, Chrome, Free Download Manager, Discord, Steam, dll.), dicocokkan dari **publisher + signature valid**, bukan nama exe. LOLBins (powershell, cmd, rundll32, mshta, certutil, wscript, cscript, regsvr32, bitsadmin, dll.) tetap dicek walau ditandatangani Microsoft. → U4b.
 3. **Cek hash VirusTotal** → dicatat saja, jangan dikerjakan dulu. Arah yang dipilih: opt-in (mati default), API key milik user, hanya hash yang dikirim (bukan file), hasil di-cache; hash jahat = langsung Suspicious, hash bersih = skor turun, belum dikenal = aturan biasa tetap jalan. Mengubah janji "100% local" jadi "100% local kecuali kamu nyalakan cek VirusTotal".
 4. Pemilik masih punya catatan bug/ketidaksrekan lain, menyusul.
+
+## Keputusan pemilik (14 Des, arah alert & karantina)
+Prinsip: **user gak boleh keganggu; setiap alert harus valid**, bukan sekadar "ada koneksi baru". Toast hanya kalau NetWatch benar-benar yakin ada yang aneh.
+1. **Presisi alert (U5, setelah U4):**
+   - "Koneksi/tujuan baru" sendirian tidak pernah memicu toast. Cukup dicatat di log dan ditampilkan di UI. Default "Flag first contact with new destinations" ditinjau ulang.
+   - Toast Suspicious butuh sinyal kuat atau gabungan beberapa sinyal. Contoh: signature tidak valid/tidak ada + lokasi file aneh (Temp/Downloads/AppData acak), IP mentah tanpa DNS dari proses tak dipercaya, nama mirip proses sistem tapi path salah, LOLBin (powershell/rundll32/mshta/certutil...) konek ke tujuan langka, pola beacon berulang, dan nanti hash jahat dari VirusTotal.
+   - Setiap alert menjelaskan alasannya dalam bahasa sederhana.
+   - Buat kumpulan kasus contoh (normal vs jahat) sebagai test, supaya bisa diukur: app normal = 0 toast.
+2. **Karantina (nanti, bareng VirusTotal):**
+   - Hanya kalau user sendiri yang minta, dari UI atau toast. Tidak pernah otomatis.
+   - Bisa dibatalkan (restore).
+   - Pilihan: blokir jaringan exe itu lewat aturan Windows Firewall, hentikan prosesnya, dan opsional pindahkan file ke folder karantina.
+   - Mengubah non-goal "tidak memblokir" menjadi "tidak pernah memblokir otomatis".
