@@ -1005,3 +1005,30 @@ Gemini dihentikan karena kuota mingguan, jadi D1 diselesaikan langsung.
 **Catatan:**
 - Grafik sekarang tertinggal sekitar 1–2 detik dari data asli. Ini sengaja, sebagai cadangan supaya tidak patah.
 - Kalau masih terasa kurang halus di app asli, penyebab berikutnya yang dicurigai adalah biaya gambar per frame. Langkah berikutnya: tracing di app asli.
+
+## Laporan U4 (Gemini mulai, Claude selesaikan, 15 Des dini hari)
+- **U4a** `7e27e1d`, Gemini: toast native WinRT.
+  - Mesin toast di-load hanya saat toast pertama muncul.
+  - AppUserModelID didaftarkan di `HKCU\Software\Classes\AppUserModelId\NetWatch.Monitor`, tanpa shortcut Start Menu.
+  - Tombol Open / Trust app. Kalau WinRT gagal, otomatis kembali ke balon tray.
+  - Uji tampil sekali lewat `examples/toast_test.rs`. Key registry sisa uji sudah dicek dan tidak ada yang tertinggal.
+- **U4b** `56d809b` + `5ab857d`: whitelist default berdasarkan publisher + signature valid, di `src/default_trust.rs`.
+  - Isi: Anthropic, Google, Microsoft Corporation, Discord, Valve, Spotify, Mozilla, Brave, JetBrains, GitHub, Docker, Zoom, Telegram, Notion, Slack, Opera, Tonec/Softdeluxe.
+  - LOLBin tidak pernah ikut dipercaya. Claude menambahkan alat Microsoft yang sering dipakai penyerang: psexec, procdump, dotnet, csc/vbc/jsc, msdt, msxsl, ieexec, mpcmdrun, control.
+  - Path Temp/Downloads tidak pernah dipercaya.
+  - Di Settings → Trusted list muncul dengan tag "Default". Bisa dihapus dan tetap terhapus setelah restart (`disabled_default_publishers`).
+- **Verifikasi setelah merge dengan D1:**
+  - 127/127 test lulus. Build release dan examples tanpa warning.
+  - `dumpbin`: d2d1/dwrite tetap delay-load, Resource Directory `37F68`.
+  - Preview Settings sudah dilihat.
+- **Belum diukur:** RAM core sebelum/sesudah toast pertama (target tambahan < 3 MB). Cek di Task Manager setelah toast pertama.
+- **Catatan:**
+  - Free Download Manager versi baru mungkin tidak ditandatangani, jadi tidak ikut whitelist default. Ini sengaja: tanpa signature valid, tidak dipercaya.
+  - Microsoft Corporation dipercaya secara luas (VS Code, Edge, Teams). Kalau terlalu longgar, bisa dihapus dari Settings.
+
+**Uji manual pemilik (admin):**
+1. Picu alert Suspicious, misalnya dari test app unsigned di Downloads. Toast native harus muncul dengan ikon, judul, dan dua tombol.
+2. Klik **Open** → dashboard terbuka di koneksi itu. Klik **Trust app** → proses masuk Trusted list.
+3. Alert berulang dari proses yang sama menggantikan toast lama, tidak menumpuk.
+4. Settings → Trusted list: entri "Default" ada. Hapus satu, restart, entri itu tetap hilang.
+5. RAM core di Task Manager sebelum dan sesudah toast pertama.
