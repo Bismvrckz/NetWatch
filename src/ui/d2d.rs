@@ -33,8 +33,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+    CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_BITMAP_PROPERTIES,
     D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
     D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
@@ -42,15 +43,16 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS_NONE,
     D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
+    D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
     D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_TYPE_HARDWARE, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1Bitmap, ID2D1Brush, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory, ID2D1Factory1,
-    ID2D1Geometry, ID2D1HwndRenderTarget, ID2D1Layer, ID2D1LinearGradientBrush, ID2D1PathGeometry,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1Bitmap, ID2D1BitmapRenderTarget, ID2D1Brush, ID2D1DeviceContext, ID2D1Effect,
+    ID2D1Factory, ID2D1Factory1, ID2D1Geometry, ID2D1HwndRenderTarget, ID2D1Layer,
+    ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -494,6 +496,15 @@ struct TargetResources {
     blurred_cache: HashMap<(ImageKey, u32), CachedBlurredBitmap>,
     /// Reusable Direct2D layer pool indexed by clip nesting depth (avoids per-panel layer alloc).
     layer_pool: Vec<ID2D1Layer>,
+    /// Cached full-frame static base bitmap (`(base_key, pixel_size, bitmap)`) used by
+    /// `D2dRenderer::draw_with_cached_base` so 30 fps Overview ambient motion blits the static
+    /// chrome/Flow/Beams in ~0.02 ms and redraws only the dynamic overlay.
+    cached_base: Option<(u64, (u32, u32), ID2D1Bitmap)>,
+    /// Reusable compatible render target for the horizontally-scrolling Events/s curve strip
+    /// (`(pixel_size, compat_rt, strip_resources)`), allocated once per window size.
+    strip_target: Option<((u32, u32), ID2D1BitmapRenderTarget, Box<TargetResources>)>,
+    /// Cached Events/s strip key matching the contents currently baked inside `strip_target`.
+    cached_strip_key: Option<(u64, (u32, u32))>,
 }
 
 impl TargetResources {
@@ -534,6 +545,9 @@ impl TargetResources {
                 bitmap_cache: HashMap::new(),
                 blurred_cache: HashMap::new(),
                 layer_pool: Vec::new(),
+                cached_base: None,
+                strip_target: None,
+                cached_strip_key: None,
             })
         }
     }
@@ -834,6 +848,20 @@ struct DrawScratch {
     utf16: Vec<u16>,
     points: Vec<Vector2>,
     stops: Vec<D2D1_GRADIENT_STOP>,
+    /// Active clip stack: `true` = hardware axis-aligned clip, `false` = rounded `PushLayer`.
+    clip_stack: Vec<bool>,
+}
+
+/// Specification for a GPU-cached horizontally scrolling strip (used for the Overview Events/s
+/// glow-bundle curves so all 60+ additive Catmull-Rom fibres rasterize once per 1-second snapshot
+/// and translate smoothly at 30 fps with sub-millisecond CPU).
+pub struct ScrollingStripParams<F> {
+    pub strip_key: u64,
+    pub clip_rect: Rect,
+    pub strip_size_dip: (f32, f32),
+    pub draw_origin: Point,
+    pub blend: BlendMode,
+    pub build_strip: F,
 }
 
 /// Direct2D + DirectWrite renderer for `&[Shape]` slices.
@@ -941,10 +969,214 @@ impl D2dRenderer {
         match res {
             Ok(()) => {
                 target.pixel_size = (width, height);
+                target.resources.cached_base = None;
+                target.resources.strip_target = None;
+                target.resources.cached_strip_key = None;
                 Ok(())
             }
             Err(err) if err.code() == D2DERR_RECREATE_TARGET => self.attach(hwnd),
             Err(err) => Err(err).context("ID2D1HwndRenderTarget::Resize failed"),
+        }
+    }
+
+    /// Drop any cached static base/strip bitmaps (e.g. when leaving Overview) so VRAM stays small.
+    pub fn clear_base_cache(&mut self) {
+        if let Some(target) = self.target.as_mut() {
+            target.resources.cached_base = None;
+            target.resources.strip_target = None;
+            target.resources.cached_strip_key = None;
+        }
+    }
+
+    /// Returns `true` if `base_key` already matches the cached static base bitmap for the current
+    /// target size (callers can skip rebuilding static base shapes on cache hit).
+    pub fn has_cached_base(&self, base_key: u64) -> bool {
+        self.target.as_ref().is_some_and(|t| {
+            t.resources
+                .cached_base
+                .as_ref()
+                .is_some_and(|(k, sz, _)| *k == base_key && *sz == t.pixel_size)
+        })
+    }
+
+    /// Draw a frame split into a cached static base layer, an optional GPU-cached scrolling strip
+    /// (for the Overview Events/s curves), and a lightweight dynamic overlay.
+    pub fn draw_overview_cached<FB, FS>(
+        &mut self,
+        base_key: u64,
+        build_base: FB,
+        strip: Option<ScrollingStripParams<FS>>,
+        overlay_shapes: &[Shape],
+    ) -> Result<()>
+    where
+        FB: FnOnce() -> Vec<Shape>,
+        FS: FnOnce() -> Vec<Shape>,
+    {
+        let hwnd = self
+            .target
+            .as_ref()
+            .ok_or_else(|| anyhow!("D2dRenderer::draw_overview_cached called before attach(hwnd)"))?
+            .hwnd;
+
+        let mut build_base_opt = Some(build_base);
+        let mut built_base: Option<Vec<Shape>> = None;
+        if !self.has_cached_base(base_key) {
+            if let Some(f) = build_base_opt.take() {
+                built_base = Some(f());
+            }
+        }
+
+        let scale = (self.dpi / 96.0).max(0.5);
+        let (strip_meta, mut build_strip_opt) = match strip {
+            Some(s) => (
+                Some((
+                    s.strip_key,
+                    s.clip_rect,
+                    s.strip_size_dip,
+                    (
+                        (s.strip_size_dip.0 * scale).ceil().max(1.0) as u32,
+                        (s.strip_size_dip.1 * scale).ceil().max(1.0) as u32,
+                    ),
+                    s.draw_origin,
+                    s.blend,
+                )),
+                Some(s.build_strip),
+            ),
+            None => (None, None),
+        };
+        let mut built_strip: Option<Vec<Shape>> = None;
+        if let Some((strip_key, _, _, strip_px, _, _)) = strip_meta {
+            let strip_hit = self.target.as_ref().is_some_and(|t| {
+                t.resources.cached_strip_key == Some((strip_key, strip_px))
+                    && t.resources.strip_target.is_some()
+            });
+            if !strip_hit {
+                if let Some(f) = build_strip_opt.take() {
+                    built_strip = Some(f());
+                }
+            }
+        }
+
+        let res = {
+            let target = self.target.as_mut().expect("target present");
+            draw_frame_overview_cached(
+                &mut self.indep,
+                &mut target.resources,
+                &mut self.scratch,
+                self.clear_color,
+                target.pixel_size,
+                self.dpi,
+                base_key,
+                built_base.as_deref().unwrap_or(&[]),
+                strip_meta,
+                built_strip.as_deref().unwrap_or(&[]),
+                overlay_shapes,
+            )
+        };
+
+        match res {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+                self.attach(hwnd)?;
+                if built_base.is_none() {
+                    if let Some(f) = build_base_opt.take() {
+                        built_base = Some(f());
+                    }
+                }
+                if strip_meta.is_some() && built_strip.is_none() {
+                    if let Some(f) = build_strip_opt.take() {
+                        built_strip = Some(f());
+                    }
+                }
+                let target = self.target.as_mut().expect("recreated target present");
+                draw_frame_overview_cached(
+                    &mut self.indep,
+                    &mut target.resources,
+                    &mut self.scratch,
+                    self.clear_color,
+                    target.pixel_size,
+                    self.dpi,
+                    base_key,
+                    built_base.as_deref().unwrap_or(&[]),
+                    strip_meta,
+                    built_strip.as_deref().unwrap_or(&[]),
+                    overlay_shapes,
+                )
+                .context("Direct2D overview cached draw failed after target recreation")
+            }
+            Err(err) => Err(err).context("Direct2D overview cached draw failed"),
+        }
+    }
+
+    /// Draw a frame split into a cached static base layer and a lightweight dynamic overlay.
+    ///
+    /// On cache hit (`base_key` matches the cached GPU bitmap), `build_base` is NOT called at all:
+    /// the static layer is blitted with a single 1:1 `DrawBitmap` and only `overlay_shapes` are
+    /// rendered on top. On cache miss, `build_base()` is rendered directly onto the HWND target,
+    /// copied to the reusable GPU bitmap via `CopyFromRenderTarget`, and `overlay_shapes` are
+    /// drawn on top in the same `BeginDraw`/`EndDraw` pass.
+    pub fn draw_with_cached_base<F>(
+        &mut self,
+        base_key: u64,
+        build_base: F,
+        overlay_shapes: &[Shape],
+    ) -> Result<()>
+    where
+        F: FnOnce() -> Vec<Shape>,
+    {
+        let hwnd = self
+            .target
+            .as_ref()
+            .ok_or_else(|| anyhow!("D2dRenderer::draw_with_cached_base called before attach(hwnd)"))?
+            .hwnd;
+
+        let mut build_opt = Some(build_base);
+        let mut built_base: Option<Vec<Shape>> = None;
+        if !self.has_cached_base(base_key) {
+            if let Some(f) = build_opt.take() {
+                built_base = Some(f());
+            }
+        }
+
+        let res = {
+            let target = self.target.as_mut().expect("target present");
+            draw_frame_with_cached_base(
+                &mut self.indep,
+                &mut target.resources,
+                &mut self.scratch,
+                self.clear_color,
+                target.pixel_size,
+                self.dpi,
+                base_key,
+                built_base.as_deref().unwrap_or(&[]),
+                overlay_shapes,
+            )
+        };
+
+        match res {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+                self.attach(hwnd)?;
+                if built_base.is_none() {
+                    if let Some(f) = build_opt.take() {
+                        built_base = Some(f());
+                    }
+                }
+                let target = self.target.as_mut().expect("recreated target present");
+                draw_frame_with_cached_base(
+                    &mut self.indep,
+                    &mut target.resources,
+                    &mut self.scratch,
+                    self.clear_color,
+                    target.pixel_size,
+                    self.dpi,
+                    base_key,
+                    built_base.as_deref().unwrap_or(&[]),
+                    overlay_shapes,
+                )
+                .context("Direct2D cached-base draw failed after target recreation")
+            }
+            Err(err) => Err(err).context("Direct2D cached-base draw failed"),
         }
     }
 
@@ -1147,7 +1379,9 @@ fn create_hwnd_target(
         let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
             hwnd,
             pixelSize: pixel_size,
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            // Present immediately without stalling `WM_SIZE` or double-waiting with `DwmFlush()`;
+            // DWM desktop composition on Windows 10/11 prevents tearing automatically.
+            presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
         };
 
         // Try explicit hardware acceleration first so Auto effects mode can distinguish a real
@@ -1273,19 +1507,22 @@ fn draw_frame(
         res.rt.Clear(Some(&to_d2d_color(clear_color)));
 
         let mut current_blend = BlendMode::Normal;
-        let mut clip_depth = 0usize;
+        scratch.clip_stack.clear();
         if let Some(ctx) = &res.dc {
             ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
 
         for shape in shapes {
-            draw_shape(indep, res, scratch, shape, &mut current_blend, &mut clip_depth);
+            draw_shape(indep, res, scratch, shape, &mut current_blend);
         }
 
-        // Balance any unclosed clip layers before EndDraw so the target never faults.
-        while clip_depth > 0 {
-            res.rt.PopLayer();
-            clip_depth -= 1;
+        // Balance any unclosed clips before EndDraw so the target never faults.
+        while let Some(axis_aligned) = scratch.clip_stack.pop() {
+            if axis_aligned {
+                res.rt.PopAxisAlignedClip();
+            } else {
+                res.rt.PopLayer();
+            }
         }
 
         // Always restore SOURCE_OVER before EndDraw so the target stays in a clean state.
@@ -1295,6 +1532,229 @@ fn draw_frame(
 
         res.rt.EndDraw(None, None)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_frame_overview_cached(
+    indep: &mut DeviceIndependent,
+    res: &mut TargetResources,
+    scratch: &mut DrawScratch,
+    clear_color: Color,
+    pixel_size: (u32, u32),
+    dpi: f32,
+    base_key: u64,
+    base_shapes: &[Shape],
+    strip_meta: Option<(u64, Rect, (f32, f32), (u32, u32), Point, BlendMode)>,
+    strip_shapes: &[Shape],
+    overlay_shapes: &[Shape],
+) -> windows::core::Result<()> {
+    // 1. Update the offscreen Events/s scrolling strip BEFORE BeginDraw on the main target
+    //    (only runs once per 1-second snapshot when `strip_key` changes).
+    let mut strip_bmp_to_draw: Option<(Rect, (f32, f32), Point, BlendMode, ID2D1Bitmap)> = None;
+    if let Some((strip_key, clip_rect, strip_dip, strip_px, draw_origin, blend)) = strip_meta {
+        let needs_rebake = res.cached_strip_key != Some((strip_key, strip_px))
+            || res
+                .strip_target
+                .as_ref()
+                .is_none_or(|(sz, _, _)| *sz != strip_px);
+        if needs_rebake && strip_px.0 > 0 && strip_px.1 > 0 {
+            let need_new_rt = res
+                .strip_target
+                .as_ref()
+                .is_none_or(|(sz, _, _)| *sz != strip_px);
+            if need_new_rt {
+                let pixel_fmt = D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                };
+                if let Ok(compat) = unsafe {
+                    res.rt.CreateCompatibleRenderTarget(
+                        Some(&D2D_SIZE_F {
+                            width: strip_dip.0,
+                            height: strip_dip.1,
+                        }),
+                        Some(&D2D_SIZE_U {
+                            width: strip_px.0,
+                            height: strip_px.1,
+                        }),
+                        Some(&pixel_fmt),
+                        D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+                    )
+                } {
+                    if let Ok(base_rt) = compat.cast::<ID2D1RenderTarget>() {
+                        if let Ok(strip_res) = TargetResources::new(base_rt) {
+                            res.strip_target = Some((strip_px, compat, Box::new(strip_res)));
+                        }
+                    }
+                }
+            }
+            if let Some((_, _, strip_res)) = res.strip_target.as_mut() {
+                let transparent = Color::rgba8(0, 0, 0, 0.0);
+                if draw_frame(indep, strip_res, scratch, transparent, strip_shapes).is_ok() {
+                    res.cached_strip_key = Some((strip_key, strip_px));
+                }
+            }
+        }
+        if let Some((_, compat, _)) = res.strip_target.as_ref() {
+            if let Ok(bmp) = unsafe { compat.GetBitmap() } {
+                strip_bmp_to_draw = Some((clip_rect, strip_dip, draw_origin, blend, bmp));
+            }
+        }
+    }
+
+    let hit_bmp = res
+        .cached_base
+        .as_ref()
+        .filter(|(k, sz, _)| *k == base_key && *sz == pixel_size)
+        .map(|(_, _, b)| b.clone());
+
+    unsafe {
+        res.rt.BeginDraw();
+        res.rt.SetTransform(&Matrix3x2::identity());
+
+        let mut current_blend = BlendMode::Normal;
+        scratch.clip_stack.clear();
+        if let Some(ctx) = &res.dc {
+            ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+
+        if let Some(bmp) = hit_bmp {
+            let sz_dip = res.rt.GetSize();
+            let dest = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: sz_dip.width,
+                bottom: sz_dip.height,
+            };
+            res.rt.DrawBitmap(
+                &bmp,
+                Some(&dest),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                None,
+            );
+        } else {
+            res.rt.Clear(Some(&to_d2d_color(clear_color)));
+            for shape in base_shapes {
+                draw_shape(indep, res, scratch, shape, &mut current_blend);
+            }
+            while let Some(axis_aligned) = scratch.clip_stack.pop() {
+                if axis_aligned {
+                    res.rt.PopAxisAlignedClip();
+                } else {
+                    res.rt.PopLayer();
+                }
+            }
+            if let Some(ctx) = &res.dc {
+                ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            }
+            current_blend = BlendMode::Normal;
+
+            if pixel_size.0 > 0 && pixel_size.1 > 0 && res.rt.Flush(None, None).is_ok() {
+                let reuse_bmp = res
+                    .cached_base
+                    .as_ref()
+                    .filter(|(_, sz, _)| *sz == pixel_size)
+                    .map(|(_, _, b)| b.clone());
+                let bmp_opt = reuse_bmp.or_else(|| {
+                    let props = D2D1_BITMAP_PROPERTIES {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                        },
+                        dpiX: dpi,
+                        dpiY: dpi,
+                    };
+                    res.rt
+                        .CreateBitmap(
+                            D2D_SIZE_U {
+                                width: pixel_size.0,
+                                height: pixel_size.1,
+                            },
+                            None,
+                            0,
+                            &props,
+                        )
+                        .ok()
+                });
+                if let Some(bmp) = bmp_opt {
+                    if bmp.CopyFromRenderTarget(None, &res.rt, None).is_ok() {
+                        res.cached_base = Some((base_key, pixel_size, bmp));
+                    }
+                }
+            }
+        }
+
+        // 2. Blit the cached Events/s scrolling strip clipped to plot_rect (hardware scissor).
+        if let Some((clip_rect, strip_dip, draw_origin, blend, bmp)) = strip_bmp_to_draw {
+            let clip = D2D_RECT_F {
+                left: clip_rect.x,
+                top: clip_rect.y,
+                right: clip_rect.x + clip_rect.w,
+                bottom: clip_rect.y + clip_rect.h,
+            };
+            res.rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            set_blend(res, blend, &mut current_blend);
+            let dest = D2D_RECT_F {
+                left: draw_origin.x,
+                top: draw_origin.y,
+                right: draw_origin.x + strip_dip.0,
+                bottom: draw_origin.y + strip_dip.1,
+            };
+            res.rt.DrawBitmap(
+                &bmp,
+                Some(&dest),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+            res.rt.PopAxisAlignedClip();
+        }
+
+        // 3. Draw lightweight dynamic overlay shapes (lost bands, marks, legend, pulses, hover).
+        for shape in overlay_shapes {
+            draw_shape(indep, res, scratch, shape, &mut current_blend);
+        }
+        while let Some(axis_aligned) = scratch.clip_stack.pop() {
+            if axis_aligned {
+                res.rt.PopAxisAlignedClip();
+            } else {
+                res.rt.PopLayer();
+            }
+        }
+        if let Some(ctx) = &res.dc {
+            ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+
+        res.rt.EndDraw(None, None)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_frame_with_cached_base(
+    indep: &mut DeviceIndependent,
+    res: &mut TargetResources,
+    scratch: &mut DrawScratch,
+    clear_color: Color,
+    pixel_size: (u32, u32),
+    dpi: f32,
+    base_key: u64,
+    base_shapes: &[Shape],
+    overlay_shapes: &[Shape],
+) -> windows::core::Result<()> {
+    draw_frame_overview_cached(
+        indep,
+        res,
+        scratch,
+        clear_color,
+        pixel_size,
+        dpi,
+        base_key,
+        base_shapes,
+        None,
+        &[],
+        overlay_shapes,
+    )
 }
 
 fn set_blend(res: &TargetResources, target: BlendMode, current: &mut BlendMode) {
@@ -1319,7 +1779,6 @@ fn draw_shape(
     scratch: &mut DrawScratch,
     shape: &Shape,
     current_blend: &mut BlendMode,
-    clip_depth: &mut usize,
 ) {
     match shape {
         Shape::Line {
@@ -1529,16 +1988,33 @@ fn draw_shape(
             if rect.w <= 0.0 || rect.h <= 0.0 {
                 return;
             }
-            if push_round_rect_clip(&indep.d2d_factory, res, *clip_depth, *rect, *radius) {
-                *clip_depth += 1;
+            if *radius <= 0.01 {
+                let bounds = D2D_RECT_F {
+                    left: rect.x,
+                    top: rect.y,
+                    right: rect.x + rect.w,
+                    bottom: rect.y + rect.h,
+                };
+                unsafe {
+                    res.rt.PushAxisAlignedClip(&bounds, D2D1_ANTIALIAS_MODE_ALIASED);
+                }
+                scratch.clip_stack.push(true);
+            } else {
+                let layer_depth = scratch.clip_stack.iter().filter(|&&aa| !aa).count();
+                if push_round_rect_clip(&indep.d2d_factory, res, layer_depth, *rect, *radius) {
+                    scratch.clip_stack.push(false);
+                }
             }
         }
         Shape::PopClip => {
-            if *clip_depth > 0 {
+            if let Some(axis_aligned) = scratch.clip_stack.pop() {
                 unsafe {
-                    res.rt.PopLayer();
+                    if axis_aligned {
+                        res.rt.PopAxisAlignedClip();
+                    } else {
+                        res.rt.PopLayer();
+                    }
                 }
-                *clip_depth -= 1;
             }
         }
     }

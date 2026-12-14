@@ -16,12 +16,12 @@ use std::f32::consts::TAU;
 
 use crate::config::LanguageSetting;
 use crate::strings::{StrKey, t, tf1};
-use crate::ui::anim::{AnimBank, HOVER_DOMAIN_FRAME, hover_id, lerp_color};
+use crate::ui::anim::{AnimBank, HOVER_DOMAIN_FRAME, HOVER_DOMAIN_MODAL, hover_id, lerp_color};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, ImageAsset, PathSegment, Point,
-    Rect, Shape, Stroke, TextAlign,
+    Rect, Shape, Stroke, TextAlign, multiply_shapes_alpha, translate_shapes,
 };
 
 /// Top-level views selectable from the top bar.
@@ -491,6 +491,329 @@ pub fn push_glass_panel(
             dash: DashKind::Solid,
             blend: BlendMode::Normal,
         });
+    }
+}
+
+/// Interactive buttons inside an in-window confirmation modal dialog (U2b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConfirmModalHit {
+    Cancel,
+    Confirm,
+    Backdrop,
+}
+
+/// Stable hover animation ID for a modal dialog button.
+pub const fn modal_hit_hover_id(hit: ConfirmModalHit) -> Option<u64> {
+    match hit {
+        ConfirmModalHit::Cancel => Some(hover_id(HOVER_DOMAIN_MODAL, 1)),
+        ConfirmModalHit::Confirm => Some(hover_id(HOVER_DOMAIN_MODAL, 2)),
+        ConfirmModalHit::Backdrop => None,
+    }
+}
+
+/// Inputs to [`layout_confirm_modal`].
+#[derive(Debug, Clone)]
+pub struct ConfirmModalInput<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub cancel_label: &'a str,
+    pub confirm_label: &'a str,
+    pub destructive: bool,
+    pub dark_theme: bool,
+    pub effects: EffectsMode,
+    pub hover: Option<Point>,
+    /// Eased appear progress (`0.0..=1.0`, ~160 ms ease-out; `1.0` in Simple/instant mode).
+    pub appear_t: f32,
+}
+
+/// Output of [`layout_confirm_modal`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfirmModalLayout {
+    pub shapes: Vec<Shape>,
+    pub card_rect: Rect,
+    pub cancel_rect: Rect,
+    pub confirm_rect: Rect,
+    pub hovered: Option<ConfirmModalHit>,
+}
+
+/// Lay out a centered frosted-glass confirmation modal dialog with eased fade + subtle slide-up.
+pub fn layout_confirm_modal(
+    input: &ConfirmModalInput<'_>,
+    window_size: (f32, f32),
+    eye_rect: Rect,
+    anim: Option<&AnimBank>,
+) -> ConfirmModalLayout {
+    let w = sanitize_f32(window_size.0).max(0.0);
+    let h = sanitize_f32(window_size.1).max(0.0);
+    let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
+    if w < 240.0 || h < 180.0 {
+        return ConfirmModalLayout {
+            shapes: Vec::new(),
+            card_rect: zero,
+            cancel_rect: zero,
+            confirm_rect: zero,
+            hovered: None,
+        };
+    }
+
+    let t_appear = sanitize_f32(input.appear_t).clamp(0.0, 1.0);
+    let slide_y = (1.0 - t_appear) * 10.0;
+    let c = frame_colors(input.dark_theme);
+
+    let card_w = 430.0_f32.min(w - 48.0).max(240.0);
+    // Split body into short wrapped lines (~54 chars per line) so English and Indonesian copy fit cleanly.
+    let mut lines: Vec<String> = Vec::new();
+    for para in input.body.split('\n') {
+        let trimmed = para.trim();
+        if trimmed.is_empty() {
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            continue;
+        }
+        let max_chars = ((card_w - 48.0) / 6.6).floor().max(26.0) as usize;
+        let mut cur = String::new();
+        for word in trimmed.split_whitespace() {
+            if !cur.is_empty() && cur.len() + 1 + word.len() > max_chars {
+                lines.push(std::mem::take(&mut cur));
+            }
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+    }
+    let body_h = (lines.len() as f32 * 18.0).max(36.0);
+    let card_h = (118.0 + body_h).min(h - 48.0);
+    let card_rect = Rect::new(
+        (w - card_w) * 0.5,
+        (h - card_h) * 0.5,
+        card_w,
+        card_h,
+    );
+
+    let btn_h = 32.0;
+    let btn_y = card_rect.y + card_rect.h - 18.0 - btn_h;
+    let confirm_w = 96.0;
+    let cancel_w = 92.0;
+    let confirm_rect = Rect::new(
+        card_rect.x + card_rect.w - 20.0 - confirm_w,
+        btn_y,
+        confirm_w,
+        btn_h,
+    );
+    let cancel_rect = Rect::new(confirm_rect.x - 10.0 - cancel_w, btn_y, cancel_w, btn_h);
+
+    let hovered = input.hover.filter(|p| p.is_finite()).map(|p| {
+        if confirm_rect.contains(p) {
+            ConfirmModalHit::Confirm
+        } else if cancel_rect.contains(p) {
+            ConfirmModalHit::Cancel
+        } else if card_rect.contains(p) {
+            ConfirmModalHit::Backdrop // inside card, non-button: don't dismiss on click
+        } else {
+            ConfirmModalHit::Backdrop
+        }
+    });
+    // Only return Backdrop when pointer is outside the card; None when over idle card body.
+    let hovered = match (hovered, input.hover) {
+        (Some(ConfirmModalHit::Cancel), _) => Some(ConfirmModalHit::Cancel),
+        (Some(ConfirmModalHit::Confirm), _) => Some(ConfirmModalHit::Confirm),
+        (_, Some(p)) if p.is_finite() && !card_rect.contains(p) => Some(ConfirmModalHit::Backdrop),
+        _ => None,
+    };
+
+    let mut shapes = Vec::with_capacity(32);
+
+    // Dimmed backdrop scrim fading smoothly in.
+    let scrim_alpha = if input.dark_theme { 0.56 } else { 0.34 } * t_appear;
+    shapes.push(Shape::Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+        fill: Some(Brush::Solid(Color::rgba8(5, 8, 12, scrim_alpha))),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+
+    // Modal card shapes built into a temporary slice so we can apply slide-up + fade cleanly.
+    let mut card_shapes = Vec::with_capacity(28);
+    card_shapes.push(Shape::RoundRect {
+        x: card_rect.x,
+        y: card_rect.y + 8.0,
+        w: card_rect.w,
+        h: card_rect.h,
+        radius: 14.0,
+        fill: Some(Brush::Solid(Color::rgba8(0, 0, 0, 0.42))),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+    push_glass_panel(
+        &mut card_shapes,
+        card_rect,
+        14.0,
+        eye_rect,
+        (w, h),
+        input.dark_theme,
+        input.effects,
+    );
+    let surface_overlay = if input.dark_theme {
+        Color::rgba8(18, 25, 34, 0.78)
+    } else {
+        Color::rgba8(255, 255, 255, 0.88)
+    };
+    let accent_border = if input.destructive {
+        c.red.with_alpha(0.45)
+    } else {
+        c.border
+    };
+    card_shapes.push(Shape::RoundRect {
+        x: card_rect.x,
+        y: card_rect.y,
+        w: card_rect.w,
+        h: card_rect.h,
+        radius: 14.0,
+        fill: Some(Brush::Solid(surface_overlay)),
+        stroke: Some(Stroke::solid(accent_border, 1.0)),
+        blend: BlendMode::Normal,
+    });
+
+    // Title + accent divider.
+    card_shapes.push(Shape::Text {
+        pos: Point::new(card_rect.x + 22.0, card_rect.y + 32.0),
+        text: input.title.to_string(),
+        size: 14.0,
+        weight: FontWeight::SemiBold,
+        color: c.text,
+        align: TextAlign::Left,
+    });
+    card_shapes.push(Shape::Line {
+        from: Point::new(card_rect.x + 22.0, card_rect.y + 44.0),
+        to: Point::new(card_rect.x + card_rect.w - 22.0, card_rect.y + 44.0),
+        color: c.border,
+        width: 1.0,
+        dash: DashKind::Solid,
+        blend: BlendMode::Normal,
+    });
+
+    // Body lines.
+    for (idx, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        card_shapes.push(Shape::Text {
+            pos: Point::new(card_rect.x + 22.0, card_rect.y + 66.0 + idx as f32 * 18.0),
+            text: line.clone(),
+            size: 11.5,
+            weight: FontWeight::Normal,
+            color: c.muted,
+            align: TextAlign::Left,
+        });
+    }
+
+    // Cancel button.
+    let cancel_hov = hovered == Some(ConfirmModalHit::Cancel);
+    let cancel_ht = anim.map_or(if cancel_hov { 1.0 } else { 0.0 }, |a| {
+        modal_hit_hover_id(ConfirmModalHit::Cancel)
+            .map_or(0.0, |id| a.hover_t(id, cancel_hov))
+    });
+    card_shapes.push(Shape::RoundRect {
+        x: cancel_rect.x,
+        y: cancel_rect.y,
+        w: cancel_rect.w,
+        h: cancel_rect.h,
+        radius: 8.0,
+        fill: Some(Brush::Solid(lerp_color(c.glass, c.glass_hi, cancel_ht))),
+        stroke: Some(Stroke::solid(lerp_color(c.border, c.blue.with_alpha(0.45), cancel_ht), 1.0)),
+        blend: BlendMode::Normal,
+    });
+    card_shapes.push(Shape::Text {
+        pos: Point::new(cancel_rect.x + cancel_rect.w * 0.5, cancel_rect.y + 20.0),
+        text: input.cancel_label.to_string(),
+        size: 11.5,
+        weight: FontWeight::Normal,
+        color: c.text,
+        align: TextAlign::Center,
+    });
+
+    // Confirm button.
+    let confirm_hov = hovered == Some(ConfirmModalHit::Confirm);
+    let confirm_ht = anim.map_or(if confirm_hov { 1.0 } else { 0.0 }, |a| {
+        modal_hit_hover_id(ConfirmModalHit::Confirm)
+            .map_or(0.0, |id| a.hover_t(id, confirm_hov))
+    });
+    let base_fill = if input.destructive {
+        c.red.with_alpha(0.24)
+    } else {
+        c.blue.with_alpha(0.22)
+    };
+    let hover_fill = if input.destructive {
+        c.red.with_alpha(0.42)
+    } else {
+        c.blue.with_alpha(0.38)
+    };
+    let base_border = if input.destructive {
+        c.red.with_alpha(0.55)
+    } else {
+        c.blue.with_alpha(0.50)
+    };
+    card_shapes.push(Shape::RoundRect {
+        x: confirm_rect.x,
+        y: confirm_rect.y,
+        w: confirm_rect.w,
+        h: confirm_rect.h,
+        radius: 8.0,
+        fill: Some(Brush::Solid(lerp_color(base_fill, hover_fill, confirm_ht))),
+        stroke: Some(Stroke::solid(base_border, 1.0)),
+        blend: BlendMode::Normal,
+    });
+    card_shapes.push(Shape::Text {
+        pos: Point::new(confirm_rect.x + confirm_rect.w * 0.5, confirm_rect.y + 20.0),
+        text: input.confirm_label.to_string(),
+        size: 11.5,
+        weight: FontWeight::SemiBold,
+        color: if input.destructive && input.dark_theme {
+            Color::rgb8(255, 210, 204)
+        } else {
+            c.text
+        },
+        align: TextAlign::Center,
+    });
+
+    if slide_y.abs() > 0.01 {
+        translate_shapes(&mut card_shapes, 0.0, slide_y);
+    }
+    if t_appear < 0.999 {
+        multiply_shapes_alpha(&mut card_shapes, t_appear);
+    }
+    shapes.extend(card_shapes);
+
+    ConfirmModalLayout {
+        shapes,
+        card_rect,
+        cancel_rect,
+        confirm_rect,
+        hovered,
+    }
+}
+
+/// Pure hit-test against a previously computed [`ConfirmModalLayout`].
+pub fn hit_test_confirm_modal(layout: &ConfirmModalLayout, point: Point) -> Option<ConfirmModalHit> {
+    if !point.is_finite() {
+        return None;
+    }
+    if layout.confirm_rect.contains(point) {
+        Some(ConfirmModalHit::Confirm)
+    } else if layout.cancel_rect.contains(point) {
+        Some(ConfirmModalHit::Cancel)
+    } else if !layout.card_rect.contains(point) {
+        Some(ConfirmModalHit::Backdrop)
+    } else {
+        None
     }
 }
 
@@ -1553,5 +1876,39 @@ mod tests {
                 | Shape::Path { blend: BlendMode::Additive, .. }
                 | Shape::Polyline { blend: BlendMode::Additive, .. }
         )));
+    }
+
+    #[test]
+    fn confirm_modal_fades_slides_and_hit_tests_buttons_and_backdrop() {
+        let frame = layout_frame(&sample_input(Tab::Settings, true), (1440.0, 900.0));
+        let half = layout_confirm_modal(
+            &ConfirmModalInput {
+                title: "Reset learned state",
+                body: "Reset all learned destinations?\n\nExisting whitelist stays untouched.",
+                cancel_label: "Cancel",
+                confirm_label: "Reset",
+                destructive: true,
+                dark_theme: true,
+                effects: EffectsMode::Full,
+                hover: None,
+                appear_t: 0.5,
+            },
+            (1440.0, 900.0),
+            frame.eye_rect,
+            None,
+        );
+        assert!(all_shapes_finite(&half.shapes));
+        assert_eq!(
+            hit_test_confirm_modal(&half, half.cancel_rect.center()),
+            Some(ConfirmModalHit::Cancel)
+        );
+        assert_eq!(
+            hit_test_confirm_modal(&half, half.confirm_rect.center()),
+            Some(ConfirmModalHit::Confirm)
+        );
+        assert_eq!(
+            hit_test_confirm_modal(&half, Point::new(10.0, 10.0)),
+            Some(ConfirmModalHit::Backdrop)
+        );
     }
 }

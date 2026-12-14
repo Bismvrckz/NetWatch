@@ -19,7 +19,8 @@ use crate::ui::layout::beams::{
     layout_beam_hover_card_lang, layout_beams_with_selection,
 };
 use crate::ui::layout::events::{
-    ChartMark, EventsData, EventsHoverInfo, layout_events_with_options,
+    ChartMark, EventsAnimParams, EventsData, EventsHoverInfo, EventsStripLayout,
+    layout_events_animated, layout_events_strip_parts,
 };
 use crate::ui::layout::flow::{
     FlowData, FlowDestination, FlowHover, FlowProcess, FlowSeverity, layout_flow_with_options,
@@ -27,7 +28,7 @@ use crate::ui::layout::flow::{
 use crate::ui::layout::frame::{StatusBarData, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
-    remap_shapes_for_light_theme, translate_shapes,
+    multiply_shapes_alpha, remap_shapes_for_light_theme, translate_shapes,
 };
 
 /// Maximum items rendered in the Overview panels (matches `design/mockup/index.html`).
@@ -649,6 +650,41 @@ pub fn layout_overview_tab_with_selection(
     effects: EffectsMode,
     lang: LanguageSetting,
 ) -> OverviewRenderResult {
+    layout_overview_tab_animated(
+        flow_data,
+        beams_data,
+        events_data,
+        content_rect,
+        eye_rect,
+        window_size,
+        hover,
+        selected_beam,
+        dark_theme,
+        effects,
+        lang,
+        EventsAnimParams::default(),
+        1.0,
+    )
+}
+
+/// Full animated Overview layout supporting smooth scrolling Events/s (`events_anim`) and
+/// eased fade + slight slide-up on the floating alert hover card (`beam_card_appear`).
+#[allow(clippy::too_many_arguments)]
+pub fn layout_overview_tab_animated(
+    flow_data: &FlowData,
+    beams_data: &BeamsData,
+    events_data: &EventsData,
+    content_rect: Rect,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    hover: Option<Point>,
+    selected_beam: Option<u64>,
+    dark_theme: bool,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+    events_anim: EventsAnimParams,
+    beam_card_appear: f32,
+) -> OverviewRenderResult {
     if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
         let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
         return OverviewRenderResult {
@@ -741,7 +777,14 @@ pub fn layout_overview_tab_with_selection(
 
     let mut beam_shapes = std::mem::take(&mut beams_layout.shapes);
     if let Some(card) = &beams_layout.hover_card {
-        beam_shapes.extend(layout_beam_hover_card_lang(card, lang));
+        let mut card_shapes = layout_beam_hover_card_lang(card, lang);
+        let t_card = beam_card_appear.clamp(0.0, 1.0);
+        if t_card < 0.999 {
+            let slide = (1.0 - t_card) * 6.0;
+            translate_shapes(&mut card_shapes, 0.0, slide);
+            multiply_shapes_alpha(&mut card_shapes, t_card);
+        }
+        beam_shapes.extend(card_shapes);
     }
     if let Some(strand) = &beams_layout.hovered_strand {
         push_strand_tooltip(&mut beam_shapes, strand, (beams_inner.w, beams_inner.h));
@@ -780,12 +823,13 @@ pub fn layout_overview_tab_with_selection(
         (panels.events_panel.h - 32.0).max(40.0),
     );
     let events_hover = hover.and_then(|p| local_point(p, events_inner));
-    let mut events_layout = layout_events_with_options(
+    let mut events_layout = layout_events_animated(
         events_data,
         (events_inner.w, events_inner.h),
         events_hover,
         effects,
         lang,
+        events_anim,
     );
     if let Some(info) = &events_layout.hovered {
         push_events_tooltip(&mut events_layout.shapes, info, (events_inner.w, events_inner.h), lang);
@@ -813,6 +857,299 @@ pub fn layout_overview_tab_with_selection(
         beams_layout,
         beams_canvas_origin: beams_origin,
     }
+}
+
+/// Geometry + lightweight overlay for the GPU-cached Events/s scrolling strip in Overview.
+#[derive(Debug, Clone)]
+pub struct OverviewEventsStrip {
+    pub strip_layout: Option<EventsStripLayout>,
+    pub overlay_shapes: Vec<Shape>,
+    pub events_inner: Rect,
+}
+
+/// Split Overview layout for cached-base + cached-Events-strip ambient rendering (U2b).
+#[allow(clippy::too_many_arguments)]
+pub fn layout_overview_split(
+    flow_data: &FlowData,
+    beams_data: &BeamsData,
+    events_data: &EventsData,
+    content_rect: Rect,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    hover: Option<Point>,
+    selected_beam: Option<u64>,
+    dark_theme: bool,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+    events_anim: EventsAnimParams,
+    legend_override: Option<&[u64]>,
+    beam_card_appear: f32,
+) -> (OverviewRenderResult, OverviewEventsStrip) {
+    let panels = overview_panels(content_rect);
+    let c = frame_colors(dark_theme);
+    let mut static_shapes = Vec::with_capacity(420);
+
+    // 1. Flow panel (static between snapshots/hovers).
+    push_glass_panel(
+        &mut static_shapes,
+        panels.flow_panel,
+        14.0,
+        eye_rect,
+        window_size,
+        dark_theme,
+        effects,
+    );
+    let flow_hover = hover.and_then(|p| local_point(p, panels.flow_panel));
+    let mut flow_layout = layout_flow_with_options(
+        flow_data,
+        (panels.flow_panel.w, panels.flow_panel.h),
+        flow_hover,
+        effects,
+        lang,
+    );
+    if !dark_theme {
+        remap_shapes_for_light_theme(&mut flow_layout.shapes);
+    }
+    translate_shapes(&mut flow_layout.shapes, panels.flow_panel.x, panels.flow_panel.y);
+    static_shapes.extend(flow_layout.shapes);
+
+    // 2. Beams panel (static base between snapshots/hovers).
+    push_glass_panel(
+        &mut static_shapes,
+        panels.beams_panel,
+        14.0,
+        eye_rect,
+        window_size,
+        dark_theme,
+        effects,
+    );
+    static_shapes.push(Shape::Text {
+        pos: Point::new(panels.beams_panel.x + 18.0, panels.beams_panel.y + 24.0),
+        text: t(lang, StrKey::OverviewConnActivity60m).to_string(),
+        size: 10.0,
+        weight: FontWeight::SemiBold,
+        color: c.muted,
+        align: TextAlign::Left,
+    });
+    let beams_origin = Point::new(panels.beams_panel.x + 14.0, panels.beams_panel.y + 36.0);
+    let beams_inner = Rect::new(
+        beams_origin.x,
+        beams_origin.y,
+        (panels.beams_panel.w - 28.0).max(40.0),
+        (panels.beams_panel.h - 46.0).max(40.0),
+    );
+    let beams_hover = hover.and_then(|p| local_point(p, beams_inner));
+    let mut beams_layout = layout_beams_with_selection(
+        beams_data,
+        (beams_inner.w, beams_inner.h),
+        beams_hover,
+        selected_beam,
+        effects,
+        lang,
+    );
+    let mut beam_shapes = std::mem::take(&mut beams_layout.shapes);
+    if let Some(card) = &beams_layout.hover_card {
+        let mut card_shapes = layout_beam_hover_card_lang(card, lang);
+        let t_card = beam_card_appear.clamp(0.0, 1.0);
+        if t_card < 0.999 {
+            let slide = (1.0 - t_card) * 6.0;
+            translate_shapes(&mut card_shapes, 0.0, slide);
+            multiply_shapes_alpha(&mut card_shapes, t_card);
+        }
+        beam_shapes.extend(card_shapes);
+    }
+    if let Some(strand) = &beams_layout.hovered_strand {
+        push_strand_tooltip(&mut beam_shapes, strand, (beams_inner.w, beams_inner.h));
+    }
+    if !dark_theme {
+        remap_shapes_for_light_theme(&mut beam_shapes);
+    }
+    translate_shapes(&mut beam_shapes, beams_inner.x, beams_inner.y);
+    static_shapes.extend(beam_shapes);
+
+    // 3. Events panel: glass + title + axes go in static_shapes; moving curves in GPU strip;
+    //    lightweight marks/legend/lost/hover in overlay_shapes.
+    push_glass_panel(
+        &mut static_shapes,
+        panels.events_panel,
+        14.0,
+        eye_rect,
+        window_size,
+        dark_theme,
+        effects,
+    );
+    static_shapes.push(Shape::Text {
+        pos: Point::new(panels.events_panel.x + 18.0, panels.events_panel.y + 24.0),
+        text: t(lang, StrKey::OverviewEventsPerSec).to_string(),
+        size: 10.0,
+        weight: FontWeight::SemiBold,
+        color: c.muted,
+        align: TextAlign::Left,
+    });
+
+    let events_inner = Rect::new(
+        panels.events_panel.x + 8.0,
+        panels.events_panel.y + 28.0,
+        (panels.events_panel.w - 16.0).max(40.0),
+        (panels.events_panel.h - 32.0).max(40.0),
+    );
+    let events_hover = hover.and_then(|p| local_point(p, events_inner));
+    let (mut ev_static, strip_local, _, mut ev_overlay, ev_hovered) = layout_events_strip_parts(
+        events_data,
+        (events_inner.w, events_inner.h),
+        events_hover,
+        effects,
+        lang,
+        events_anim,
+        legend_override,
+        false,
+    );
+    if !dark_theme {
+        remap_shapes_for_light_theme(&mut ev_static);
+    }
+    translate_shapes(&mut ev_static, events_inner.x, events_inner.y);
+    static_shapes.extend(ev_static);
+
+    if let Some(info) = &ev_hovered {
+        push_events_tooltip(&mut ev_overlay, info, (events_inner.w, events_inner.h), lang);
+    }
+    if !dark_theme {
+        remap_shapes_for_light_theme(&mut ev_overlay);
+    }
+    translate_shapes(&mut ev_overlay, events_inner.x, events_inner.y);
+
+    let strip_layout = strip_local.map(|sl| EventsStripLayout {
+        clip_rect: Rect::new(
+            sl.clip_rect.x + events_inner.x,
+            sl.clip_rect.y + events_inner.y,
+            sl.clip_rect.w,
+            sl.clip_rect.h,
+        ),
+        strip_size: sl.strip_size,
+        draw_origin: Point::new(
+            sl.draw_origin.x + events_inner.x,
+            sl.draw_origin.y + events_inner.y,
+        ),
+    });
+
+    let hover_sig = OverviewHoverSig {
+        flow: flow_layout.hovered,
+        beam: beams_layout.hovered_beam,
+        strand: beams_layout
+            .hovered_strand
+            .as_ref()
+            .map(|s| (s.process.clone(), s.minutes_ago)),
+        events_sec: ev_hovered.as_ref().map(|e| e.sec_index),
+    };
+
+    (
+        OverviewRenderResult {
+            shapes: static_shapes,
+            panels,
+            hover_sig,
+            beams_layout,
+            beams_canvas_origin: beams_origin,
+        },
+        OverviewEventsStrip {
+            strip_layout,
+            overlay_shapes: ev_overlay,
+            events_inner,
+        },
+    )
+}
+
+/// Fast path for ambient Overview frames when the static base bitmap is already cached:
+/// computes ONLY the GPU strip geometry and lightweight non-Bezier overlay (lost bands, marks,
+/// legend, hover tooltip).
+#[allow(clippy::too_many_arguments)]
+pub fn layout_overview_events_overlay_only(
+    events_data: &EventsData,
+    content_rect: Rect,
+    hover: Option<Point>,
+    dark_theme: bool,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+    events_anim: EventsAnimParams,
+    legend_override: Option<&[u64]>,
+) -> OverviewEventsStrip {
+    if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        return OverviewEventsStrip {
+            strip_layout: None,
+            overlay_shapes: Vec::new(),
+            events_inner: Rect::new(0.0, 0.0, 0.0, 0.0),
+        };
+    }
+    let panels = overview_panels(content_rect);
+    let events_inner = Rect::new(
+        panels.events_panel.x + 8.0,
+        panels.events_panel.y + 28.0,
+        (panels.events_panel.w - 16.0).max(40.0),
+        (panels.events_panel.h - 32.0).max(40.0),
+    );
+    let events_hover = hover.and_then(|p| local_point(p, events_inner));
+    let (_, strip_local, _, mut ev_overlay, ev_hovered) = layout_events_strip_parts(
+        events_data,
+        (events_inner.w, events_inner.h),
+        events_hover,
+        effects,
+        lang,
+        events_anim,
+        legend_override,
+        false,
+    );
+    if let Some(info) = &ev_hovered {
+        push_events_tooltip(&mut ev_overlay, info, (events_inner.w, events_inner.h), lang);
+    }
+    if !dark_theme {
+        remap_shapes_for_light_theme(&mut ev_overlay);
+    }
+    translate_shapes(&mut ev_overlay, events_inner.x, events_inner.y);
+
+    let strip_layout = strip_local.map(|sl| EventsStripLayout {
+        clip_rect: Rect::new(
+            sl.clip_rect.x + events_inner.x,
+            sl.clip_rect.y + events_inner.y,
+            sl.clip_rect.w,
+            sl.clip_rect.h,
+        ),
+        strip_size: sl.strip_size,
+        draw_origin: Point::new(
+            sl.draw_origin.x + events_inner.x,
+            sl.draw_origin.y + events_inner.y,
+        ),
+    });
+
+    OverviewEventsStrip {
+        strip_layout,
+        overlay_shapes: ev_overlay,
+        events_inner,
+    }
+}
+
+/// Build the Events/s curve strip shapes in local strip coordinates (called ONLY on strip cache
+/// miss, i.e., once per 1-second snapshot).
+pub fn build_overview_events_strip_shapes(
+    events_data: &EventsData,
+    events_inner: Rect,
+    dark_theme: bool,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+    events_anim: EventsAnimParams,
+) -> Vec<Shape> {
+    let (_, _, mut strip_shapes, _, _) = layout_events_strip_parts(
+        events_data,
+        (events_inner.w, events_inner.h),
+        None,
+        effects,
+        lang,
+        events_anim,
+        None,
+        true,
+    );
+    if !dark_theme {
+        remap_shapes_for_light_theme(&mut strip_shapes);
+    }
+    strip_shapes
 }
 
 // ============================================================================

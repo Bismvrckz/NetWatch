@@ -27,20 +27,23 @@ use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
 use netwatch::strings::{Reason, ReasonKey};
 use netwatch::ui::anim::{
-    AnimBank, AnimKey, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS, DUR_TOGGLE_MS, TOGGLE_WFP_AUDIT,
+    AMBIENT_OVERVIEW_INTERVAL_MS, AnimBank, AnimKey, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS,
 };
-use netwatch::ui::d2d::D2dRenderer;
+use netwatch::ui::d2d::{D2dRenderer, ScrollingStripParams};
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
 use netwatch::ui::effects::EffectsMode;
 use netwatch::ui::layout::beams::layout_beams;
+use netwatch::ui::layout::events::{EventRatePoint, EventsInterpolator};
 use netwatch::ui::layout::frame::{
     FrameHit, FrameInput, Tab, frame_colors, frame_hit_hover_id, layout_frame,
+    layout_frame_animated,
 };
 use netwatch::ui::overview::{
+    build_overview_events_strip_shapes, layout_overview_events_overlay_only, layout_overview_split,
     overview_panels, snapshot_to_beams, snapshot_to_events, snapshot_to_flow, snapshot_to_status,
 };
 use netwatch::ui::panels::ConnectionsFilterState;
-use netwatch::ui::shapes::{Point, all_shapes_finite};
+use netwatch::ui::shapes::{BlendMode, Point, all_shapes_finite};
 use netwatch::ui::tabs::log::LogTabState;
 use netwatch::ui::tabs::processes::ProcessesTabState;
 use netwatch::ui::tabs::settings::SettingsTabState;
@@ -2178,88 +2181,224 @@ fn run_animation_cpu_bench() -> Result<()> {
     let idle_cpu_ms = (u1 - u0) + (k1 - k0);
     let idle_pct = idle_cpu_ms / (idle_wall.as_secs_f64() * 1000.0) * 100.0;
 
-    // 2. Realistic hover bursts (5 s: 2 hover target changes/sec, 60 fps ONLY while tweening)
-    let burst_dur = Duration::from_secs(5);
-    let hover_targets = [
-        Some(frame_hit_hover_id(FrameHit::Tab(Tab::Overview))),
-        Some(frame_hit_hover_id(FrameHit::Tab(Tab::Connections))),
-        Some(frame_hit_hover_id(FrameHit::Pause)),
-        None,
-    ];
+    // 2. Tab switching (5 s: 2 tab switches/sec, display-synced via DwmFlush while animating)
+    let tab_dur = Duration::from_secs(5);
+    let tab_cycle = [Tab::Overview, Tab::Connections, Tab::Processes, Tab::Log, Tab::Settings];
     let (u2, k2) = read_process_cpu_ms()?;
     let t1 = Instant::now();
-    let mut burst_frames = 0u32;
-    let mut gesture_idx = 0usize;
-    let mut next_gesture = t1;
+    let mut tab_frames = 0u32;
+    let mut tab_idx = 0usize;
+    let mut next_switch = t1;
     let mut last_tick = t1;
-    while t1.elapsed() < burst_dur {
+    while t1.elapsed() < tab_dur {
         let now = Instant::now();
-        if now >= next_gesture {
-            anim.set_active_hover(hover_targets[gesture_idx % hover_targets.len()], false);
-            gesture_idx += 1;
-            next_gesture += Duration::from_millis(500);
+        if now >= next_switch {
+            tab_idx = (tab_idx + 1) % tab_cycle.len();
+            anim.restart(AnimKey::TabIndicatorX, 520.0, 632.0, DUR_TAB_SLIDE_MS, false);
+            anim.restart(AnimKey::TabIndicatorW, 108.0, 120.0, DUR_TAB_SLIDE_MS, false);
+            anim.restart(AnimKey::TabFade, 0.0, 1.0, DUR_TAB_FADE_MS, false);
+            anim.set_active_hover(
+                Some(frame_hit_hover_id(FrameHit::Tab(tab_cycle[tab_idx]))),
+                false,
+            );
+            next_switch += Duration::from_millis(500);
             last_tick = now;
         }
         if anim.is_animating() {
             let dt = (now.saturating_duration_since(last_tick).as_secs_f32() * 1000.0)
-                .clamp(1.0, 50.0);
+                .clamp(0.5, 50.0);
             last_tick = now;
             anim.tick(dt);
             let sc = build_dashboard_scene_animated(
-                &base_input(Tab::Connections, Some(Point::new(560.0, 36.0))),
+                &base_input(tab_cycle[tab_idx], Some(Point::new(560.0, 36.0))),
                 size_dip,
                 Some(&anim),
             );
             renderer.draw(&sc.shapes)?;
-            burst_frames += 1;
+            tab_frames += 1;
             pump();
-            std::thread::sleep(Duration::from_millis(16));
+            unsafe {
+                if windows::Win32::Graphics::Dwm::DwmFlush().is_err() {
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+            }
         } else {
             pump();
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    let burst_wall = t1.elapsed();
+    let tab_wall = t1.elapsed();
     let (u3, k3) = read_process_cpu_ms()?;
-    let burst_cpu_ms = (u3 - u2) + (k3 - k2);
-    let burst_pct = burst_cpu_ms / (burst_wall.as_secs_f64() * 1000.0) * 100.0;
+    let tab_cpu_ms = (u3 - u2) + (k3 - k2);
+    let tab_pct = tab_cpu_ms / (tab_wall.as_secs_f64() * 1000.0) * 100.0;
 
-    // 3. Peak continuous 60 fps animation (2 s: sliding tab + fade + toggle)
-    let peak_dur = Duration::from_secs(2);
+    // 3. Overview open in Full effects (5 s: 1 snapshot/s + 30 fps scrolling Events/s via cached base)
+    anim.finish_all();
+    renderer.clear_base_cache();
+    let mut interp = EventsInterpolator::new();
+    let mut cur_events = events.clone();
+    interp.push_snapshot(cur_events.clone(), false);
+    let mut base_gen = 1u64;
+    let mut cached_content_rect = layout_frame(
+        &FrameInput {
+            active_tab: Tab::Overview,
+            dark_theme: true,
+            effects: EffectsMode::Full,
+            lang: LanguageSetting::En,
+            paused: false,
+            maximized: false,
+            status: snapshot_to_status(&snap, false),
+            hover: None,
+        },
+        size_dip,
+    )
+    .content_rect;
+
+    let ov_dur = Duration::from_secs(5);
     let (u4, k4) = read_process_cpu_ms()?;
     let t2 = Instant::now();
-    let mut peak_frames = 0u32;
-    let mut flip = false;
-    while t2.elapsed() < peak_dur {
-        if !anim.is_animating() {
-            flip = !flip;
-            let (from_x, to_x) = if flip { (520.0, 620.0) } else { (620.0, 520.0) };
-            anim.restart(AnimKey::TabIndicatorX, from_x, to_x, DUR_TAB_SLIDE_MS, false);
-            anim.restart(AnimKey::TabIndicatorW, 92.0, 108.0, DUR_TAB_SLIDE_MS, false);
-            anim.restart(AnimKey::TabFade, 0.0, 1.0, DUR_TAB_FADE_MS, false);
-            anim.restart(
-                AnimKey::Toggle(TOGGLE_WFP_AUDIT),
-                if flip { 0.0 } else { 1.0 },
-                if flip { 1.0 } else { 0.0 },
-                DUR_TOGGLE_MS,
-                false,
-            );
+    let mut ov_frames = 0u32;
+    let mut next_ev_snap = t2;
+    let mut last_ov_tick = t2;
+    let mut tick_idx = 0u32;
+    let interval = Duration::from_millis(AMBIENT_OVERVIEW_INTERVAL_MS as u64);
+    while t2.elapsed() < ov_dur {
+        let now = Instant::now();
+        if now >= next_ev_snap {
+            // Shift event_rates by 1 second to mimic live 1 Hz snapshots from core.
+            tick_idx += 1;
+            for (si, s) in cur_events.series.iter_mut().enumerate() {
+                if s.points.len() >= 2 {
+                    s.points.remove(0);
+                    let base = if s.bundle_procs > 0 { 12.0 } else { 3.0 };
+                    let avg = base + ((tick_idx as f32 * 0.7 + si as f32).sin() * 0.5 + 0.5) * 14.0;
+                    let spread = 1.0 + avg * 0.25;
+                    s.points.push(EventRatePoint {
+                        avg,
+                        min: (avg - spread).max(0.0),
+                        max: avg + spread,
+                    });
+                }
+            }
+            interp.push_snapshot(cur_events.clone(), false);
+            base_gen += 1;
+            next_ev_snap += Duration::from_secs(1);
         }
-        anim.tick(16.0);
-        let sc = build_dashboard_scene_animated(
-            &base_input(Tab::Settings, Some(Point::new(600.0, 36.0))),
-            size_dip,
-            Some(&anim),
-        );
-        renderer.draw(&sc.shapes)?;
-        peak_frames += 1;
+
+        let dt_ms = (now.saturating_duration_since(last_ov_tick).as_secs_f32() * 1000.0)
+            .clamp(0.5, 64.0);
+        last_ov_tick = now;
+        interp.tick(dt_ms, false);
+
+        let (ev_data, ev_anim, legend_vals) = interp.sample_for_strip();
+        let legend_opt = (!legend_vals.is_empty()).then_some(legend_vals.as_slice());
+        let base_key = (base_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ ((interp.display_max_rate_key() as u64) << 16);
+        let strip_key = interp.strip_key() ^ 2;
+
+        if renderer.has_cached_base(base_key) {
+            let ev_strip = layout_overview_events_overlay_only(
+                &ev_data,
+                cached_content_rect,
+                None,
+                true,
+                EffectsMode::Full,
+                LanguageSetting::En,
+                ev_anim,
+                legend_opt,
+            );
+            let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
+                strip_key,
+                clip_rect: sl.clip_rect,
+                strip_size_dip: sl.strip_size,
+                draw_origin: sl.draw_origin,
+                blend: BlendMode::Additive,
+                build_strip: || {
+                    build_overview_events_strip_shapes(
+                        &ev_data,
+                        ev_strip.events_inner,
+                        true,
+                        EffectsMode::Full,
+                        LanguageSetting::En,
+                        ev_anim,
+                    )
+                },
+            });
+            renderer.draw_overview_cached(
+                base_key,
+                Vec::new,
+                strip_param,
+                &ev_strip.overlay_shapes,
+            )?;
+        } else {
+            let mut fr = layout_frame_animated(
+                &FrameInput {
+                    active_tab: Tab::Overview,
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    lang: LanguageSetting::En,
+                    paused: false,
+                    maximized: false,
+                    status: snapshot_to_status(&snap, false),
+                    hover: None,
+                },
+                size_dip,
+                Some(&anim),
+            );
+            cached_content_rect = fr.content_rect;
+            let (ov, ev_strip) = layout_overview_split(
+                &flow,
+                &beams,
+                &ev_data,
+                fr.content_rect,
+                fr.eye_rect,
+                size_dip,
+                None,
+                None,
+                true,
+                EffectsMode::Full,
+                LanguageSetting::En,
+                ev_anim,
+                legend_opt,
+                1.0,
+            );
+            let mut base_shapes = std::mem::take(&mut fr.shapes);
+            base_shapes.extend(ov.shapes);
+            let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
+                strip_key,
+                clip_rect: sl.clip_rect,
+                strip_size_dip: sl.strip_size,
+                draw_origin: sl.draw_origin,
+                blend: BlendMode::Additive,
+                build_strip: || {
+                    build_overview_events_strip_shapes(
+                        &ev_data,
+                        ev_strip.events_inner,
+                        true,
+                        EffectsMode::Full,
+                        LanguageSetting::En,
+                        ev_anim,
+                    )
+                },
+            });
+            renderer.draw_overview_cached(
+                base_key,
+                || base_shapes,
+                strip_param,
+                &ev_strip.overlay_shapes,
+            )?;
+        }
+        ov_frames += 1;
         pump();
-        std::thread::sleep(Duration::from_millis(16));
+        let spent = now.elapsed();
+        if spent < interval {
+            std::thread::sleep(interval - spent);
+        }
     }
-    let peak_wall = t2.elapsed();
+    let ov_wall = t2.elapsed();
     let (u5, k5) = read_process_cpu_ms()?;
-    let peak_cpu_ms = (u5 - u4) + (k5 - k4);
-    let peak_pct = peak_cpu_ms / (peak_wall.as_secs_f64() * 1000.0) * 100.0;
+    let ov_cpu_ms = (u5 - u4) + (k5 - k4);
+    let ov_pct = ov_cpu_ms / (ov_wall.as_secs_f64() * 1000.0) * 100.0;
 
     drop(renderer);
     unsafe {
@@ -2267,14 +2406,14 @@ fn run_animation_cpu_bench() -> Result<()> {
     }
     pump();
 
-    println!("=== NetWatch U1e Dashboard Animation CPU Bench ({PREVIEW_W}x{PREVIEW_H}, hw_d2d={hw}) ===");
+    println!("=== NetWatch U2b Dashboard Animation CPU Bench ({PREVIEW_W}x{PREVIEW_H}, hw_d2d={hw}) ===");
     println!(
-        "{:<34} | {:>6} | {:>6} | {:>9} | {:>7}",
+        "{:<38} | {:>6} | {:>6} | {:>9} | {:>7}",
         "Scenario", "Frames", "Wall", "CPU ms", "CPU %"
     );
-    println!("{}", "-".repeat(74));
+    println!("{}", "-".repeat(78));
     println!(
-        "{:<34} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
+        "{:<38} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
         "Idle (1 snapshot/s, 0 anims)",
         idle_frames,
         idle_wall.as_secs_f64(),
@@ -2282,20 +2421,20 @@ fn run_animation_cpu_bench() -> Result<()> {
         idle_pct
     );
     println!(
-        "{:<34} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
-        "Hover bursts (2/s, 60fps->idle)",
-        burst_frames,
-        burst_wall.as_secs_f64(),
-        burst_cpu_ms,
-        burst_pct
+        "{:<38} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
+        "Tab switching (2/s, DwmFlush)",
+        tab_frames,
+        tab_wall.as_secs_f64(),
+        tab_cpu_ms,
+        tab_pct
     );
     println!(
-        "{:<34} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
-        "Continuous 60fps transition",
-        peak_frames,
-        peak_wall.as_secs_f64(),
-        peak_cpu_ms,
-        peak_pct
+        "{:<38} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
+        "Overview Full (25fps Events scroll)",
+        ov_frames,
+        ov_wall.as_secs_f64(),
+        ov_cpu_ms,
+        ov_pct
     );
     Ok(())
 }
