@@ -1,5 +1,8 @@
-//! Settings tab (V5): left navigation + 2-column frosted glass settings cards matching
-//! `#v-settings` in `design/mockup/index.html`.
+//! Settings tab (V5 + P-polish 2): full-width 2-column frosted glass settings grid.
+//!
+//! All 7 sections fit cleanly on a 1440×900 screen without a left navigation sidebar.
+//! When the window is short (or the Trusted list grows), the panel area scrolls smoothly
+//! via the mouse wheel with a translucent scrollbar indicator.
 //!
 //! Pure Rust layout, slider value math, and hit testing so every control is unit-testable
 //! without Win32 or admin privileges.
@@ -10,46 +13,9 @@ use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{BlendMode, DashKind, FontWeight, Point, Rect, Shape, TextAlign};
 use crate::ui::tabs::{
-    approx_text_w, push_button, push_kv_row, push_section_header, push_segmented_control,
-    push_slider, push_toggle_switch, truncate_text,
+    approx_text_w, push_button, push_kv_row, push_scrollbar, push_section_header,
+    push_segmented_control, push_slider, push_toggle_switch, truncate_text,
 };
-
-/// The 7 settings sections shown in the left nav and 2-column card grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SettingsSection {
-    #[default]
-    General = 0,
-    DetectionRules = 1,
-    TrustedList = 2,
-    Capture = 3,
-    Notifications = 4,
-    DataPerformance = 5,
-    About = 6,
-}
-
-impl SettingsSection {
-    pub const ALL: [SettingsSection; 7] = [
-        SettingsSection::General,
-        SettingsSection::DetectionRules,
-        SettingsSection::TrustedList,
-        SettingsSection::Capture,
-        SettingsSection::Notifications,
-        SettingsSection::DataPerformance,
-        SettingsSection::About,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            SettingsSection::General => "General",
-            SettingsSection::DetectionRules => "Detection rules",
-            SettingsSection::TrustedList => "Trusted list",
-            SettingsSection::Capture => "Capture",
-            SettingsSection::Notifications => "Notifications",
-            SettingsSection::DataPerformance => "Data & performance",
-            SettingsSection::About => "About",
-        }
-    }
-}
 
 /// Active sub-tab inside the Trusted List card (`Processes / Destinations`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -69,7 +35,6 @@ pub enum SliderKind {
 /// Interactive controls inside the Settings tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsHit {
-    Nav(SettingsSection),
     Language(LanguageSetting),
     Theme(ThemeSetting),
     ToggleStartWithWindows,
@@ -95,7 +60,6 @@ pub enum SettingsHit {
 /// Persistent UI state for the Settings tab.
 #[derive(Debug, Clone, Default)]
 pub struct SettingsTabState {
-    pub active_section: SettingsSection,
     pub trusted_tab: TrustedSubTab,
     pub body_scroll: f32,
     pub dragging_slider: Option<SliderKind>,
@@ -116,12 +80,14 @@ pub struct SettingsLayoutInput<'a> {
 #[derive(Debug, Clone)]
 pub struct SettingsLayout {
     pub shapes: Vec<Shape>,
-    pub nav_panel_rect: Rect,
+    /// Full scrollable viewport hosting the 2-column settings card grid.
     pub body_viewport_rect: Rect,
+    /// Bounding rectangles of the 7 section cards (General, Detection, Trusted, Capture,
+    /// Notifications, Data & performance, About) in viewport coordinates.
+    pub card_rects: [Rect; 7],
     pub hit_targets: Vec<(SettingsHit, Rect)>,
     pub hovered: Option<SettingsHit>,
     pub body_max_scroll: f32,
-    pub section_scroll_offsets: [f32; 7],
     pub sus_slider_rect: Rect,
     pub unusual_slider_rect: Rect,
 }
@@ -141,7 +107,8 @@ pub fn display_filename(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
-/// Lay out the full Settings tab matching `#v-settings` in `design/mockup/index.html`.
+/// Lay out the full Settings tab as a full-width 2-column frosted glass grid with even gutters
+/// and aligned row heights (scrolls vertically when the window is shorter than all 4 card rows).
 pub fn layout_settings_tab(
     input: &SettingsLayoutInput<'_>,
     content_rect: Rect,
@@ -150,117 +117,40 @@ pub fn layout_settings_tab(
 ) -> SettingsLayout {
     let c = frame_colors(input.dark_theme);
     let gap = 14.0;
-    let nav_w = if content_rect.w >= 860.0 {
-        220.0
-    } else {
-        (content_rect.w * 0.25).clamp(150.0, 220.0)
-    };
-    let nav_panel_rect = Rect::new(content_rect.x, content_rect.y, nav_w, content_rect.h);
-    let body_viewport_rect = Rect::new(
-        content_rect.x + nav_w + gap,
-        content_rect.y,
-        (content_rect.w - nav_w - gap).max(240.0),
-        content_rect.h,
-    );
-
-    let mut shapes = Vec::with_capacity(320);
-    let mut hit_targets: Vec<(SettingsHit, Rect)> = Vec::with_capacity(40);
-
-    // ------------------------------------------------------------------------
-    // 1. Left navigation glass panel
-    // ------------------------------------------------------------------------
-    push_glass_panel(
-        &mut shapes,
-        nav_panel_rect,
-        14.0,
-        eye_rect,
-        window_size,
-        input.dark_theme,
-        input.effects,
-    );
-    push_section_header(
-        &mut shapes,
-        nav_panel_rect.x + 18.0,
-        nav_panel_rect.y + 26.0,
-        "Settings",
-        &c,
-    );
-    let mut ny = nav_panel_rect.y + 38.0;
-    let nav_item_h = 34.0;
-    for sec in SettingsSection::ALL {
-        let nr = Rect::new(nav_panel_rect.x + 10.0, ny, nav_panel_rect.w - 20.0, nav_item_h);
-        let is_on = input.state.active_section == sec;
-        let is_hov = input.hover.is_some_and(|pt| nr.contains(pt));
-        if is_on || is_hov {
-            shapes.push(Shape::RoundRect {
-                x: nr.x,
-                y: nr.y,
-                w: nr.w,
-                h: nr.h,
-                radius: 8.0,
-                fill: Some(crate::ui::shapes::Brush::Solid(if is_on {
-                    c.glass_hi
-                } else {
-                    c.glass_hover
-                })),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-        }
-        shapes.push(Shape::Text {
-            pos: Point::new(nr.x + 12.0, nr.y + nav_item_h * 0.5 + 4.0),
-            text: sec.label().to_string(),
-            size: 12.0,
-            weight: if is_on {
-                FontWeight::SemiBold
-            } else {
-                FontWeight::Normal
-            },
-            color: if is_on || is_hov { c.text } else { c.muted },
-            align: TextAlign::Left,
-        });
-        hit_targets.push((SettingsHit::Nav(sec), nr));
-        ny += nav_item_h + 2.0;
-    }
-
-    // ------------------------------------------------------------------------
-    // 2. Right 2-column scrollable grid of 7 frosted glass cards
-    // ------------------------------------------------------------------------
-    let col_w = ((body_viewport_rect.w - gap) * 0.5).max(180.0);
-    let col0_x = body_viewport_rect.x;
-    let col1_x = body_viewport_rect.x + col_w + gap;
+    let body_viewport_rect = content_rect;
 
     // Row 0: General (left) | Detection rules (right)
-    let row0_h = 198.0;
+    let row0_h = 192.0;
     // Row 1: Trusted list (left) | Capture (right)
     let trusted_rows = match input.state.trusted_tab {
         TrustedSubTab::Processes => input.whitelist.processes.len(),
         TrustedSubTab::Destinations => input.whitelist.destinations.len(),
     };
-    let row1_h = (132.0 + (trusted_rows.clamp(1, 6) as f32) * 32.0).max(206.0);
+    let row1_h = (114.0 + (trusted_rows.clamp(1, 6) as f32) * 30.0).max(196.0);
     // Row 2: Notifications (left) | Data & performance (right)
-    let row2_h = 210.0;
+    let row2_h = 200.0;
     // Row 3: About (left)
-    let row3_h = 122.0;
+    let row3_h = 114.0;
 
     let r0_y = 0.0_f32;
     let r1_y = r0_y + row0_h + gap;
     let r2_y = r1_y + row1_h + gap;
     let r3_y = r2_y + row2_h + gap;
-    let total_body_h = r3_y + row3_h + 8.0;
+    let total_body_h = r3_y + row3_h;
 
     let body_max_scroll = (total_body_h - body_viewport_rect.h).max(0.0);
-    let scroll = input.state.body_scroll.clamp(0.0, body_max_scroll);
+    let scroll = if input.state.body_scroll.is_finite() {
+        input.state.body_scroll.clamp(0.0, body_max_scroll)
+    } else {
+        0.0
+    };
 
-    let section_scroll_offsets = [
-        0.0,
-        0.0,
-        r1_y.min(body_max_scroll),
-        r1_y.min(body_max_scroll),
-        r2_y.min(body_max_scroll),
-        r2_y.min(body_max_scroll),
-        r3_y.min(body_max_scroll),
-    ];
+    // Reserve 10 DIP for a subtle scrollbar only when vertical scrolling is actually needed.
+    let scrollbar_reserve = if body_max_scroll > 0.5 { 10.0 } else { 0.0 };
+    let grid_w = (body_viewport_rect.w - scrollbar_reserve).max(200.0);
+    let col_w = ((grid_w - gap) * 0.5).max(180.0);
+    let col0_x = body_viewport_rect.x;
+    let col1_x = body_viewport_rect.x + col_w + gap;
 
     let card_rects = [
         Rect::new(col0_x, body_viewport_rect.y + r0_y - scroll, col_w, row0_h),
@@ -272,13 +162,18 @@ pub fn layout_settings_tab(
         Rect::new(col0_x, body_viewport_rect.y + r3_y - scroll, col_w, row3_h),
     ];
 
+    let mut shapes = Vec::with_capacity(320);
+    let mut hit_targets: Vec<(SettingsHit, Rect)> = Vec::with_capacity(32);
+
     shapes.push(Shape::PushClipRoundRect {
         rect: body_viewport_rect,
         radius: 14.0,
     });
 
     for rect in card_rects {
-        if rect.y + rect.h >= body_viewport_rect.y && rect.y <= body_viewport_rect.y + body_viewport_rect.h {
+        if rect.y + rect.h >= body_viewport_rect.y
+            && rect.y <= body_viewport_rect.y + body_viewport_rect.h
+        {
             push_glass_panel(
                 &mut shapes,
                 rect,
@@ -364,6 +259,23 @@ pub fn layout_settings_tab(
     // Card 6: About
     push_card_about(&mut shapes, card_rects[6], &c);
 
+    if body_max_scroll > 0.5 {
+        let track = Rect::new(
+            body_viewport_rect.x + body_viewport_rect.w - 6.0,
+            body_viewport_rect.y + 4.0,
+            6.0,
+            (body_viewport_rect.h - 8.0).max(16.0),
+        );
+        push_scrollbar(
+            &mut shapes,
+            track,
+            scroll,
+            body_max_scroll,
+            body_viewport_rect.h,
+            input.dark_theme,
+        );
+    }
+
     shapes.push(Shape::PopClip);
 
     let hovered = input
@@ -373,12 +285,11 @@ pub fn layout_settings_tab(
 
     SettingsLayout {
         shapes,
-        nav_panel_rect,
         body_viewport_rect,
+        card_rects,
         hit_targets,
         hovered,
         body_max_scroll,
-        section_scroll_offsets,
         sus_slider_rect,
         unusual_slider_rect,
     }
@@ -522,12 +433,12 @@ fn push_card_detection(
     push_section_header(shapes, x, card.y + 24.0, "Detection rules", c);
 
     let mut y = card.y + 34.0;
-    let row_h = 32.0;
-    let slider_w = (w * 0.36).clamp(90.0, 150.0);
+    let row_h = 31.0;
+    let slider_w = (w * 0.36).clamp(90.0, 170.0);
 
     // 1. Suspicious from score
     push_card_row_label_and_divider(shapes, x, y, w, row_h, "Suspicious from score", c);
-    let sus_track = Rect::new(x + w - slider_w - 32.0, y + 6.0, slider_w, 20.0);
+    let sus_track = Rect::new(x + w - slider_w - 32.0, y + 5.5, slider_w, 20.0);
     push_slider(
         shapes,
         sus_track,
@@ -552,7 +463,7 @@ fn push_card_detection(
 
     // 2. Unusual from score
     push_card_row_label_and_divider(shapes, x, y, w, row_h, "Unusual from score", c);
-    let un_track = Rect::new(x + w - slider_w - 32.0, y + 6.0, slider_w, 20.0);
+    let un_track = Rect::new(x + w - slider_w - 32.0, y + 5.5, slider_w, 20.0);
     push_slider(
         shapes,
         un_track,
@@ -613,7 +524,7 @@ fn push_card_detection(
         hit_targets.push((SettingsHit::EditRulesToml, edit_r));
     }
     shapes.push(Shape::Text {
-        pos: Point::new(x, y + 42.0),
+        pos: Point::new(x, y + 41.0),
         text: "Thresholds re-classify live. Weights stay in TOML for power users.".to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
@@ -644,7 +555,7 @@ fn push_card_trusted(
     let d_lbl = format!("Destinations  {}", whitelist.destinations.len());
     let pw = (approx_text_w(&p_lbl, 11.0) + 18.0).max(84.0);
     let dw = (approx_text_w(&d_lbl, 11.0) + 18.0).max(96.0);
-    let seg_outer = Rect::new(x, y, pw + dw + 6.0, 28.0);
+    let seg_outer = Rect::new(x, y, pw + dw + 6.0, 27.0);
     let seg_rects = push_segmented_control(
         shapes,
         seg_outer,
@@ -661,9 +572,9 @@ fn push_card_trusted(
             seg_rects[1],
         ));
     }
-    y += 34.0;
+    y += 33.0;
 
-    let row_h = 32.0;
+    let row_h = 30.0;
     let rem_w = 64.0;
     let max_label_ch = ((w - rem_w - 14.0) / 6.0).max(14.0) as usize;
 
@@ -696,7 +607,7 @@ fn push_card_trusted(
                         &truncate_text(&label, max_label_ch),
                         c,
                     );
-                    let btn_r = Rect::new(x + w - rem_w, y + 4.0, rem_w, 24.0);
+                    let btn_r = Rect::new(x + w - rem_w, y + 3.0, rem_w, 24.0);
                     push_button(
                         shapes,
                         btn_r,
@@ -739,7 +650,7 @@ fn push_card_trusted(
                         &truncate_text(&label, max_label_ch),
                         c,
                     );
-                    let btn_r = Rect::new(x + w - rem_w, y + 4.0, rem_w, 24.0);
+                    let btn_r = Rect::new(x + w - rem_w, y + 3.0, rem_w, 24.0);
                     push_button(
                         shapes,
                         btn_r,
@@ -759,7 +670,7 @@ fn push_card_trusted(
     }
 
     shapes.push(Shape::Text {
-        pos: Point::new(x, y + 16.0),
+        pos: Point::new(x, y + 18.0),
         text: "Trust matches path + signer, so a renamed copy elsewhere is still flagged."
             .to_string(),
         size: 10.0,
@@ -933,7 +844,7 @@ fn push_card_data_perf(
     push_section_header(shapes, x, card.y + 24.0, "Data & performance", c);
 
     let mut y = card.y + 34.0;
-    let row_h = 34.0;
+    let row_h = 33.0;
 
     // 1. Keep log: 7 days / 30 days / 90 days
     push_card_row_label_and_divider(shapes, x, y, w, row_h, "Keep log", c);
@@ -1029,7 +940,7 @@ fn push_card_data_perf(
     }
 
     shapes.push(Shape::Text {
-        pos: Point::new(x, y + 42.0),
+        pos: Point::new(x, y + 40.0),
         text: "Simple = no glow (no GPU or Remote Desktop). Auto picks it for you.".to_string(),
         size: 10.0,
         weight: FontWeight::Normal,
@@ -1097,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn layout_settings_renders_all_seven_sections_and_hit_tests() {
+    fn layout_settings_uses_full_width_two_column_grid_and_scrolls_when_short() {
         let settings = SettingsConfig::default();
         let whitelist = WhitelistDto {
             processes: vec![
@@ -1108,6 +1019,10 @@ mod tests {
                 WhitelistedProcess {
                     path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
                     signer: "Valve Corp.".into(),
+                },
+                WhitelistedProcess {
+                    path: r"C:\Apps\Spotify.exe".into(),
+                    signer: "Spotify AB".into(),
                 },
             ],
             destinations: vec![WhitelistedDestination {
@@ -1143,13 +1058,67 @@ mod tests {
         );
 
         assert!(all_shapes_finite(&layout.shapes));
-        assert!((layout.nav_panel_rect.w - 220.0).abs() < 0.5);
+        // Full width (no left nav): viewport matches `content_rect` and 2 columns fill it evenly.
+        assert_eq!(layout.body_viewport_rect, frame.content_rect);
+        let cards = layout.card_rects;
+        assert!((cards[0].x - frame.content_rect.x).abs() < 0.1);
+        assert!(
+            ((cards[1].x + cards[1].w) - (frame.content_rect.x + frame.content_rect.w)).abs() < 0.5
+        );
+        assert!((cards[0].w - cards[1].w).abs() < 0.1);
+
+        // Even 14 px gutters and aligned row heights on all paired rows.
+        assert!((cards[1].x - (cards[0].x + cards[0].w) - 14.0).abs() < 0.1);
+        assert_eq!(cards[0].y, cards[1].y);
+        assert_eq!(cards[0].h, cards[1].h);
+        assert_eq!(cards[2].y, cards[3].y);
+        assert_eq!(cards[2].h, cards[3].h);
+        assert_eq!(cards[4].y, cards[5].y);
+        assert_eq!(cards[4].h, cards[5].h);
+        assert!((cards[2].y - (cards[0].y + cards[0].h) - 14.0).abs() < 0.1);
+        assert!((cards[4].y - (cards[2].y + cards[2].h) - 14.0).abs() < 0.1);
+        assert!((cards[6].y - (cards[4].y + cards[4].h) - 14.0).abs() < 0.1);
+
+        // All 7 cards fit cleanly on a 1440×900 screen without clipping.
+        assert_eq!(layout.body_max_scroll, 0.0);
+        assert!(cards[6].y + cards[6].h <= frame.content_rect.y + frame.content_rect.h);
+
         assert!(layout.sus_slider_rect.w >= 90.0);
         assert!(layout.unusual_slider_rect.w >= 90.0);
 
         for &(hit, rect) in &layout.hit_targets {
             assert_eq!(hit_test_settings(&layout, rect.center()), Some(hit));
         }
+
+        // On a short window (1280×600), scrolling activates cleanly and cards never overlap.
+        let short_frame = layout_frame(
+            &FrameInput {
+                active_tab: Tab::Settings,
+                dark_theme: true,
+                effects: EffectsMode::Full,
+                paused: false,
+                status: StatusBarData::default(),
+                hover: None,
+            },
+            (1280.0, 600.0),
+        );
+        let short_layout = layout_settings_tab(
+            &SettingsLayoutInput {
+                settings: &settings,
+                whitelist: &whitelist,
+                wfp_active: true,
+                state: &state,
+                dark_theme: true,
+                effects: EffectsMode::Full,
+                hover: None,
+            },
+            short_frame.content_rect,
+            short_frame.eye_rect,
+            (1280.0, 600.0),
+        );
+        assert!(all_shapes_finite(&short_layout.shapes));
+        assert!(short_layout.body_max_scroll > 100.0);
+        assert!(short_layout.card_rects[2].y >= short_layout.card_rects[0].y + short_layout.card_rects[0].h);
         assert_eq!(display_filename(r"C:\Program Files\Discord\Discord.exe"), "Discord.exe");
     }
 }

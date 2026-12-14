@@ -1781,7 +1781,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("log.png"),
     )?;
 
-    // 6. Settings tab (V5 full: left nav + 7 frosted glass cards)
+    // 6. Settings tab (V5 + P-polish 2: full-width 2-column grid of 7 frosted glass cards)
     let settings_scene = build_dashboard_scene(
         &DashboardSceneInput {
             snapshot: &snap,

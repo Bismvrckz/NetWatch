@@ -1600,13 +1600,6 @@ fn push_settings_to_core(hwnd: HWND, state: &mut WindowState) {
 
 fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, pt: Point) {
     match hit {
-        SettingsHit::Nav(sec) => {
-            state.settings_state.active_section = sec;
-            if let Some(sl) = &state.last_settings_layout {
-                state.settings_state.body_scroll = sl.section_scroll_offsets[sec as usize];
-            }
-            request_repaint(hwnd);
-        }
         SettingsHit::Language(lang) => {
             if state.settings.language != lang {
                 state.settings.language = lang;
