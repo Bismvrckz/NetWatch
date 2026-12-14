@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="600" viewBox="0 0 820 600">
+  <style>
+    text { font-family: "Segoe UI", system-ui, sans-serif; }
+    .add { mix-blend-mode: screen; mix-blend-mode: plus-lighter; }
+  </style>
+  <defs>
+    <radialGradient id="bg-glow" cx="50%" cy="35%" r="75%">
+      <stop offset="0%" stop-color="#172434"/>
+      <stop offset="100%" stop-color="#0b1016"/>
+    </radialGradient>
+  </defs>
+  <rect width="820" height="600" rx="12" fill="url(#bg-glow)"/>
+  <rect x="0.5" y="0.5" width="819" height="599" rx="12" fill="none" stroke="rgba(160,190,220,0.14)"/>
+  <g style="isolation: isolate;">
+  <text x="30.00" y="22.00" font-size="10.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">PROCESSES</text>
+  <text x="520.00" y="22.00" font-size="10.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">DESTINATIONS</text>
+  <path d="M 280.00 96.00 C 409.60 96.00, 390.40 62.00, 520.00 62.00" fill="none" stroke="rgba(255,77,61,0.055)" stroke-width="10.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 96.00 C 409.60 96.00, 390.40 62.00, 520.00 62.00" fill="none" stroke="rgba(255,77,61,0.110)" stroke-width="5.50" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 96.00 C 409.60 96.00, 390.40 62.00, 520.00 62.00" fill="none" stroke="rgba(255,77,61,0.200)" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 96.00 C 409.60 96.00, 390.40 62.00, 520.00 62.00" fill="none" stroke="rgba(255,77,61,0.900)" stroke-width="1.60" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 368.00 C 409.60 368.00, 390.40 130.00, 520.00 130.00" fill="none" stroke="rgba(255,77,61,0.055)" stroke-width="10.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 368.00 C 409.60 368.00, 390.40 130.00, 520.00 130.00" fill="none" stroke="rgba(255,77,61,0.110)" stroke-width="5.50" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 368.00 C 409.60 368.00, 390.40 130.00, 520.00 130.00" fill="none" stroke="rgba(255,77,61,0.200)" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 368.00 C 409.60 368.00, 390.40 130.00, 520.00 130.00" fill="none" stroke="rgba(255,77,61,0.900)" stroke-width="1.60" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 232.00 C 409.60 232.00, 390.40 198.00, 520.00 198.00" fill="none" stroke="rgba(255,181,71,0.055)" stroke-width="10.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 232.00 C 409.60 232.00, 390.40 198.00, 520.00 198.00" fill="none" stroke="rgba(255,181,71,0.110)" stroke-width="5.50" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 232.00 C 409.60 232.00, 390.40 198.00, 520.00 198.00" fill="none" stroke="rgba(255,181,71,0.200)" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 232.00 C 409.60 232.00, 390.40 198.00, 520.00 198.00" fill="none" stroke="rgba(255,181,71,0.900)" stroke-width="1.60" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 363.50 C 409.60 363.50, 390.40 261.50, 520.00 261.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 366.50 C 409.60 366.50, 390.40 264.50, 520.00 264.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 369.50 C 409.60 369.50, 390.40 267.50, 520.00 267.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 372.50 C 409.60 372.50, 390.40 270.50, 520.00 270.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 227.50 C 409.60 227.50, 390.40 261.50, 520.00 261.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 230.50 C 409.60 230.50, 390.40 264.50, 520.00 264.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 233.50 C 409.60 233.50, 390.40 267.50, 520.00 267.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 236.50 C 409.60 236.50, 390.40 270.50, 520.00 270.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 363.50 C 409.60 363.50, 390.40 329.50, 520.00 329.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 366.50 C 409.60 366.50, 390.40 332.50, 520.00 332.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 369.50 C 409.60 369.50, 390.40 335.50, 520.00 335.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 372.50 C 409.60 372.50, 390.40 338.50, 520.00 338.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 499.50 C 409.60 499.50, 390.40 329.50, 520.00 329.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 502.50 C 409.60 502.50, 390.40 332.50, 520.00 332.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 505.50 C 409.60 505.50, 390.40 335.50, 520.00 335.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 508.50 C 409.60 508.50, 390.40 338.50, 520.00 338.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 227.50 C 409.60 227.50, 390.40 329.50, 520.00 329.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 230.50 C 409.60 230.50, 390.40 332.50, 520.00 332.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 233.50 C 409.60 233.50, 390.40 335.50, 520.00 335.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 236.50 C 409.60 236.50, 390.40 338.50, 520.00 338.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 499.50 C 409.60 499.50, 390.40 397.50, 520.00 397.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 502.50 C 409.60 502.50, 390.40 400.50, 520.00 400.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 505.50 C 409.60 505.50, 390.40 403.50, 520.00 403.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 508.50 C 409.60 508.50, 390.40 406.50, 520.00 406.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 499.50 C 409.60 499.50, 390.40 465.50, 520.00 465.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 502.50 C 409.60 502.50, 390.40 468.50, 520.00 468.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 505.50 C 409.60 505.50, 390.40 471.50, 520.00 471.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 508.50 C 409.60 508.50, 390.40 474.50, 520.00 474.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 363.50 C 409.60 363.50, 390.40 533.50, 520.00 533.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 366.50 C 409.60 366.50, 390.40 536.50, 520.00 536.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 369.50 C 409.60 369.50, 390.40 539.50, 520.00 539.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 280.00 372.50 C 409.60 372.50, 390.40 542.50, 520.00 542.50" fill="none" stroke="rgba(159,216,255,0.280)" stroke-width="1.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="30.00" y="40.00" width="250.00" height="112.00" rx="10.00" ry="10.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="42.00" y="61.00" font-size="12.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">updater_x.exe</text>
+  <line x1="225.00" y1="52.00" x2="222.00" y2="61.00" stroke="rgba(255,77,61,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="231.50" y1="52.00" x2="228.50" y2="61.00" stroke="rgba(255,77,61,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="238.00" y1="52.00" x2="235.00" y2="61.00" stroke="rgba(255,77,61,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="244.50" y1="52.00" x2="241.50" y2="61.00" stroke="rgba(255,77,61,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="251.00" y1="52.00" x2="248.00" y2="61.00" stroke="rgba(255,77,61,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="257.50" y1="52.00" x2="254.50" y2="61.00" stroke="rgba(255,77,61,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="264.00" y1="52.00" x2="261.00" y2="61.00" stroke="rgba(255,77,61,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <text x="42.00" y="75.00" font-size="10.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">PID 9120 · unsigned · %TEMP%</text>
+  <rect x="42.00" y="83.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="95.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">1</text>
+  <text x="84.00" y="95.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Sus</text>
+  <rect x="191.00" y="90.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="191.00" y="90.50" width="63.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,77,61,1.000)" stroke="none" stroke-width="0.00"/>
+  <rect x="42.00" y="104.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="116.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">0</text>
+  <text x="84.00" y="116.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Unusual</text>
+  <rect x="191.00" y="111.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="42.00" y="125.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="137.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">0</text>
+  <text x="84.00" y="137.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Normal</text>
+  <rect x="191.00" y="132.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="30.00" y="176.00" width="250.00" height="112.00" rx="10.00" ry="10.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="42.00" y="197.00" font-size="12.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">powershell.exe</text>
+  <line x1="225.00" y1="188.00" x2="222.00" y2="197.00" stroke="rgba(255,181,71,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="231.50" y1="188.00" x2="228.50" y2="197.00" stroke="rgba(255,181,71,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="238.00" y1="188.00" x2="235.00" y2="197.00" stroke="rgba(255,181,71,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="244.50" y1="188.00" x2="241.50" y2="197.00" stroke="rgba(255,181,71,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="251.00" y1="188.00" x2="248.00" y2="197.00" stroke="rgba(255,181,71,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="257.50" y1="188.00" x2="254.50" y2="197.00" stroke="rgba(255,181,71,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="264.00" y1="188.00" x2="261.00" y2="197.00" stroke="rgba(255,181,71,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <text x="42.00" y="211.00" font-size="10.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">PID 6604 · Microsoft Windows</text>
+  <rect x="42.00" y="219.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="231.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">0</text>
+  <text x="84.00" y="231.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Sus</text>
+  <rect x="191.00" y="226.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="42.00" y="240.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="252.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">1</text>
+  <text x="84.00" y="252.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Unusual</text>
+  <rect x="191.00" y="247.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="191.00" y="247.50" width="35.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,181,71,1.000)" stroke="none" stroke-width="0.00"/>
+  <rect x="42.00" y="261.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="273.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">1</text>
+  <text x="84.00" y="273.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Normal</text>
+  <rect x="191.00" y="268.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="191.00" y="268.50" width="35.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(92,200,255,1.000)" stroke="none" stroke-width="0.00"/>
+  <rect x="30.00" y="312.00" width="250.00" height="112.00" rx="10.00" ry="10.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="42.00" y="333.00" font-size="12.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">svchost.exe</text>
+  <line x1="225.00" y1="324.00" x2="222.00" y2="333.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="231.50" y1="324.00" x2="228.50" y2="333.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="238.00" y1="324.00" x2="235.00" y2="333.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="244.50" y1="324.00" x2="241.50" y2="333.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="251.00" y1="324.00" x2="248.00" y2="333.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="257.50" y1="324.00" x2="254.50" y2="333.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="264.00" y1="324.00" x2="261.00" y2="333.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <text x="42.00" y="347.00" font-size="10.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">PID 12 instances · Microsoft Windows · 9 services</text>
+  <rect x="42.00" y="355.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="367.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">1</text>
+  <text x="84.00" y="367.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Sus</text>
+  <rect x="191.00" y="362.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="191.00" y="362.50" width="5.60" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,77,61,1.000)" stroke="none" stroke-width="0.00"/>
+  <rect x="42.00" y="376.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="388.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">0</text>
+  <text x="84.00" y="388.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Unusual</text>
+  <rect x="191.00" y="383.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="42.00" y="397.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="409.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">58</text>
+  <text x="84.00" y="409.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Normal</text>
+  <rect x="191.00" y="404.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="191.00" y="404.50" width="64.40" height="3.00" rx="1.50" ry="1.50" fill="rgba(92,200,255,1.000)" stroke="none" stroke-width="0.00"/>
+  <rect x="30.00" y="448.00" width="250.00" height="112.00" rx="10.00" ry="10.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="42.00" y="469.00" font-size="12.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">firefox.exe</text>
+  <line x1="225.00" y1="460.00" x2="222.00" y2="469.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="231.50" y1="460.00" x2="228.50" y2="469.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="238.00" y1="460.00" x2="235.00" y2="469.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="244.50" y1="460.00" x2="241.50" y2="469.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="251.00" y1="460.00" x2="248.00" y2="469.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="257.50" y1="460.00" x2="254.50" y2="469.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <line x1="264.00" y1="460.00" x2="261.00" y2="469.00" stroke="rgba(92,200,255,0.850)" stroke-width="2.20" stroke-linecap="round"/>
+  <text x="42.00" y="483.00" font-size="10.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">PID 5120 · Mozilla Corporation</text>
+  <rect x="42.00" y="491.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="503.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">0</text>
+  <text x="84.00" y="503.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Sus</text>
+  <rect x="191.00" y="498.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="42.00" y="512.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="524.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">0</text>
+  <text x="84.00" y="524.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Unusual</text>
+  <rect x="191.00" y="519.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="42.00" y="533.00" width="226.00" height="18.00" rx="6.00" ry="6.00" fill="rgba(0,0,0,0.220)" stroke="none" stroke-width="0.00"/>
+  <text x="49.00" y="545.50" font-size="11.0" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">31</text>
+  <text x="84.00" y="545.50" font-size="11.0" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">Normal</text>
+  <rect x="191.00" y="540.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(255,255,255,0.120)" stroke="none" stroke-width="0.00"/>
+  <rect x="191.00" y="540.50" width="70.00" height="3.00" rx="1.50" ry="1.50" fill="rgba(92,200,255,1.000)" stroke="none" stroke-width="0.00"/>
+  <rect x="518.50" y="38.50" width="233.00" height="47.00" rx="10.50" ry="10.50" fill="none" stroke="rgba(255,77,61,0.055)" stroke-width="10.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="518.50" y="38.50" width="233.00" height="47.00" rx="10.50" ry="10.50" fill="none" stroke="rgba(255,77,61,0.110)" stroke-width="5.50" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="518.50" y="38.50" width="233.00" height="47.00" rx="10.50" ry="10.50" fill="none" stroke="rgba(255,77,61,0.200)" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="518.50" y="38.50" width="233.00" height="47.00" rx="10.50" ry="10.50" fill="none" stroke="rgba(255,77,61,0.300)" stroke-width="2.00"/>
+  <rect x="520.00" y="40.00" width="230.00" height="44.00" rx="9.00" ry="9.00" fill="rgba(60,72,86,0.550)" stroke="rgba(255,77,61,0.550)" stroke-width="1.00"/>
+  <rect x="530.00" y="51.00" width="22.00" height="22.00" rx="6.00" ry="6.00" fill="rgba(255,255,255,0.060)" stroke="none" stroke-width="0.00"/>
+  <circle cx="541.00" cy="62.00" r="5.00" fill="none" stroke="rgba(255,77,61,1.000)" stroke-width="1.20"/>
+  <circle cx="541.00" cy="62.00" r="2.00" fill="rgba(255,77,61,1.000)" stroke="none" stroke-width="0.00"/>
+  <text x="560.00" y="59.00" font-size="11.5" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">203.0.113.77</text>
+  <text x="560.00" y="73.00" font-size="9.5" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">TCP 4444 · out</text>
+  <rect x="707.40" y="53.00" width="32.60" height="18.00" rx="9.00" ry="9.00" fill="rgba(0,0,0,0.350)" stroke="rgba(255,77,61,0.500)" stroke-width="1.00"/>
+  <text x="723.70" y="65.50" font-size="10.0" font-weight="400" fill="rgba(255,77,61,1.000)" text-anchor="middle">SUS</text>
+  <rect x="518.50" y="106.50" width="233.00" height="47.00" rx="10.50" ry="10.50" fill="none" stroke="rgba(255,77,61,0.055)" stroke-width="10.00" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="518.50" y="106.50" width="233.00" height="47.00" rx="10.50" ry="10.50" fill="none" stroke="rgba(255,77,61,0.110)" stroke-width="5.50" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="518.50" y="106.50" width="233.00" height="47.00" rx="10.50" ry="10.50" fill="none" stroke="rgba(255,77,61,0.200)" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="518.50" y="106.50" width="233.00" height="47.00" rx="10.50" ry="10.50" fill="none" stroke="rgba(255,77,61,0.300)" stroke-width="2.00"/>
+  <rect x="520.00" y="108.00" width="230.00" height="44.00" rx="9.00" ry="9.00" fill="rgba(60,72,86,0.550)" stroke="rgba(255,77,61,0.550)" stroke-width="1.00"/>
+  <rect x="530.00" y="119.00" width="22.00" height="22.00" rx="6.00" ry="6.00" fill="rgba(255,255,255,0.060)" stroke="none" stroke-width="0.00"/>
+  <circle cx="541.00" cy="130.00" r="5.00" fill="none" stroke="rgba(255,77,61,1.000)" stroke-width="1.20"/>
+  <circle cx="541.00" cy="130.00" r="2.00" fill="rgba(255,77,61,1.000)" stroke="none" stroke-width="0.00"/>
+  <text x="560.00" y="127.00" font-size="11.5" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">198.51.100.9</text>
+  <text x="560.00" y="141.00" font-size="9.5" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">TCP 445 · in</text>
+  <rect x="707.40" y="121.00" width="32.60" height="18.00" rx="9.00" ry="9.00" fill="rgba(0,0,0,0.350)" stroke="rgba(255,77,61,0.500)" stroke-width="1.00"/>
+  <text x="723.70" y="133.50" font-size="10.0" font-weight="400" fill="rgba(255,77,61,1.000)" text-anchor="middle">SUS</text>
+  <rect x="520.00" y="176.00" width="230.00" height="44.00" rx="9.00" ry="9.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <rect x="530.00" y="187.00" width="22.00" height="22.00" rx="6.00" ry="6.00" fill="rgba(255,255,255,0.060)" stroke="none" stroke-width="0.00"/>
+  <circle cx="541.00" cy="198.00" r="5.00" fill="none" stroke="rgba(255,181,71,1.000)" stroke-width="1.20"/>
+  <circle cx="541.00" cy="198.00" r="2.00" fill="rgba(255,181,71,1.000)" stroke="none" stroke-width="0.00"/>
+  <text x="560.00" y="195.00" font-size="11.5" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">files.example.net</text>
+  <text x="560.00" y="209.00" font-size="9.5" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">TCP 443 · out</text>
+  <rect x="682.60" y="189.00" width="57.40" height="18.00" rx="9.00" ry="9.00" fill="rgba(0,0,0,0.350)" stroke="rgba(255,181,71,0.450)" stroke-width="1.00"/>
+  <text x="711.30" y="201.50" font-size="10.0" font-weight="400" fill="rgba(255,181,71,1.000)" text-anchor="middle">UNUSUAL</text>
+  <rect x="520.00" y="244.00" width="230.00" height="44.00" rx="9.00" ry="9.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <rect x="530.00" y="255.00" width="22.00" height="22.00" rx="6.00" ry="6.00" fill="rgba(255,255,255,0.060)" stroke="none" stroke-width="0.00"/>
+  <circle cx="541.00" cy="266.00" r="5.00" fill="none" stroke="rgba(92,200,255,1.000)" stroke-width="1.20"/>
+  <circle cx="541.00" cy="266.00" r="2.00" fill="rgba(92,200,255,1.000)" stroke="none" stroke-width="0.00"/>
+  <text x="560.00" y="263.00" font-size="11.5" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">update.example.com</text>
+  <text x="560.00" y="277.00" font-size="9.5" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">TCP 443 · wuauserv</text>
+  <rect x="713.60" y="257.00" width="26.40" height="18.00" rx="9.00" ry="9.00" fill="rgba(0,0,0,0.350)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="726.80" y="269.50" font-size="10.0" font-weight="400" fill="rgba(223,232,241,1.000)" text-anchor="middle">12</text>
+  <rect x="520.00" y="312.00" width="230.00" height="44.00" rx="9.00" ry="9.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <rect x="530.00" y="323.00" width="22.00" height="22.00" rx="6.00" ry="6.00" fill="rgba(255,255,255,0.060)" stroke="none" stroke-width="0.00"/>
+  <circle cx="541.00" cy="334.00" r="5.00" fill="none" stroke="rgba(92,200,255,1.000)" stroke-width="1.20"/>
+  <circle cx="541.00" cy="334.00" r="2.00" fill="rgba(92,200,255,1.000)" stroke="none" stroke-width="0.00"/>
+  <text x="560.00" y="331.00" font-size="11.5" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">192.168.1.1</text>
+  <text x="560.00" y="345.00" font-size="9.5" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">UDP 53 · Dnscache</text>
+  <rect x="713.60" y="325.00" width="26.40" height="18.00" rx="9.00" ry="9.00" fill="rgba(0,0,0,0.350)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="726.80" y="337.50" font-size="10.0" font-weight="400" fill="rgba(223,232,241,1.000)" text-anchor="middle">40</text>
+  <rect x="520.00" y="380.00" width="230.00" height="44.00" rx="9.00" ry="9.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <rect x="530.00" y="391.00" width="22.00" height="22.00" rx="6.00" ry="6.00" fill="rgba(255,255,255,0.060)" stroke="none" stroke-width="0.00"/>
+  <circle cx="541.00" cy="402.00" r="5.00" fill="none" stroke="rgba(92,200,255,1.000)" stroke-width="1.20"/>
+  <circle cx="541.00" cy="402.00" r="2.00" fill="rgba(92,200,255,1.000)" stroke="none" stroke-width="0.00"/>
+  <text x="560.00" y="399.00" font-size="11.5" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">www.example.com</text>
+  <text x="560.00" y="413.00" font-size="9.5" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">TCP 443</text>
+  <rect x="713.60" y="393.00" width="26.40" height="18.00" rx="9.00" ry="9.00" fill="rgba(0,0,0,0.350)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="726.80" y="405.50" font-size="10.0" font-weight="400" fill="rgba(223,232,241,1.000)" text-anchor="middle">18</text>
+  <rect x="520.00" y="448.00" width="230.00" height="44.00" rx="9.00" ry="9.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <rect x="530.00" y="459.00" width="22.00" height="22.00" rx="6.00" ry="6.00" fill="rgba(255,255,255,0.060)" stroke="none" stroke-width="0.00"/>
+  <circle cx="541.00" cy="470.00" r="5.00" fill="none" stroke="rgba(92,200,255,1.000)" stroke-width="1.20"/>
+  <circle cx="541.00" cy="470.00" r="2.00" fill="rgba(92,200,255,1.000)" stroke="none" stroke-width="0.00"/>
+  <text x="560.00" y="467.00" font-size="11.5" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">cdn.example.org</text>
+  <text x="560.00" y="481.00" font-size="9.5" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">TCP 443</text>
+  <rect x="714.00" y="461.00" width="26.00" height="18.00" rx="9.00" ry="9.00" fill="rgba(0,0,0,0.350)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="727.00" y="473.50" font-size="10.0" font-weight="400" fill="rgba(223,232,241,1.000)" text-anchor="middle">9</text>
+  <rect x="520.00" y="516.00" width="230.00" height="44.00" rx="9.00" ry="9.00" fill="rgba(60,72,86,0.550)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <rect x="530.00" y="527.00" width="22.00" height="22.00" rx="6.00" ry="6.00" fill="rgba(255,255,255,0.060)" stroke="none" stroke-width="0.00"/>
+  <circle cx="541.00" cy="538.00" r="5.00" fill="none" stroke="rgba(92,200,255,1.000)" stroke-width="1.20"/>
+  <circle cx="541.00" cy="538.00" r="2.00" fill="rgba(92,200,255,1.000)" stroke="none" stroke-width="0.00"/>
+  <text x="560.00" y="535.00" font-size="11.5" font-weight="600" fill="rgba(223,232,241,1.000)" text-anchor="start">time.example.com</text>
+  <text x="560.00" y="549.00" font-size="9.5" font-weight="400" fill="rgba(138,154,171,1.000)" text-anchor="start">UDP 123 · W32Time</text>
+  <rect x="714.00" y="529.00" width="26.00" height="18.00" rx="9.00" ry="9.00" fill="rgba(0,0,0,0.350)" stroke="rgba(160,190,220,0.140)" stroke-width="1.00"/>
+  <text x="727.00" y="541.50" font-size="10.0" font-weight="400" fill="rgba(223,232,241,1.000)" text-anchor="middle">1</text>
+  </g>
+</svg>
