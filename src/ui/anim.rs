@@ -12,6 +12,10 @@ use crate::ui::shapes::Color;
 pub const DUR_HOVER_MS: f32 = 140.0;
 pub const DUR_TAB_SLIDE_MS: f32 = 200.0;
 pub const DUR_TAB_FADE_MS: f32 = 160.0;
+/// Opacity the new tab starts at when switching tabs. Starting from 0 made the panels vanish for a
+/// frame so the background artwork flashed through (owner D1 note 3); 0.88 keeps the panels
+/// solid and only gives the new content a soft settle.
+pub const TAB_FADE_FROM: f32 = 0.88;
 pub const DUR_TOGGLE_MS: f32 = 160.0;
 pub const DUR_SEGMENT_MS: f32 = 180.0;
 pub const DUR_DETAIL_FADE_MS: f32 = 150.0;
@@ -643,5 +647,19 @@ mod tests {
         assert_eq!(bank.modal_appear(), 1.0);
         assert_eq!(bank.beam_card_appear(), 1.0);
         assert!(!bank.is_animating());
+    }
+
+    #[test]
+    fn tab_switch_never_drops_panels_to_transparent() {
+        // Owner D1 note 3: no frame may show the background through the panels on a tab switch.
+        let mut bank = AnimBank::new();
+        bank.restart(AnimKey::TabFade, TAB_FADE_FROM, 1.0, DUR_TAB_FADE_MS, false);
+        let mut min_seen = bank.tab_fade();
+        for _ in 0..40 {
+            bank.tick(6.0);
+            min_seen = min_seen.min(bank.tab_fade());
+        }
+        assert!(min_seen >= 0.85, "tab fade dipped to {min_seen}");
+        assert!((bank.tab_fade() - 1.0).abs() < 1e-3);
     }
 }

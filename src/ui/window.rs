@@ -71,7 +71,7 @@ use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use crate::model::ConnectionKey;
 use crate::strings::{StrKey, t};
 use crate::ui::anim::{
-    AnimBank, AnimKey, DUR_BEAM_CARD_MS, DUR_DETAIL_FADE_MS,
+    AnimBank, AnimKey, DUR_BEAM_CARD_MS, TAB_FADE_FROM, DUR_DETAIL_FADE_MS,
     DUR_MODAL_MS, DUR_SEGMENT_MS, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS, DUR_TOGGLE_MS, FramePacing,
     SEG_CONN_DIR, SEG_CONN_MODE, SEG_LOG_RANGE, SEG_PROCS_SORT, SEG_SET_EFFECTS, SEG_SET_KEEP_LOG,
     SEG_SET_LANG, SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST, TOGGLE_NOTIFY_LOST,
@@ -1535,7 +1535,7 @@ fn trigger_tab_switch(hwnd: HWND, state: &mut WindowState, next_tab: Tab) {
     }
     state
         .anim
-        .restart(AnimKey::TabFade, 0.0, 1.0, DUR_TAB_FADE_MS, instant);
+        .restart(AnimKey::TabFade, TAB_FADE_FROM, 1.0, DUR_TAB_FADE_MS, instant);
     state.active_tab = next_tab;
     state.last_overview_hover = OverviewHoverSig::default();
     state.bump_overview_base();

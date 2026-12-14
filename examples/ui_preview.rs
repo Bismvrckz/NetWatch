@@ -27,7 +27,7 @@ use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
 use netwatch::strings::{Reason, ReasonKey};
 use netwatch::ui::anim::{
-    AnimBank, AnimKey, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS,
+    AnimBank, AnimKey, DUR_TAB_FADE_MS, TAB_FADE_FROM, DUR_TAB_SLIDE_MS,
 };
 use netwatch::ui::d2d::{D2dRenderer, ScrollingStripParams};
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
@@ -2197,7 +2197,7 @@ fn run_animation_cpu_bench() -> Result<()> {
             tab_idx = (tab_idx + 1) % tab_cycle.len();
             anim.restart(AnimKey::TabIndicatorX, 520.0, 632.0, DUR_TAB_SLIDE_MS, false);
             anim.restart(AnimKey::TabIndicatorW, 108.0, 120.0, DUR_TAB_SLIDE_MS, false);
-            anim.restart(AnimKey::TabFade, 0.0, 1.0, DUR_TAB_FADE_MS, false);
+            anim.restart(AnimKey::TabFade, TAB_FADE_FROM, 1.0, DUR_TAB_FADE_MS, false);
             anim.set_active_hover(
                 Some(frame_hit_hover_id(FrameHit::Tab(tab_cycle[tab_idx]))),
                 false,
