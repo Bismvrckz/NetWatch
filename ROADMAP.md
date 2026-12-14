@@ -666,3 +666,10 @@ Dua task (**B8: terjemahan EN/ID + alasan terstruktur** dan **P1: notifikasi toa
 ### Pertanyaan Terbuka untuk Pemilik
 1. **Perilaku `quiet_start_hour == quiet_end_hour`:** saat ini jika jam mulai dan jam selesai sama (mis. `23:00 – 23:00`), quiet hours dianggap rentang kosong (tidak membungkam notifikasi) agar user yang mengklik tombol jam tidak sengaja membungkam semua notifikasi 24 jam. Apakah perilaku ini sudah sesuai keinginan?
 2. **Ringkasan `"N more alerts"` saat lonjakan:** saat ada >5 notifikasi dalam 1 menit, NetWatch menampilkan 5 notifikasi pertama lalu 1 ringkasan `"N more alerts"` (maks 1 ringkasan per menit). Klik pada ringkasan tersebut membuka tab Connections tanpa memilih satu baris tertentu (karena merangkum beberapa alert). Apakah sudah pas?
+
+## Keputusan pemilik (14 Des, setelah B8/P1)
+
+- RAM terukur: core + UI terbuka ±25 MB, core saja (UI ditutup) ±3 MB. Target memori tercapai.
+- **Label beam Connection activity:** cuma muncul saat hover (bukan digabung ×N). → task U1.
+- **B9 (capture trait) & B10 (GeoIP):** ditunda sampai pengguna sudah banyak.
+- Catatan uji: animasi masih kaku; Settings kepotong saat jendela kecil; jendela ditarik sangat kecil malah menutup sendiri; title bar bawaan Windows kurang elok. → task U1 (paket polish jendela & animasi).
