@@ -717,30 +717,12 @@ pub fn layout_connections_tab(
     let footer_gap = 8.0;
     let split_gap = 14.0;
 
-    // 340 DIP right detail panel matching `grid-template-columns: 1fr 340px; gap: 14px`.
-    let detail_w = if content_rect.w >= 860.0 {
-        340.0
-    } else {
-        (content_rect.w * 0.36).clamp(240.0, 340.0)
-    };
-    let table_w = (content_rect.w - detail_w - split_gap).max(200.0);
-    let main_y = content_rect.y + toolbar_h + toolbar_gap;
-    // Reserve footer height strictly inside `content_rect` so "N rows" is never pushed off-screen.
-    let main_h = (content_rect.h - toolbar_h - toolbar_gap - footer_h - footer_gap).max(40.0);
-
-    let table_panel_rect = Rect::new(content_rect.x, main_y, table_w, main_h);
-    let detail_panel_rect = Rect::new(
-        table_panel_rect.x + table_w + split_gap,
-        main_y,
-        detail_w,
-        main_h,
-    );
-
     let mut hit_targets = Vec::with_capacity(64);
     let mut shapes = Vec::with_capacity(512);
 
     // ------------------------------------------------------------------------
     // 1. Toolbar: verdict chips | Live/History | All/In/Out | Search | Hide loopback
+    //    Wraps Search + Hide loopback onto a second row on narrow windows so nothing overlaps.
     // ------------------------------------------------------------------------
     let ty = content_rect.y;
     let mut x = content_rect.x;
@@ -800,16 +782,39 @@ pub fn layout_connections_tab(
     // Right-anchored "Hide loopback" chip; search box fills the space in between.
     let hide_loop_label = t(lang, StrKey::HideLoopback);
     let loop_w = (approx_text_w(hide_loop_label, 11.0) + 24.0).max(104.0);
-    let loop_rect = Rect::new(
-        (content_rect.x + content_rect.w - loop_w).max(x + 80.0),
-        ty,
-        loop_w,
-        toolbar_h,
-    );
+    let right_edge = content_rect.x + content_rect.w;
+    let single_row_search_w = right_edge - loop_w - 8.0 - x;
+    let wrap_toolbar = single_row_search_w < 140.0;
+    let (search_rect, loop_rect, total_toolbar_h) = if wrap_toolbar {
+        let row2_y = ty + toolbar_h + 8.0;
+        let lr = Rect::new((right_edge - loop_w).max(content_rect.x + 80.0), row2_y, loop_w, toolbar_h);
+        let sw = (lr.x - 8.0 - content_rect.x).max(60.0);
+        (Rect::new(content_rect.x, row2_y, sw, toolbar_h), lr, toolbar_h * 2.0 + 8.0)
+    } else {
+        let lr = Rect::new(right_edge - loop_w, ty, loop_w, toolbar_h);
+        let sw = single_row_search_w.max(60.0);
+        (Rect::new(x, ty, sw, toolbar_h), lr, toolbar_h)
+    };
     hit_targets.push((ConnectionsHit::ToggleLoopback, loop_rect));
 
-    let search_w = (loop_rect.x - 8.0 - x).max(60.0);
-    let search_rect = Rect::new(x, ty, search_w, toolbar_h);
+    // 340 DIP right detail panel matching `grid-template-columns: 1fr 340px; gap: 14px`.
+    let detail_w = if content_rect.w >= 980.0 {
+        340.0
+    } else {
+        (content_rect.w * 0.34).clamp(240.0, 340.0)
+    };
+    let table_w = (content_rect.w - detail_w - split_gap).max(200.0);
+    let main_y = content_rect.y + total_toolbar_h + toolbar_gap;
+    // Reserve footer height strictly inside `content_rect` so "N rows" is never pushed off-screen.
+    let main_h = (content_rect.h - total_toolbar_h - toolbar_gap - footer_h - footer_gap).max(40.0);
+
+    let table_panel_rect = Rect::new(content_rect.x, main_y, table_w, main_h);
+    let detail_panel_rect = Rect::new(
+        table_panel_rect.x + table_w + split_gap,
+        main_y,
+        detail_w,
+        main_h,
+    );
 
     // Pre-check hover for toolbar elements.
     let hovered_toolbar = input
@@ -1808,10 +1813,28 @@ fn push_detail_panel(
     }
     y += btn_h + 16.0;
 
+    let total_content_h = (y + scroll) - panel.y;
+    let detail_max_scroll = (total_content_h - panel.h).max(0.0);
+    if detail_max_scroll > 0.5 && panel.h > 24.0 {
+        let track = Rect::new(
+            panel.x + panel.w - 8.0,
+            panel.y + 8.0,
+            5.0,
+            (panel.h - 16.0).max(8.0),
+        );
+        push_scrollbar(
+            shapes,
+            track,
+            scroll.min(detail_max_scroll),
+            detail_max_scroll,
+            panel.h,
+            dark_theme,
+        );
+    }
+
     shapes.push(Shape::PopClip);
 
-    let total_content_h = (y + scroll) - panel.y;
-    (total_content_h - panel.h).max(0.0)
+    detail_max_scroll
 }
 
 fn wrap_two_lines(text: &str, max_chars: usize) -> Vec<String> {

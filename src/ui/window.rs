@@ -415,6 +415,7 @@ struct WindowState {
     selected_conn_key: Option<ConnectionKey>,
     conn_table_scroll: f32,
     dragging_conn_scrollbar: bool,
+    dragging_settings_scrollbar: bool,
     conn_detail_scroll: f32,
     procs_state: ProcessesTabState,
     log_state: LogTabState,
@@ -566,6 +567,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             selected_conn_key: None,
             conn_table_scroll: 0.0,
             dragging_conn_scrollbar: false,
+            dragging_settings_scrollbar: false,
             conn_detail_scroll: 0.0,
             procs_state: ProcessesTabState::default(),
             log_state: LogTabState::default(),
@@ -806,13 +808,22 @@ unsafe extern "system" fn wnd_proc(
                 let _ = SetFocus(Some(hwnd));
             }
             if state.active_tab == Tab::Settings {
-                if let Some(SettingsHit::Slider(kind)) = state
+                if let Some(hit) = state
                     .last_settings_layout
                     .as_ref()
                     .and_then(|sl| hit_test_settings(sl, pt))
                 {
-                    state.settings_state.dragging_slider = Some(kind);
-                    apply_slider_drag(hwnd, state, kind, pt.x);
+                    match hit {
+                        SettingsHit::Slider(kind) => {
+                            state.settings_state.dragging_slider = Some(kind);
+                            apply_slider_drag(hwnd, state, kind, pt.x);
+                        }
+                        SettingsHit::Scrollbar => {
+                            state.dragging_settings_scrollbar = true;
+                            apply_settings_scrollbar_drag(hwnd, state, pt.y);
+                        }
+                        _ => {}
+                    }
                 }
             } else if state.active_tab == Tab::Connections {
                 if let Some(ConnectionsHit::TableScrollbar) = state
@@ -834,6 +845,11 @@ unsafe extern "system" fn wnd_proc(
             if state.dragging_conn_scrollbar {
                 state.dragging_conn_scrollbar = false;
                 apply_conn_scrollbar_drag(hwnd, state, pt.y);
+                return LRESULT(0);
+            }
+            if state.dragging_settings_scrollbar {
+                state.dragging_settings_scrollbar = false;
+                apply_settings_scrollbar_drag(hwnd, state, pt.y);
                 return LRESULT(0);
             }
             if let Some(kind) = state.settings_state.dragging_slider.take() {
@@ -868,6 +884,8 @@ unsafe extern "system" fn wnd_proc(
         WM_KEYDOWN => {
             if state.active_tab == Tab::Connections {
                 handle_connections_keydown(hwnd, state, wparam.0 as u16);
+            } else if state.active_tab == Tab::Settings {
+                handle_settings_keydown(hwnd, state, wparam.0 as u16);
             }
             LRESULT(0)
         }
@@ -1095,7 +1113,22 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
 }
 
 fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
-    let step = -(wheel_delta as f32 / 120.0) * 36.0;
+    let step = -(wheel_delta as f32 / 120.0) * 42.0;
+    // Settings has a single scrollable body, so allow wheel scrolling anywhere in the window
+    // even before the pointer moves over the cards.
+    if state.active_tab == Tab::Settings {
+        if let Some(layout) = &state.last_settings_layout {
+            if layout.body_max_scroll > 0.5 {
+                let next = (state.settings_state.body_scroll + step)
+                    .clamp(0.0, layout.body_max_scroll.max(0.0));
+                if (next - state.settings_state.body_scroll).abs() > 0.1 {
+                    state.settings_state.body_scroll = next;
+                    request_repaint(hwnd);
+                }
+            }
+        }
+        return;
+    }
     let Some(pt) = state.hover_pos else {
         return;
     };
@@ -1256,7 +1289,10 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
             }
         }
         Tab::Settings => {
-            if let Some(kind) = state.settings_state.dragging_slider {
+            if state.dragging_settings_scrollbar {
+                apply_settings_scrollbar_drag(hwnd, state, pt.y);
+                clickable = true;
+            } else if let Some(kind) = state.settings_state.dragging_slider {
                 apply_slider_drag(hwnd, state, kind, pt.x);
                 clickable = true;
             } else if let Some(sl) = &state.last_settings_layout {
@@ -1814,6 +1850,9 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
                 send_command(hwnd, state, UiToCore::ResetLearnedState);
             }
         }
+        SettingsHit::Scrollbar => {
+            apply_settings_scrollbar_drag(hwnd, state, pt.y);
+        }
     }
 }
 
@@ -1885,6 +1924,50 @@ fn apply_conn_scrollbar_drag(hwnd: HWND, state: &mut WindowState, y_dip: f32) {
     let next = table_scroll_from_y(track, y_dip, layout.table_max_scroll);
     if (next - state.conn_table_scroll).abs() > 0.1 {
         state.conn_table_scroll = next;
+        request_repaint(hwnd);
+    }
+}
+
+fn apply_settings_scrollbar_drag(hwnd: HWND, state: &mut WindowState, y_dip: f32) {
+    let Some(layout) = &state.last_settings_layout else {
+        return;
+    };
+    let Some(track) = layout.body_scrollbar_track else {
+        return;
+    };
+    let next = table_scroll_from_y(track, y_dip, layout.body_max_scroll);
+    if (next - state.settings_state.body_scroll).abs() > 0.1 {
+        state.settings_state.body_scroll = next;
+        request_repaint(hwnd);
+    }
+}
+
+fn handle_settings_keydown(hwnd: HWND, state: &mut WindowState, vkey: u16) {
+    let Some(layout) = &state.last_settings_layout else {
+        return;
+    };
+    if layout.body_max_scroll <= 0.5 {
+        return;
+    }
+    let page = (layout.body_viewport_rect.h * 0.85).max(80.0);
+    let next = if vkey == VK_UP.0 {
+        state.settings_state.body_scroll - 48.0
+    } else if vkey == VK_DOWN.0 {
+        state.settings_state.body_scroll + 48.0
+    } else if vkey == VK_PRIOR.0 {
+        state.settings_state.body_scroll - page
+    } else if vkey == VK_NEXT.0 {
+        state.settings_state.body_scroll + page
+    } else if vkey == VK_HOME.0 {
+        0.0
+    } else if vkey == VK_END.0 {
+        layout.body_max_scroll
+    } else {
+        return;
+    }
+    .clamp(0.0, layout.body_max_scroll);
+    if (next - state.settings_state.body_scroll).abs() > 0.1 {
+        state.settings_state.body_scroll = next;
         request_repaint(hwnd);
     }
 }

@@ -48,6 +48,8 @@ const PREVIEW_W: u32 = 1440;
 const PREVIEW_H: u32 = 900;
 const WIDE_PREVIEW_W: u32 = 2000;
 const WIDE_PREVIEW_H: u32 = 1000;
+const SMALL_SETTINGS_W: u32 = 1000;
+const SMALL_SETTINGS_H: u32 = 620;
 
 /// Deterministic Park-Miller LCG matching `design/mockup/index.html`.
 struct MockRng(u64);
@@ -1833,6 +1835,45 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("settings.png"),
     )?;
 
+    // 6b. Settings tab on a small window (1000x620: 1-column layout + visible thin scrollbar)
+    let settings_small_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Settings,
+            dark_theme: true,
+            effects: EffectsMode::Full,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_indices: None,
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
+            draw_offscreen_table: true,
+        },
+        (SMALL_SETTINGS_W as f32, SMALL_SETTINGS_H as f32),
+    );
+    assert!(all_shapes_finite(&settings_small_scene.shapes));
+    renderer.render_to_png(
+        &settings_small_scene.shapes,
+        (SMALL_SETTINGS_W, SMALL_SETTINGS_H),
+        96.0,
+        &out_dir.join("settings-small.png"),
+    )?;
+
     // 7. Light theme Overview (visual verification that light theme is readable)
     let light_scene = build_dashboard_scene(
         &DashboardSceneInput {
@@ -1933,6 +1974,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         "  settings.png         ({} shapes)",
         settings_scene.shapes.len()
     );
+    println!(
+        "  settings-small.png   ({} shapes)",
+        settings_small_scene.shapes.len()
+    );
     println!("  overview-light.png   ({} shapes)", light_scene.shapes.len());
     println!(
         "  overview-simple.png  ({} shapes)",
@@ -1971,6 +2016,7 @@ mod tests {
             ("processes.png", (PREVIEW_W, PREVIEW_H)),
             ("log.png", (PREVIEW_W, PREVIEW_H)),
             ("settings.png", (PREVIEW_W, PREVIEW_H)),
+            ("settings-small.png", (SMALL_SETTINGS_W, SMALL_SETTINGS_H)),
             ("overview-light.png", (PREVIEW_W, PREVIEW_H)),
             ("overview-simple.png", (PREVIEW_W, PREVIEW_H)),
         ] {

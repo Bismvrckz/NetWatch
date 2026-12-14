@@ -15,7 +15,7 @@ use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
 };
 use crate::ui::tabs::{
-    approx_text_w, push_button, push_chip, push_kv_row, push_search_box_frame,
+    approx_text_w, push_button, push_chip, push_kv_row, push_scrollbar, push_search_box_frame,
     push_section_header, push_segmented_control, truncate_text,
 };
 
@@ -493,19 +493,6 @@ pub fn layout_log_tab(
     let toolbar_gap = 12.0;
     let split_gap = 14.0;
 
-    // 400 DIP right detail panel matching `grid-template-columns: 1fr 400px; gap: 14px`.
-    let detail_w = if content_rect.w >= 920.0 {
-        400.0
-    } else {
-        (content_rect.w * 0.40).clamp(260.0, 400.0)
-    };
-    let list_w = (content_rect.w - detail_w - split_gap).max(200.0);
-    let main_y = content_rect.y + toolbar_h + toolbar_gap;
-    let main_h = (content_rect.h - toolbar_h - toolbar_gap).max(100.0);
-
-    let list_panel_rect = Rect::new(content_rect.x, main_y, list_w, main_h);
-    let detail_panel_rect = Rect::new(content_rect.x + list_w + split_gap, main_y, detail_w, main_h);
-
     let counts = count_log_types(&input.state.entries);
     let visible_indices = filter_log_indices(
         &input.state.entries,
@@ -523,6 +510,7 @@ pub fn layout_log_tab(
 
     // ------------------------------------------------------------------------
     // 1. Toolbar: type chips | Today/7d/30d | Search | Export CSV | Export JSONL
+    //    Wraps Search + Export buttons onto a second row on narrow windows so nothing overlaps.
     // ------------------------------------------------------------------------
     let lang = input.lang;
     let ty = content_rect.y;
@@ -570,13 +558,41 @@ pub fn layout_log_tab(
     let jsonl_lbl = t(lang, StrKey::BtnExportJsonl);
     let jsonl_w = (approx_text_w(jsonl_lbl, 11.0) + 22.0).max(94.0);
     let csv_w = (approx_text_w(csv_lbl, 11.0) + 22.0).max(84.0);
-    let jsonl_rect = Rect::new(content_rect.x + content_rect.w - jsonl_w, ty, jsonl_w, toolbar_h);
-    let csv_rect = Rect::new(jsonl_rect.x - 8.0 - csv_w, ty, csv_w, toolbar_h);
+    let right_edge = content_rect.x + content_rect.w;
+    let single_row_search_w = (right_edge - jsonl_w - 8.0 - csv_w) - 8.0 - x;
+    let wrap_toolbar = single_row_search_w < 130.0;
+    let (search_rect, csv_rect, jsonl_rect, total_toolbar_h) = if wrap_toolbar {
+        let row2_y = ty + toolbar_h + 8.0;
+        let jr = Rect::new(right_edge - jsonl_w, row2_y, jsonl_w, toolbar_h);
+        let cr = Rect::new(jr.x - 8.0 - csv_w, row2_y, csv_w, toolbar_h);
+        let sw = (cr.x - 8.0 - content_rect.x).max(70.0);
+        (
+            Rect::new(content_rect.x, row2_y, sw, toolbar_h),
+            cr,
+            jr,
+            toolbar_h * 2.0 + 8.0,
+        )
+    } else {
+        let jr = Rect::new(right_edge - jsonl_w, ty, jsonl_w, toolbar_h);
+        let cr = Rect::new(jr.x - 8.0 - csv_w, ty, csv_w, toolbar_h);
+        let sw = single_row_search_w.max(70.0);
+        (Rect::new(x, ty, sw, toolbar_h), cr, jr, toolbar_h)
+    };
     hit_targets.push((LogHit::ExportCsv, csv_rect));
     hit_targets.push((LogHit::ExportJsonl, jsonl_rect));
 
-    let search_w = (csv_rect.x - 8.0 - x).max(70.0);
-    let search_rect = Rect::new(x, ty, search_w, toolbar_h);
+    // 400 DIP right detail panel matching `grid-template-columns: 1fr 400px; gap: 14px`.
+    let detail_w = if content_rect.w >= 1020.0 {
+        400.0
+    } else {
+        (content_rect.w * 0.38).clamp(260.0, 400.0)
+    };
+    let list_w = (content_rect.w - detail_w - split_gap).max(200.0);
+    let main_y = content_rect.y + total_toolbar_h + toolbar_gap;
+    let main_h = (content_rect.h - total_toolbar_h - toolbar_gap).max(100.0);
+
+    let list_panel_rect = Rect::new(content_rect.x, main_y, list_w, main_h);
+    let detail_panel_rect = Rect::new(content_rect.x + list_w + split_gap, main_y, detail_w, main_h);
 
     let hovered_toolbar = input
         .hover
@@ -925,6 +941,16 @@ fn push_grouped_log_list(
         });
     }
 
+    if max_scroll > 0.5 && body_h > 20.0 {
+        let track = Rect::new(
+            panel.x + panel.w - 8.0,
+            content_top + 4.0,
+            5.0,
+            (body_h - 8.0).max(8.0),
+        );
+        push_scrollbar(shapes, track, scroll, max_scroll, body_h, dark_theme);
+    }
+
     shapes.push(Shape::PopClip);
     shapes.push(Shape::PopClip);
     max_scroll
@@ -1122,10 +1148,28 @@ fn push_log_detail_panel(
     });
     y += 24.0;
 
+    let total_h = (y + scroll) - panel.y;
+    let detail_max_scroll = (total_h - panel.h).max(0.0);
+    if detail_max_scroll > 0.5 && panel.h > 24.0 {
+        let track = Rect::new(
+            panel.x + panel.w - 8.0,
+            panel.y + 8.0,
+            5.0,
+            (panel.h - 16.0).max(8.0),
+        );
+        push_scrollbar(
+            shapes,
+            track,
+            scroll.min(detail_max_scroll),
+            detail_max_scroll,
+            panel.h,
+            dark_theme,
+        );
+    }
+
     shapes.push(Shape::PopClip);
 
-    let total_h = (y + scroll) - panel.y;
-    (total_h - panel.h).max(0.0)
+    detail_max_scroll
 }
 
 fn wrap_text_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {

@@ -15,8 +15,12 @@ use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{BlendMode, DashKind, FontWeight, Point, Rect, Shape, TextAlign};
 use crate::ui::tabs::{
     approx_text_w, push_button, push_kv_row, push_scrollbar, push_section_header,
-    push_segmented_control, push_slider, push_toggle_switch, truncate_text,
+    push_segmented_control, push_slider, push_toggle_switch, truncate_text, truncate_text_to_width,
 };
+
+/// Viewport width threshold (DIP) below which Settings switches from 2 columns to 1 column.
+/// Matches a ~1100 DIP window width (`1100 - 2*22 = 1056 DIP` content width).
+pub const SETTINGS_SINGLE_COL_VIEWPORT_W: f32 = 1056.0;
 
 /// Active sub-tab inside the Trusted List card (`Processes / Destinations`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -56,6 +60,7 @@ pub enum SettingsHit {
     Effects(DashboardEffects),
     OpenLogFolder,
     ResetLearnedState,
+    Scrollbar,
 }
 
 /// Persistent UI state for the Settings tab.
@@ -81,7 +86,7 @@ pub struct SettingsLayoutInput<'a> {
 #[derive(Debug, Clone)]
 pub struct SettingsLayout {
     pub shapes: Vec<Shape>,
-    /// Full scrollable viewport hosting the 2-column settings card grid.
+    /// Full scrollable viewport hosting the settings card grid.
     pub body_viewport_rect: Rect,
     /// Bounding rectangles of the 7 section cards (General, Detection, Trusted, Capture,
     /// Notifications, Data & performance, About) in viewport coordinates.
@@ -89,6 +94,10 @@ pub struct SettingsLayout {
     pub hit_targets: Vec<(SettingsHit, Rect)>,
     pub hovered: Option<SettingsHit>,
     pub body_max_scroll: f32,
+    /// Scrollbar track rect when settings content overflows vertically (for drag scrolling).
+    pub body_scrollbar_track: Option<Rect>,
+    /// `true` when narrow viewport (< 1100 DIP window) switched the grid into a single column.
+    pub is_single_column: bool,
     pub sus_slider_rect: Rect,
     pub unusual_slider_rect: Rect,
 }
@@ -125,6 +134,8 @@ pub fn layout_settings_tab(
             hit_targets: Vec::new(),
             hovered: None,
             body_max_scroll: 0.0,
+            body_scrollbar_track: None,
+            is_single_column: false,
             sus_slider_rect: zero,
             unusual_slider_rect: zero,
         };
@@ -132,49 +143,92 @@ pub fn layout_settings_tab(
     let c = frame_colors(input.dark_theme);
     let gap = 14.0;
     let body_viewport_rect = content_rect;
+    let is_single_column = body_viewport_rect.w < SETTINGS_SINGLE_COL_VIEWPORT_W;
 
-    // Row 0: General (left) | Detection rules (right)
-    let row0_h = 192.0;
-    // Row 1: Trusted list (left) | Capture (right)
+    // Individual card heights
+    let general_h = 192.0_f32;
+    let detection_h = 192.0_f32;
     let trusted_rows = match input.state.trusted_tab {
         TrustedSubTab::Processes => input.whitelist.processes.len(),
         TrustedSubTab::Destinations => input.whitelist.destinations.len(),
     };
-    let row1_h = (114.0 + (trusted_rows.clamp(1, 6) as f32) * 30.0).max(196.0);
-    // Row 2: Notifications (left) | Data & performance (right)
-    let row2_h = 200.0;
-    // Row 3: About (left)
-    let row3_h = 114.0;
+    let trusted_h = (114.0 + (trusted_rows.clamp(1, 6) as f32) * 30.0).max(196.0);
+    let capture_h = 196.0_f32;
+    let notif_h = 200.0_f32;
+    let data_h = 200.0_f32;
+    let about_h = 114.0_f32;
 
-    let r0_y = 0.0_f32;
-    let r1_y = r0_y + row0_h + gap;
-    let r2_y = r1_y + row1_h + gap;
-    let r3_y = r2_y + row2_h + gap;
-    let total_body_h = r3_y + row3_h;
+    let (total_body_h, raw_card_layout): (f32, [(usize, f32, f32); 7]) = if is_single_column {
+        let heights = [
+            general_h,
+            detection_h,
+            trusted_h,
+            capture_h,
+            notif_h,
+            data_h,
+            about_h,
+        ];
+        let mut y = 0.0_f32;
+        let mut arr = [(0usize, 0.0_f32, 0.0_f32); 7];
+        for (i, &ch) in heights.iter().enumerate() {
+            arr[i] = (0, y, ch);
+            y += ch + gap;
+        }
+        ((y - gap).max(0.0), arr)
+    } else {
+        let row0_h = general_h.max(detection_h);
+        let row1_h = trusted_h.max(capture_h);
+        let row2_h = notif_h.max(data_h);
+        let row3_h = about_h;
+
+        let r0_y = 0.0_f32;
+        let r1_y = r0_y + row0_h + gap;
+        let r2_y = r1_y + row1_h + gap;
+        let r3_y = r2_y + row2_h + gap;
+        let total = r3_y + row3_h;
+        (
+            total,
+            [
+                (0, r0_y, row0_h),
+                (1, r0_y, row0_h),
+                (0, r1_y, row1_h),
+                (1, r1_y, row1_h),
+                (0, r2_y, row2_h),
+                (1, r2_y, row2_h),
+                (0, r3_y, row3_h),
+            ],
+        )
+    };
 
     let body_max_scroll = (total_body_h - body_viewport_rect.h).max(0.0);
+    // Add 4 DIP of bottom clearance when scrollable so the bottom rim of the last card never clips.
+    let body_max_scroll = if body_max_scroll > 0.5 {
+        body_max_scroll + 4.0
+    } else {
+        0.0
+    };
     let scroll = if input.state.body_scroll.is_finite() {
         input.state.body_scroll.clamp(0.0, body_max_scroll)
     } else {
         0.0
     };
 
-    // Reserve 10 DIP for a subtle scrollbar only when vertical scrolling is actually needed.
-    let scrollbar_reserve = if body_max_scroll > 0.5 { 10.0 } else { 0.0 };
-    let grid_w = (body_viewport_rect.w - scrollbar_reserve).max(200.0);
-    let col_w = ((grid_w - gap) * 0.5).max(180.0);
+    // Reserve 12 DIP on the right for the thin scrollbar whenever vertical scrolling is needed.
+    let scrollbar_reserve = if body_max_scroll > 0.5 { 12.0 } else { 0.0 };
+    let grid_w = (body_viewport_rect.w - scrollbar_reserve).max(160.0);
+    let col_w = if is_single_column {
+        grid_w
+    } else {
+        ((grid_w - gap) * 0.5).max(180.0)
+    };
     let col0_x = body_viewport_rect.x;
     let col1_x = body_viewport_rect.x + col_w + gap;
 
-    let card_rects = [
-        Rect::new(col0_x, body_viewport_rect.y + r0_y - scroll, col_w, row0_h),
-        Rect::new(col1_x, body_viewport_rect.y + r0_y - scroll, col_w, row0_h),
-        Rect::new(col0_x, body_viewport_rect.y + r1_y - scroll, col_w, row1_h),
-        Rect::new(col1_x, body_viewport_rect.y + r1_y - scroll, col_w, row1_h),
-        Rect::new(col0_x, body_viewport_rect.y + r2_y - scroll, col_w, row2_h),
-        Rect::new(col1_x, body_viewport_rect.y + r2_y - scroll, col_w, row2_h),
-        Rect::new(col0_x, body_viewport_rect.y + r3_y - scroll, col_w, row3_h),
-    ];
+    let mut card_rects = [Rect::new(0.0, 0.0, 0.0, 0.0); 7];
+    for (i, &(col, ry, ch)) in raw_card_layout.iter().enumerate() {
+        let cx = if col == 0 { col0_x } else { col1_x };
+        card_rects[i] = Rect::new(cx, body_viewport_rect.y + ry - scroll, col_w, ch);
+    }
 
     let mut shapes = Vec::with_capacity(320);
     let mut hit_targets: Vec<(SettingsHit, Rect)> = Vec::with_capacity(32);
@@ -280,7 +334,7 @@ pub fn layout_settings_tab(
     // Card 6: About
     push_card_about(&mut shapes, card_rects[6], lang, &c);
 
-    if body_max_scroll > 0.5 && body_viewport_rect.h > 16.0 {
+    let body_scrollbar_track = if body_max_scroll > 0.5 && body_viewport_rect.h > 16.0 {
         let track = Rect::new(
             body_viewport_rect.x + body_viewport_rect.w - 6.0,
             body_viewport_rect.y + 4.0,
@@ -295,7 +349,12 @@ pub fn layout_settings_tab(
             body_viewport_rect.h,
             input.dark_theme,
         );
-    }
+        let hit_track = Rect::new(track.x - 4.0, track.y, track.w + 6.0, track.h);
+        hit_targets.push((SettingsHit::Scrollbar, hit_track));
+        Some(track)
+    } else {
+        None
+    };
 
     shapes.push(Shape::PopClip);
 
@@ -311,6 +370,8 @@ pub fn layout_settings_tab(
         hit_targets,
         hovered,
         body_max_scroll,
+        body_scrollbar_track,
+        is_single_column,
         sus_slider_rect,
         unusual_slider_rect,
     }
@@ -567,7 +628,7 @@ fn push_card_detection(
     }
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 41.0),
-        text: t(lang, StrKey::NoteThresholds).to_string(),
+        text: truncate_text_to_width(t(lang, StrKey::NoteThresholds), w, 10.0, FontWeight::Normal),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -719,7 +780,7 @@ fn push_card_trusted(
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 18.0),
-        text: t(lang, StrKey::NoteTrustMatch).to_string(),
+        text: truncate_text_to_width(t(lang, StrKey::NoteTrustMatch), w, 10.0, FontWeight::Normal),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -783,7 +844,7 @@ fn push_card_capture(
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 18.0),
-        text: t(lang, StrKey::NoteWfpAudit).to_string(),
+        text: truncate_text_to_width(t(lang, StrKey::NoteWfpAudit), w, 10.0, FontWeight::Normal),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -1030,7 +1091,7 @@ fn push_card_data_perf(
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 40.0),
-        text: t(lang, StrKey::NoteSimpleEffects).to_string(),
+        text: truncate_text_to_width(t(lang, StrKey::NoteSimpleEffects), w, 10.0, FontWeight::Normal),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -1067,7 +1128,7 @@ fn push_card_about(shapes: &mut Vec<Shape>, card: Rect, lang: LanguageSetting, c
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 18.0),
-        text: t(lang, StrKey::NoteAbout).to_string(),
+        text: truncate_text_to_width(t(lang, StrKey::NoteAbout), w, 10.0, FontWeight::Normal),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -1216,8 +1277,83 @@ mod tests {
             (1280.0, 600.0),
         );
         assert!(all_shapes_finite(&short_layout.shapes));
+        assert!(!short_layout.is_single_column, "1280px wide should stay 2-column");
         assert!(short_layout.body_max_scroll > 100.0);
+        assert!(short_layout.body_scrollbar_track.is_some());
         assert!(short_layout.card_rects[2].y >= short_layout.card_rects[0].y + short_layout.card_rects[0].h);
         assert_eq!(display_filename(r"C:\Program Files\Discord\Discord.exe"), "Discord.exe");
+
+        // At ~1450x680 (owner report), content exceeds viewport -> scrollbar appears cleanly.
+        let laptop_frame = layout_frame(
+            &FrameInput {
+                active_tab: Tab::Settings,
+                dark_theme: true,
+                effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
+                paused: false,
+                status: StatusBarData::default(),
+                hover: None,
+            },
+            (1450.0, 680.0),
+        );
+        let laptop_layout = layout_settings_tab(
+            &SettingsLayoutInput {
+                settings: &settings,
+                whitelist: &whitelist,
+                wfp_active: true,
+                state: &state,
+                dark_theme: true,
+                effects: EffectsMode::Full,
+                hover: None,
+            },
+            laptop_frame.content_rect,
+            laptop_frame.eye_rect,
+            (1450.0, 680.0),
+        );
+        assert!(all_shapes_finite(&laptop_layout.shapes));
+        assert!(!laptop_layout.is_single_column);
+        assert!(laptop_layout.body_max_scroll > 100.0);
+        assert!(laptop_layout.body_scrollbar_track.is_some());
+
+        // Below 1100 DIP width (1000x620), Settings switches to a single full-width column + scrollbar.
+        let small_frame = layout_frame(
+            &FrameInput {
+                active_tab: Tab::Settings,
+                dark_theme: true,
+                effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
+                paused: false,
+                status: StatusBarData::default(),
+                hover: None,
+            },
+            (1000.0, 620.0),
+        );
+        let small_layout = layout_settings_tab(
+            &SettingsLayoutInput {
+                settings: &settings,
+                whitelist: &whitelist,
+                wfp_active: true,
+                state: &state,
+                dark_theme: true,
+                effects: EffectsMode::Full,
+                hover: None,
+            },
+            small_frame.content_rect,
+            small_frame.eye_rect,
+            (1000.0, 620.0),
+        );
+        assert!(all_shapes_finite(&small_layout.shapes));
+        assert!(small_layout.is_single_column, "1000x620 should switch to 1-column layout");
+        assert!(small_layout.body_max_scroll > 400.0);
+        assert!(small_layout.body_scrollbar_track.is_some());
+        for i in 1..7 {
+            assert_eq!(small_layout.card_rects[i].x, small_layout.card_rects[0].x);
+            assert!(
+                small_layout.card_rects[i].y
+                    >= small_layout.card_rects[i - 1].y + small_layout.card_rects[i - 1].h + 13.5,
+                "single-column cards {i} and {} must stack without overlap",
+                i - 1
+            );
+        }
     }
 }

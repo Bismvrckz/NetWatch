@@ -19,8 +19,8 @@ use crate::ui::shapes::{
 };
 use crate::ui::tabs::{
     BadgeTag, TagTone, approx_text_w, derive_process_tags_lang, fmt_bytes_short, fmt_unix_hms,
-    push_button, push_search_box_frame, push_section_header, push_segmented_control,
-    push_tag_pill, push_verdict_pill, truncate_text,
+    push_button, push_scrollbar, push_search_box_frame, push_section_header,
+    push_segmented_control, push_tag_pill, push_verdict_pill, truncate_text,
 };
 
 /// Sort mode for the left process list (`Risk / Traffic / Name`).
@@ -166,10 +166,10 @@ pub fn layout_processes_tab(
     }
     let c = frame_colors(input.dark_theme);
     let gap = 14.0;
-    let left_w = if content_rect.w >= 900.0 {
+    let left_w = if content_rect.w >= 1040.0 {
         380.0
     } else {
-        (content_rect.w * 0.36).clamp(240.0, 380.0)
+        (content_rect.w * 0.35).clamp(260.0, 380.0)
     };
     let right_x = content_rect.x + left_w + gap;
     let right_w = (content_rect.w - left_w - gap).max(200.0);
@@ -455,9 +455,10 @@ fn push_left_process_list(
     });
 
     let col_proc_x = table_rect.x + 12.0;
+    let bar_max_w = if table_rect.w >= 340.0 { 84.0_f32 } else { 58.0_f32 };
     let col_verdict_x = table_rect.x + table_rect.w - 72.0;
-    let col_traffic_x = col_verdict_x - 100.0;
-    let col_conns_x = col_traffic_x - 46.0;
+    let col_traffic_x = col_verdict_x - (bar_max_w + 16.0);
+    let col_conns_x = col_traffic_x - 42.0;
 
     for (x, title) in [
         (col_proc_x, t(lang, StrKey::ColProcess).to_string()),
@@ -497,7 +498,6 @@ fn push_left_process_list(
     });
 
     let max_name_chars = ((col_conns_x - col_proc_x - 8.0) / 6.2).max(8.0) as usize;
-    let bar_max_w = 84.0_f32;
 
     for (idx, proc) in filtered.iter().enumerate() {
         let ry = body_top + idx as f32 * row_h - scroll;
@@ -642,6 +642,16 @@ fn push_left_process_list(
             color: c.muted,
             align: TextAlign::Center,
         });
+    }
+
+    if max_scroll > 0.5 && body_h > 20.0 {
+        let track = Rect::new(
+            table_rect.x + table_rect.w - 7.0,
+            body_top + 4.0,
+            5.0,
+            (body_h - 8.0).max(8.0),
+        );
+        push_scrollbar(shapes, track, scroll, max_scroll, body_h, dark_theme);
     }
 
     shapes.push(Shape::PopClip);
@@ -1139,6 +1149,16 @@ fn push_destinations_table(
         });
     }
 
+    if max_scroll > 0.5 && body_h > 20.0 {
+        let track = Rect::new(
+            panel.x + panel.w - 8.0,
+            body_top + 4.0,
+            5.0,
+            (body_h - 8.0).max(8.0),
+        );
+        push_scrollbar(shapes, track, scroll, max_scroll, body_h, dark_theme);
+    }
+
     shapes.push(Shape::PopClip);
     shapes.push(Shape::PopClip);
     max_scroll
@@ -1188,8 +1208,8 @@ fn push_listening_table(
     });
 
     let c0 = panel.x + 16.0;
-    let c2 = panel.x + panel.w - 118.0;
-    let c1 = c2 - 54.0;
+    let c2 = panel.x + panel.w - 106.0;
+    let c1 = c2 - 44.0;
 
     for (x, title) in [
         (c0, t(lang, StrKey::DetailLocal).to_uppercase()),
@@ -1311,6 +1331,16 @@ fn push_listening_table(
             color: c.muted,
             align: TextAlign::Left,
         });
+    }
+
+    if max_scroll > 0.5 && body_h > 20.0 {
+        let track = Rect::new(
+            panel.x + panel.w - 8.0,
+            body_top + 4.0,
+            5.0,
+            (body_h - 8.0).max(8.0),
+        );
+        push_scrollbar(shapes, track, scroll, max_scroll, body_h, dark_theme);
     }
 
     shapes.push(Shape::PopClip);

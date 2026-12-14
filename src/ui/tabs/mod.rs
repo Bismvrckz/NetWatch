@@ -198,18 +198,34 @@ pub fn push_scrollbar(
     let frac = (scroll / max_scroll).clamp(0.0, 1.0);
     let thumb_y = track.y + frac * (track.h - thumb_h);
     let thumb = Rect::new(track.x, thumb_y, track.w, thumb_h);
-    let fill = if dark_theme {
-        Color::rgba8(160, 190, 220, 0.22)
+    let track_fill = if dark_theme {
+        Color::rgba8(160, 190, 220, 0.08)
     } else {
-        Color::rgba8(40, 62, 86, 0.24)
+        Color::rgba8(40, 62, 86, 0.09)
     };
+    let thumb_fill = if dark_theme {
+        Color::rgba8(160, 190, 220, 0.34)
+    } else {
+        Color::rgba8(40, 62, 86, 0.34)
+    };
+    let radius = (track.w * 0.5).min(4.0);
+    shapes.push(Shape::RoundRect {
+        x: track.x,
+        y: track.y,
+        w: track.w,
+        h: track.h,
+        radius,
+        fill: Some(Brush::Solid(track_fill)),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
     shapes.push(Shape::RoundRect {
         x: thumb.x,
         y: thumb.y,
         w: thumb.w,
         h: thumb.h,
-        radius: (thumb.w * 0.5).min(4.0),
-        fill: Some(Brush::Solid(fill)),
+        radius,
+        fill: Some(Brush::Solid(thumb_fill)),
         stroke: None,
         blend: BlendMode::Normal,
     });

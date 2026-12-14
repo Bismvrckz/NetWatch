@@ -14,6 +14,7 @@ use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, PathSegment, Point, Rect, Shape, Stroke,
     TextAlign,
 };
+use crate::ui::tabs::truncate_text_to_width;
 
 /// Severity styling for destination cards and connecting links.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,18 +437,24 @@ fn push_process_card(shapes: &mut Vec<Shape>, proc: &FlowProcess, r: Rect, is_ho
     });
 
     // Title + diagonal hatch badge (46x9 px on top-right, mimicking CSS repeating-linear-gradient).
+    let hatch_x = r.x + r.w - 58.0;
+    let hatch_y = r.y + 12.0;
+    let show_hatch = hatch_x > r.x + 90.0;
+    let title_max_w = if show_hatch {
+        (hatch_x - (r.x + 12.0) - 8.0).max(40.0)
+    } else {
+        (r.w - 24.0).max(40.0)
+    };
     shapes.push(Shape::Text {
         pos: Point::new(r.x + 12.0, r.y + 21.0),
-        text: proc.name.clone(),
+        text: truncate_text_to_width(&proc.name, title_max_w, 12.0, FontWeight::SemiBold),
         size: 12.0,
         weight: FontWeight::SemiBold,
         color: TEXT_MAIN,
         align: TextAlign::Left,
     });
 
-    let hatch_x = r.x + r.w - 58.0;
-    let hatch_y = r.y + 12.0;
-    if hatch_x > r.x + 90.0 {
+    if show_hatch {
         for i in 0..7 {
             let x = hatch_x + (i as f32) * 6.5;
             shapes.push(Shape::Line {
@@ -461,9 +468,10 @@ fn push_process_card(shapes: &mut Vec<Shape>, proc: &FlowProcess, r: Rect, is_ho
         }
     }
 
+    let sub_text = format!("{} · {}", proc.pid_label, proc.subtitle);
     shapes.push(Shape::Text {
         pos: Point::new(r.x + 12.0, r.y + 35.0),
-        text: format!("{} · {}", proc.pid_label, proc.subtitle),
+        text: truncate_text_to_width(&sub_text, (r.w - 24.0).max(40.0), 10.0, FontWeight::Normal),
         size: 10.0,
         weight: FontWeight::Normal,
         color: TEXT_MUTED,
@@ -621,30 +629,44 @@ fn push_dest_card(
         blend: BlendMode::Normal,
     });
 
-    // Destination host + protocol/port subtitle.
-    let text_x = ico_x + 30.0;
-    shapes.push(Shape::Text {
-        pos: Point::new(text_x, r.y + 19.0),
-        text: dst.label.clone(),
-        size: 11.5,
-        weight: FontWeight::SemiBold,
-        color: TEXT_MAIN,
-        align: TextAlign::Left,
-    });
-    shapes.push(Shape::Text {
-        pos: Point::new(text_x, r.y + 33.0),
-        text: dst.subtitle.clone(),
-        size: 9.5,
-        weight: FontWeight::Normal,
-        color: TEXT_MUTED,
-        align: TextAlign::Left,
-    });
-
     // Right verdict/count pill.
     let pill_w = ((dst.badge.len() as f32) * 6.2 + 14.0).clamp(26.0, 62.0);
-    let pill_h = 18.0;
+    let pill_h = 18.0_f32.min((r.h - 4.0).max(12.0));
     let pill_x = r.x + r.w - pill_w - 10.0;
     let pill_y = r.y + (r.h - pill_h) * 0.5;
+
+    // Destination host + protocol/port subtitle (truncated to never collide with right pill,
+    // and switching to compact baseline on short cards at 960x600 so text never spills out).
+    let text_x = ico_x + 30.0;
+    let text_max_w = (pill_x - text_x - 6.0).max(24.0);
+    if r.h >= 36.0 {
+        shapes.push(Shape::Text {
+            pos: Point::new(text_x, r.y + 19.0),
+            text: truncate_text_to_width(&dst.label, text_max_w, 11.5, FontWeight::SemiBold),
+            size: 11.5,
+            weight: FontWeight::SemiBold,
+            color: TEXT_MAIN,
+            align: TextAlign::Left,
+        });
+        shapes.push(Shape::Text {
+            pos: Point::new(text_x, r.y + 33.0),
+            text: truncate_text_to_width(&dst.subtitle, text_max_w, 9.5, FontWeight::Normal),
+            size: 9.5,
+            weight: FontWeight::Normal,
+            color: TEXT_MUTED,
+            align: TextAlign::Left,
+        });
+    } else {
+        shapes.push(Shape::Text {
+            pos: Point::new(text_x, r.y + r.h * 0.5 + 4.0),
+            text: truncate_text_to_width(&dst.label, text_max_w, 11.0, FontWeight::SemiBold),
+            size: 11.0,
+            weight: FontWeight::SemiBold,
+            color: TEXT_MAIN,
+            align: TextAlign::Left,
+        });
+    }
+
     let (pill_border, pill_text_col) = if is_sus {
         (RED.with_alpha(0.5), RED)
     } else if is_un {
@@ -657,13 +679,13 @@ fn push_dest_card(
         y: pill_y,
         w: pill_w,
         h: pill_h,
-        radius: 9.0,
+        radius: pill_h * 0.5,
         fill: Some(Brush::Solid(Color::rgba8(0, 0, 0, 0.35))),
         stroke: Some(Stroke::solid(pill_border, 1.0)),
         blend: BlendMode::Normal,
     });
     shapes.push(Shape::Text {
-        pos: Point::new(pill_x + pill_w * 0.5, pill_y + 12.5),
+        pos: Point::new(pill_x + pill_w * 0.5, pill_y + pill_h * 0.5 + 3.5),
         text: dst.badge.clone(),
         size: 10.0,
         weight: FontWeight::Normal,
