@@ -116,6 +116,19 @@ pub fn layout_settings_tab(
     eye_rect: Rect,
     window_size: (f32, f32),
 ) -> SettingsLayout {
+    if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
+        return SettingsLayout {
+            shapes: Vec::new(),
+            body_viewport_rect: zero,
+            card_rects: [zero; 7],
+            hit_targets: Vec::new(),
+            hovered: None,
+            body_max_scroll: 0.0,
+            sus_slider_rect: zero,
+            unusual_slider_rect: zero,
+        };
+    }
     let c = frame_colors(input.dark_theme);
     let gap = 14.0;
     let body_viewport_rect = content_rect;
@@ -267,12 +280,12 @@ pub fn layout_settings_tab(
     // Card 6: About
     push_card_about(&mut shapes, card_rects[6], lang, &c);
 
-    if body_max_scroll > 0.5 {
+    if body_max_scroll > 0.5 && body_viewport_rect.h > 16.0 {
         let track = Rect::new(
             body_viewport_rect.x + body_viewport_rect.w - 6.0,
             body_viewport_rect.y + 4.0,
             6.0,
-            (body_viewport_rect.h - 8.0).max(16.0),
+            (body_viewport_rect.h - 8.0).max(8.0),
         );
         push_scrollbar(
             &mut shapes,
@@ -538,7 +551,7 @@ fn push_card_detection(
 
     // 4. Edit rules.toml button + note
     let edit_lbl = t(lang, StrKey::BtnEditRules);
-    let edit_w = (approx_text_w(edit_lbl, 11.0) + 24.0).clamp(178.0, w);
+    let edit_w = (approx_text_w(edit_lbl, 11.0) + 24.0).clamp(178.0_f32.min(w), w);
     let edit_r = Rect::new(x, y, edit_w, 26.0);
     push_button(
         shapes,

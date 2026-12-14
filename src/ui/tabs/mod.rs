@@ -178,11 +178,23 @@ pub fn push_scrollbar(
     viewport_h: f32,
     dark_theme: bool,
 ) -> Option<Rect> {
-    if max_scroll <= 0.5 || track.h <= 12.0 || track.w <= 2.0 {
+    if !track.is_finite()
+        || !scroll.is_finite()
+        || !max_scroll.is_finite()
+        || !viewport_h.is_finite()
+        || viewport_h <= 0.0
+        || max_scroll <= 0.5
+        || track.h <= 8.0
+        || track.w <= 2.0
+    {
         return None;
     }
     let total_h = viewport_h + max_scroll;
-    let thumb_h = ((viewport_h / total_h) * track.h).clamp(24.0, track.h);
+    if total_h <= 0.0 || !total_h.is_finite() {
+        return None;
+    }
+    let min_thumb = 24.0_f32.min(track.h);
+    let thumb_h = ((viewport_h / total_h) * track.h).clamp(min_thumb, track.h);
     let frac = (scroll / max_scroll).clamp(0.0, 1.0);
     let thumb_y = track.y + frac * (track.h - thumb_h);
     let thumb = Rect::new(track.x, thumb_y, track.w, thumb_h);

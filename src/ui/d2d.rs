@@ -248,7 +248,12 @@ impl DeviceIndependent {
 
     /// Return a cached `IDWriteTextFormat` for `(size, weight)`, creating it on first use.
     fn text_format(&mut self, size: f32, weight: FontWeight) -> Result<&IDWriteTextFormat> {
-        let clamped_size = size.clamp(4.0, 256.0);
+        let safe_size = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            12.0
+        };
+        let clamped_size = safe_size.clamp(4.0, 256.0);
         let key = TextFormatKey {
             size_tenths: (clamped_size * 10.0).round() as u32,
             weight: weight.into(),

@@ -473,6 +473,21 @@ pub fn layout_log_tab(
     eye_rect: Rect,
     window_size: (f32, f32),
 ) -> LogLayout {
+    if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
+        return LogLayout {
+            shapes: Vec::new(),
+            search_rect: zero,
+            list_panel_rect: zero,
+            detail_panel_rect: zero,
+            hit_targets: Vec::new(),
+            hovered: None,
+            list_max_scroll: 0.0,
+            detail_max_scroll: 0.0,
+            visible_indices: Vec::new(),
+            effective_selected: None,
+        };
+    }
     let c = frame_colors(input.dark_theme);
     let toolbar_h = 32.0;
     let toolbar_gap = 12.0;
@@ -778,7 +793,11 @@ fn push_grouped_log_list(
         })
         .sum();
     let max_scroll = (total_h - body_h).max(0.0);
-    let scroll = scroll_y.clamp(0.0, max_scroll);
+    let scroll = if scroll_y.is_finite() {
+        scroll_y.clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
 
     let list_clip = Rect::new(panel.x + 2.0, content_top, panel.w - 4.0, body_h);
     shapes.push(Shape::PushClipRoundRect {
@@ -1110,7 +1129,7 @@ fn push_log_detail_panel(
 }
 
 fn wrap_text_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
-    if max_lines == 0 || text.is_empty() {
+    if max_lines == 0 || max_chars == 0 || text.is_empty() {
         return Vec::new();
     }
     let chars: Vec<char> = text.chars().collect();

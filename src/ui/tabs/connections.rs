@@ -692,6 +692,23 @@ pub fn layout_connections_tab(
     eye_rect: Rect,
     window_size: (f32, f32),
 ) -> ConnectionsLayout {
+    if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
+        return ConnectionsLayout {
+            shapes: Vec::new(),
+            table_panel_rect: zero,
+            table_body_rect: zero,
+            table_scrollbar_track: None,
+            table_max_scroll: 0.0,
+            col_widths: [0.0; CONN_COL_COUNT],
+            search_rect: zero,
+            detail_panel_rect: zero,
+            hit_targets: Vec::new(),
+            hovered: None,
+            detail_max_scroll: 0.0,
+            footer_baseline_y: 0.0,
+        };
+    }
     let lang = input.lang;
     let c = frame_colors(input.dark_theme);
     let toolbar_h = 32.0;
@@ -1119,13 +1136,17 @@ fn push_connections_table(
         };
     }
 
-    let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
-    let scrollbar_track = if max_scroll > 0.5 {
+    let scrollbar_w = if max_scroll > 0.5 && body_rect.h > 16.0 {
+        6.0
+    } else {
+        0.0
+    };
+    let scrollbar_track = if max_scroll > 0.5 && body_rect.h > 16.0 {
         Some(Rect::new(
             body_rect.x + body_rect.w - scrollbar_w - 3.0,
             body_rect.y + 4.0,
             scrollbar_w,
-            (body_rect.h - 8.0).max(16.0),
+            (body_rect.h - 8.0).max(8.0),
         ))
     } else {
         None

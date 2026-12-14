@@ -679,7 +679,7 @@ fn push_ribbon(
                 } else {
                     (d as f32 - 1.0) * 2.2 * (m / 5.0 + k as f32).sin()
                 };
-                let y = (f.strand_y(strand, m) + offset).clamp(18.0, f.ry + 4.0);
+                let y = (f.strand_y(strand, m) + offset).clamp(18.0, (f.ry + 4.0).max(18.0));
                 pts.push(Point::new(f.x_at(m), y));
             }
             shapes.push(Shape::Polyline {

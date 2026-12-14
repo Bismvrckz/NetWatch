@@ -146,6 +146,24 @@ pub fn layout_processes_tab(
     eye_rect: Rect,
     window_size: (f32, f32),
 ) -> ProcessesLayout {
+    if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
+        return ProcessesLayout {
+            shapes: Vec::new(),
+            search_rect: zero,
+            list_panel_rect: zero,
+            dest_panel_rect: zero,
+            listen_panel_rect: zero,
+            chart_rect: zero,
+            hit_targets: Vec::new(),
+            hovered: None,
+            chart_hover_minute: None,
+            list_max_scroll: 0.0,
+            dest_max_scroll: 0.0,
+            listen_max_scroll: 0.0,
+            effective_selected: None,
+        };
+    }
     let c = frame_colors(input.dark_theme);
     let gap = 14.0;
     let left_w = if content_rect.w >= 900.0 {
@@ -1013,7 +1031,11 @@ fn push_destinations_table(
     let body_top = table_y + header_h;
     let body_h = (panel.y + panel.h - body_top).max(20.0);
     let max_scroll = (dests.len() as f32 * row_h - body_h).max(0.0);
-    let scroll = scroll_y.clamp(0.0, max_scroll);
+    let scroll = if scroll_y.is_finite() {
+        scroll_y.clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
 
     shapes.push(Shape::PushClipRoundRect {
         rect: Rect::new(panel.x, body_top, panel.w, body_h),
@@ -1187,7 +1209,11 @@ fn push_listening_table(
     let body_top = table_y + header_h;
     let body_h = (panel.y + panel.h - body_top).max(20.0);
     let max_scroll = (ports.len() as f32 * row_h - body_h).max(0.0);
-    let scroll = scroll_y.clamp(0.0, max_scroll);
+    let scroll = if scroll_y.is_finite() {
+        scroll_y.clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
 
     shapes.push(Shape::PushClipRoundRect {
         rect: Rect::new(panel.x, body_top, panel.w, body_h),

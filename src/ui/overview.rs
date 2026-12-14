@@ -619,6 +619,28 @@ pub fn layout_overview_tab(
     effects: EffectsMode,
     lang: LanguageSetting,
 ) -> OverviewRenderResult {
+    if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
+        return OverviewRenderResult {
+            shapes: Vec::new(),
+            panels: OverviewPanels {
+                flow_panel: zero,
+                beams_panel: zero,
+                events_panel: zero,
+            },
+            hover_sig: OverviewHoverSig::default(),
+            beams_layout: BeamsLayout {
+                shapes: Vec::new(),
+                ruler_top_y: 0.0,
+                ruler_bottom_y: 0.0,
+                beam_hits: Vec::new(),
+                hovered_beam: None,
+                hover_card: None,
+                hovered_strand: None,
+            },
+            beams_canvas_origin: Point::new(0.0, 0.0),
+        };
+    }
     let panels = overview_panels(content_rect);
     let c = frame_colors(dark_theme);
     let mut shapes = Vec::with_capacity(512);

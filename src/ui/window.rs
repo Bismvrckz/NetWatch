@@ -40,16 +40,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA,
     GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW,
-    HMENU, IDC_ARROW, IDC_HAND, IsIconic, KillTimer, LoadCursorW, LoadIconW, MF_STRING, MSG,
-    MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
-    SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN,
-    TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    HMENU, IDC_ARROW, IDC_HAND, IsIconic, KillTimer, LoadCursorW, LoadIconW, MF_STRING, MINMAXINFO,
+    MSG, MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
+    SM_CXSCREEN, SM_CYSCREEN, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
 use crate::config::{LanguageSetting, SettingsConfig, ThemeSetting, sanitize_settings};
@@ -107,6 +107,18 @@ const IDM_CTX_TRUST_DEST: usize = 3002;
 /// Default window size in DIP matching the 1440×900 dashboard mockup.
 const DEFAULT_WIDTH_DIP: i32 = 1440;
 const DEFAULT_HEIGHT_DIP: i32 = 900;
+
+/// Minimum usable dashboard window size in DIP (enforced via `WM_GETMINMAXINFO`).
+pub const MIN_WIDTH_DIP: i32 = 960;
+pub const MIN_HEIGHT_DIP: i32 = 600;
+
+/// Compute the DPI-scaled minimum window track size in physical pixels.
+pub fn min_window_track_size(dpi: u32) -> (i32, i32) {
+    let safe_dpi = dpi.max(96) as i64;
+    let w = ((MIN_WIDTH_DIP as i64 * safe_dpi + 48) / 96) as i32;
+    let h = ((MIN_HEIGHT_DIP as i64 * safe_dpi + 48) / 96) as i32;
+    (w, h)
+}
 
 /// Full-window scene configuration shared between live `WM_PAINT` and offscreen `--png` previews.
 #[derive(Debug, Clone)]
@@ -184,6 +196,23 @@ pub fn build_dashboard_scene(
     let mut has_strand_hover = false;
     let mut beams_canvas_origin = Point::new(0.0, 0.0);
     let mut hovered_clickable = frame.hovered.is_some();
+
+    // When the window is tiny (smaller than the frame's minimum chrome threshold), skip tab
+    // layout completely so no tab ever runs with a zero-sized content rect.
+    if frame.content_rect.w < 1.0 || frame.content_rect.h < 1.0 {
+        return DashboardScene {
+            shapes,
+            frame,
+            conn_layout: None,
+            procs_layout: None,
+            log_layout: None,
+            settings_layout: None,
+            overview_hover,
+            has_strand_hover,
+            beams_canvas_origin,
+            hovered_clickable,
+        };
+    }
 
     match input.active_tab {
         Tab::Overview => {
@@ -628,6 +657,17 @@ unsafe extern "system" fn wnd_proc(
         return LRESULT(0);
     }
 
+    // `WM_GETMINMAXINFO` can arrive before `WM_CREATE` (while `GWLP_USERDATA` is still null),
+    // so enforce the DPI-scaled minimum track size before checking `state_ptr`.
+    if msg == WM_GETMINMAXINFO {
+        let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let (min_w, min_h) = min_window_track_size(dpi);
+        mmi.ptMinTrackSize.x = min_w;
+        mmi.ptMinTrackSize.y = min_h;
+        return LRESULT(0);
+    }
+
     let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowState };
     if state_ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -642,13 +682,22 @@ unsafe extern "system" fn wnd_proc(
         WM_SIZE => {
             let width = (lparam.0 & 0xFFFF) as u32;
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
-            if width > 0 && height > 0 {
+            let minimized = wparam.0 == SIZE_MINIMIZED as usize;
+            if !minimized && width > 0 && height > 0 {
                 if let Some(d2d) = state.renderer.as_mut() {
                     let _ = d2d.resize(width, height);
                 }
                 update_client_dip(hwnd, state);
                 sync_native_controls_geometry(hwnd, state);
                 request_repaint(hwnd);
+            } else {
+                // Keep `client_dip` accurate when minimized/zeroed and hide the search child.
+                state.client_dip = (0.0, 0.0);
+                if !state.hwnd_search.0.is_null() {
+                    unsafe {
+                        let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -962,6 +1011,18 @@ fn update_client_dip(hwnd: HWND, state: &mut WindowState) {
 }
 
 fn paint_frame(hwnd: HWND, state: &mut WindowState) {
+    // Skip all scene building and Direct2D rendering while minimized or zero-sized.
+    let mut rc = RECT::default();
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let _ = GetClientRect(hwnd, &mut rc);
+    }
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+
     let dark = state.is_dark();
     let render_dip = state
         .renderer
@@ -1043,14 +1104,14 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
             if let Some(layout) = &state.last_conn_layout {
                 if layout.table_panel_rect.contains(pt) {
                     let next = (state.conn_table_scroll + step * 1.5)
-                        .clamp(0.0, layout.table_max_scroll);
+                        .clamp(0.0, layout.table_max_scroll.max(0.0));
                     if (next - state.conn_table_scroll).abs() > 0.1 {
                         state.conn_table_scroll = next;
                         request_repaint(hwnd);
                     }
                 } else if layout.detail_panel_rect.contains(pt) {
-                    let next =
-                        (state.conn_detail_scroll + step).clamp(0.0, layout.detail_max_scroll);
+                    let next = (state.conn_detail_scroll + step)
+                        .clamp(0.0, layout.detail_max_scroll.max(0.0));
                     if (next - state.conn_detail_scroll).abs() > 0.1 {
                         state.conn_detail_scroll = next;
                         request_repaint(hwnd);
@@ -1062,21 +1123,21 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
             if let Some(layout) = &state.last_procs_layout {
                 if layout.list_panel_rect.contains(pt) {
                     let next = (state.procs_state.list_scroll + step)
-                        .clamp(0.0, layout.list_max_scroll);
+                        .clamp(0.0, layout.list_max_scroll.max(0.0));
                     if (next - state.procs_state.list_scroll).abs() > 0.1 {
                         state.procs_state.list_scroll = next;
                         request_repaint(hwnd);
                     }
                 } else if layout.dest_panel_rect.contains(pt) {
                     let next = (state.procs_state.dest_scroll + step)
-                        .clamp(0.0, layout.dest_max_scroll);
+                        .clamp(0.0, layout.dest_max_scroll.max(0.0));
                     if (next - state.procs_state.dest_scroll).abs() > 0.1 {
                         state.procs_state.dest_scroll = next;
                         request_repaint(hwnd);
                     }
                 } else if layout.listen_panel_rect.contains(pt) {
                     let next = (state.procs_state.listen_scroll + step)
-                        .clamp(0.0, layout.listen_max_scroll);
+                        .clamp(0.0, layout.listen_max_scroll.max(0.0));
                     if (next - state.procs_state.listen_scroll).abs() > 0.1 {
                         state.procs_state.listen_scroll = next;
                         request_repaint(hwnd);
@@ -1087,15 +1148,15 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
         Tab::Log => {
             if let Some(layout) = &state.last_log_layout {
                 if layout.list_panel_rect.contains(pt) {
-                    let next =
-                        (state.log_state.list_scroll + step).clamp(0.0, layout.list_max_scroll);
+                    let next = (state.log_state.list_scroll + step)
+                        .clamp(0.0, layout.list_max_scroll.max(0.0));
                     if (next - state.log_state.list_scroll).abs() > 0.1 {
                         state.log_state.list_scroll = next;
                         request_repaint(hwnd);
                     }
                 } else if layout.detail_panel_rect.contains(pt) {
                     let next = (state.log_state.detail_scroll + step)
-                        .clamp(0.0, layout.detail_max_scroll);
+                        .clamp(0.0, layout.detail_max_scroll.max(0.0));
                     if (next - state.log_state.detail_scroll).abs() > 0.1 {
                         state.log_state.detail_scroll = next;
                         request_repaint(hwnd);
@@ -1107,7 +1168,7 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
             if let Some(layout) = &state.last_settings_layout {
                 if layout.body_viewport_rect.contains(pt) {
                     let next = (state.settings_state.body_scroll + step)
-                        .clamp(0.0, layout.body_max_scroll);
+                        .clamp(0.0, layout.body_max_scroll.max(0.0));
                     if (next - state.settings_state.body_scroll).abs() > 0.1 {
                         state.settings_state.body_scroll = next;
                         request_repaint(hwnd);
@@ -2136,6 +2197,13 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
         state.client_dip,
     );
 
+    if frame.content_rect.w < 1.0 || frame.content_rect.h < 1.0 {
+        unsafe {
+            let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+        }
+        return;
+    }
+
     match state.active_tab {
         Tab::Connections => {
             let layout = layout_connections_tab(
@@ -2382,7 +2450,27 @@ pub fn fmt_bytes(b: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_bytes;
+    use std::collections::HashMap;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use chrono::NaiveDate;
+
+    use super::{DashboardSceneInput, build_dashboard_scene, fmt_bytes};
+    use crate::config::{SettingsConfig, WhitelistedDestination, WhitelistedProcess};
+    use crate::ipc::protocol::{ConnectionDto, SnapshotDto, WhitelistDto};
+    use crate::logger::{LogEntry, LogEventType};
+    use crate::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
+    use crate::processes::aggregate_processes;
+    use crate::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
+    use crate::strings::{Reason, ReasonKey};
+    use crate::ui::effects::EffectsMode;
+    use crate::ui::layout::frame::{FrameInput, StatusBarData, Tab, layout_frame};
+    use crate::ui::overview::{snapshot_to_beams, snapshot_to_events, snapshot_to_flow};
+    use crate::ui::shapes::{Point, all_shapes_finite};
+    use crate::ui::tabs::connections::{ConnectionsFilterState, count_verdicts};
+    use crate::ui::tabs::log::LogTabState;
+    use crate::ui::tabs::processes::ProcessesTabState;
+    use crate::ui::tabs::settings::SettingsTabState;
 
     #[test]
     fn fmt_bytes_units() {
@@ -2391,5 +2479,332 @@ mod tests {
         assert_eq!(fmt_bytes(1024), "1.0 KB");
         assert_eq!(fmt_bytes(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(fmt_bytes(3 * 1024 * 1024 * 1024), "3.00 GB");
+    }
+
+    fn demo_snapshot_for_stress_test() -> SnapshotDto {
+        let mut connections = Vec::new();
+        for i in 0..30u16 {
+            connections.push(ConnectionDto {
+                key: ConnectionKey {
+                    pid: 1000 + i as u32,
+                    proto: if i % 3 == 0 { Proto::Udp } else { Proto::Tcp },
+                    local_addr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+                    local_port: 50000 + i,
+                    remote_addr: IpAddr::V4(Ipv4Addr::new(203, 0, 113, (i % 250) as u8 + 1)),
+                    remote_port: if i == 0 { 4444 } else { 443 },
+                },
+                process_name: if i == 0 {
+                    "updater_x.exe".into()
+                } else if i % 2 == 0 {
+                    "firefox.exe".into()
+                } else {
+                    "svchost.exe".into()
+                },
+                process_path: Some(r"C:\Users\user\AppData\Local\Temp\updater_x.exe".into()),
+                parent_name: Some("cmd.exe".into()),
+                service_name: (i % 2 == 1).then(|| "Dnscache".into()),
+                signer: if i == 0 {
+                    String::new()
+                } else {
+                    "Microsoft Windows".into()
+                },
+                domain: Some("example.org".into()),
+                direction: if i == 1 {
+                    Direction::Inbound
+                } else {
+                    Direction::Outbound
+                },
+                source: ConnSource::Etw,
+                bytes_sent: 12_000 + i as u64 * 100,
+                bytes_recv: 48_000 + i as u64 * 200,
+                packets_sent: 10,
+                packets_recv: 20,
+                first_seen_unix_ms: 1_797_231_731_000 - (i as u64) * 60_000,
+                first_seen_ms: 1000,
+                last_seen_ms: 2000,
+                closed: false,
+                is_new_destination: i == 2,
+                verdict: if i == 0 {
+                    Verdict::Suspicious
+                } else if i == 1 {
+                    Verdict::Unusual
+                } else {
+                    Verdict::App
+                },
+                score: if i == 0 {
+                    87
+                } else if i == 1 {
+                    45
+                } else {
+                    0
+                },
+                reasons: if i == 0 {
+                    vec![
+                        (Reason::simple(ReasonKey::UnsignedRiskyDir), 40),
+                        (Reason::with_arg(ReasonKey::SuspiciousPort, "4444"), 30),
+                    ]
+                } else {
+                    vec![]
+                },
+            });
+        }
+        let mut by_kind = HashMap::new();
+        by_kind.insert(
+            EventKind::Udp,
+            vec![
+                SecondRateStats {
+                    total: 25,
+                    avg_per_sec: 25.0,
+                    min_per_sec: 15,
+                    max_per_sec: 35,
+                };
+                60
+            ],
+        );
+        let mut process_bytes = HashMap::new();
+        process_bytes.insert(
+            "updater_x.exe".to_string(),
+            ProcessByteSnapshot {
+                minutes: vec![(10_000, 20_000); 60],
+                total_sent: 600_000,
+                total_recv: 1_200_000,
+            },
+        );
+        let origin = std::time::Instant::now();
+        let raw_conns: Vec<_> = connections.iter().map(|c| c.to_connection(origin)).collect();
+        let processes = aggregate_processes(&raw_conns);
+        SnapshotDto {
+            connections,
+            processes,
+            event_rates: EventRateSnapshot {
+                by_kind,
+                lost_per_sec: vec![0; 60],
+            },
+            process_bytes,
+            wfp_active: true,
+            core_ram_bytes: 14_200_000,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn every_tab_and_frame_handles_tiny_sizes_without_panic() {
+        let snap = demo_snapshot_for_stress_test();
+        let flow = snapshot_to_flow(&snap);
+        let beams = snapshot_to_beams(&snap);
+        let events = snapshot_to_events(&snap);
+        let conn_filter = ConnectionsFilterState::default();
+        let conn_counts = count_verdicts(&snap.connections, false, true);
+        let procs_state = ProcessesTabState::default();
+        let log_state = LogTabState {
+            entries: vec![LogEntry {
+                ts: "2026-12-14T14:02:11+07:00".into(),
+                entry_type: LogEventType::Alert,
+                event: "new".into(),
+                verdict: Some("SUS".into()),
+                score: Some(87),
+                direction: Some("OUT".into()),
+                proto: Some("TCP".into()),
+                pid: Some(1000),
+                process: Some("updater_x.exe".into()),
+                path: None,
+                service: None,
+                signer: None,
+                local: None,
+                remote: Some("203.0.113.1:4444".into()),
+                domain: None,
+                source: Some("etw".into()),
+                reasons: vec!["Unsigned in risky folder".into()],
+                message: None,
+            }],
+            truncated: true,
+            loaded: true,
+            ..Default::default()
+        };
+        let settings = SettingsConfig::default();
+        let whitelist = WhitelistDto {
+            processes: vec![WhitelistedProcess {
+                path: r"C:\Apps\Discord.exe".into(),
+                signer: "Discord Inc.".into(),
+            }],
+            destinations: vec![WhitelistedDestination {
+                host: "api.example.org".into(),
+                port: Some(443),
+            }],
+        };
+        let settings_state = SettingsTabState::default();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+
+        let sizes = [
+            (0.0_f32, 0.0_f32),
+            (1.0, 1.0),
+            (50.0, 30.0),
+            (160.0, 120.0),
+            (200.0, 150.0),
+            (300.0, 226.0),
+            (400.0, 230.0),
+            (640.0, 400.0),
+        ];
+
+        for &size in &sizes {
+            let direct_rect = crate::ui::shapes::Rect::new(0.0, 0.0, size.0, size.1);
+            let direct_hover = Some(Point::new(size.0 * 0.5, size.1 * 0.5));
+            let row_refs: Vec<&ConnectionDto> = snap.connections.iter().collect();
+
+            // Direct calls to every tab layout (even when bypassing `layout_frame`) must never panic.
+            let ov_direct = crate::ui::overview::layout_overview_tab(
+                &flow,
+                &beams,
+                &events,
+                direct_rect,
+                direct_rect,
+                size,
+                direct_hover,
+                true,
+                EffectsMode::Full,
+                settings.language,
+            );
+            assert!(all_shapes_finite(&ov_direct.shapes));
+
+            let conn_direct = crate::ui::tabs::connections::layout_connections_tab(
+                &crate::ui::tabs::connections::ConnectionsLayoutInput {
+                    filter: &conn_filter,
+                    counts: conn_counts,
+                    rows: &row_refs,
+                    selected_row_idx: Some(0),
+                    table_scroll: 0.0,
+                    selected: snap.connections.first(),
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    lang: settings.language,
+                    hover: direct_hover,
+                    detail_scroll: 0.0,
+                    draw_search_text: true,
+                },
+                direct_rect,
+                direct_rect,
+                size,
+            );
+            assert!(all_shapes_finite(&conn_direct.shapes));
+
+            let procs_direct = crate::ui::tabs::processes::layout_processes_tab(
+                &crate::ui::tabs::processes::ProcessesLayoutInput {
+                    processes: &snap.processes,
+                    process_bytes: &snap.process_bytes,
+                    state: &procs_state,
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    lang: settings.language,
+                    hover: direct_hover,
+                    draw_search_text: true,
+                },
+                direct_rect,
+                direct_rect,
+                size,
+            );
+            assert!(all_shapes_finite(&procs_direct.shapes));
+
+            let log_direct = crate::ui::tabs::log::layout_log_tab(
+                &crate::ui::tabs::log::LogLayoutInput {
+                    state: &log_state,
+                    retention_days: 30,
+                    today,
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    lang: settings.language,
+                    hover: direct_hover,
+                    draw_search_text: true,
+                },
+                direct_rect,
+                direct_rect,
+                size,
+            );
+            assert!(all_shapes_finite(&log_direct.shapes));
+
+            let settings_direct = crate::ui::tabs::settings::layout_settings_tab(
+                &crate::ui::tabs::settings::SettingsLayoutInput {
+                    settings: &settings,
+                    whitelist: &whitelist,
+                    wfp_active: true,
+                    state: &settings_state,
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    hover: direct_hover,
+                },
+                direct_rect,
+                direct_rect,
+                size,
+            );
+            assert!(all_shapes_finite(&settings_direct.shapes));
+
+            for tab in [
+                Tab::Overview,
+                Tab::Connections,
+                Tab::Processes,
+                Tab::Log,
+                Tab::Settings,
+            ] {
+                let frame = layout_frame(
+                    &FrameInput {
+                        active_tab: tab,
+                        dark_theme: true,
+                        effects: EffectsMode::Full,
+                        lang: settings.language,
+                        paused: false,
+                        status: StatusBarData::default(),
+                        hover: direct_hover,
+                    },
+                    size,
+                );
+                assert!(
+                    all_shapes_finite(&frame.shapes),
+                    "frame emitted non-finite shape at {size:?} for {tab:?}"
+                );
+
+                let scene = build_dashboard_scene(
+                    &DashboardSceneInput {
+                        snapshot: &snap,
+                        flow: &flow,
+                        beams: &beams,
+                        events: &events,
+                        active_tab: tab,
+                        dark_theme: true,
+                        effects: EffectsMode::Full,
+                        paused: false,
+                        disconnected: false,
+                        hover: direct_hover,
+                        conn_filter: &conn_filter,
+                        conn_counts,
+                        conn_filtered_indices: None,
+                        selected_conn: snap.connections.first(),
+                        selected_conn_row_idx: Some(0),
+                        conn_table_scroll: 0.0,
+                        conn_detail_scroll: 0.0,
+                        procs_state: &procs_state,
+                        log_state: &log_state,
+                        log_retention_days: 30,
+                        today,
+                        settings: &settings,
+                        whitelist: &whitelist,
+                        settings_state: &settings_state,
+                        draw_offscreen_table: true,
+                    },
+                    size,
+                );
+                assert!(
+                    all_shapes_finite(&scene.shapes),
+                    "scene emitted non-finite shape at {size:?} for {tab:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn min_window_track_size_scales_with_dpi() {
+        assert_eq!(super::min_window_track_size(96), (960, 600));
+        assert_eq!(super::min_window_track_size(144), (1440, 900));
+        assert_eq!(super::min_window_track_size(192), (1920, 1200));
+        // Below 96 DPI clamps cleanly to 96 DPI baseline.
+        assert_eq!(super::min_window_track_size(0), (960, 600));
     }
 }
