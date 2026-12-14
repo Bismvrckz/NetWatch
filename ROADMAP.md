@@ -4,8 +4,12 @@ Status: M1–M8 dari README selesai (lihat REPORT.md). Roadmap ini lanjutan: tam
 `design/mockup/index.html` + data backend yang dibutuhkan mockup itu.
 
 Keputusan yang sudah final (jangan diubah tanpa tanya pemilik):
-- **Windows saja dulu.** UI = Win32 (tabel ListView native, input, tray) + **Direct2D** untuk visual Overview.
-  Tauri/WebView2 ditolak (RAM). Direct2D dilepas saat jendela disembunyikan → RAM di tray tetap ~15 MB.
+- **Windows saja dulu.** UI = Win32 (tabel ListView native, input) + **Direct2D** untuk visual Overview.
+  Tauri/WebView2 ditolak (RAM).
+- **Dua proses (opsi C, diputuskan setelah R1):** proses **core** (capture, aggregator, logger, tray, notifikasi;
+  **tanpa Direct2D**) jalan terus ~15 MB. Jendela dashboard = proses **UI** terpisah (exe yang sama, `--ui`),
+  dijalankan dari tray dan **keluar saat jendela ditutup**. Alasan: driver GPU (mis. `nvwgf2umx.dll`) yang dimuat
+  Direct2D menahan ~30 MB walau semua objek D2D dilepas; hanya proses keluar yang membebaskannya.
 - **Siap dipindah OS nanti:** logika layout grafik dipisah dari kode gambar (layout → daftar bentuk → backend
   Direct2D), dan capture dibungkus di balik satu trait.
 - **Teks UI bahasa Inggris**, nanti ada switch bahasa di Settings.
@@ -61,8 +65,11 @@ Referensi bentuk data: fungsi JS di `design/mockup/index.html` (cari `alerts`, `
 
 | ID | Siapa | Task | Butuh | Selesai kalau |
 |---|---|---|---|---|
-| R1 | C ⛔ | **Prototipe:** satu grafik events/s (gaya "glow bundles") digambar Direct2D di jendela sekarang. Ukur RAM: jendela terbuka, disembunyikan, di tray. | A1 | ⛔ Prototipe & angka RAM tertulis di bawah (`examples/d2d_proto.rs`, `design/r1-proto.png`); menunggu pemilik setuju lanjut. |
-| R2 | C | Modul `ui/d2d.rs`: factory, render target, DirectWrite (font), resource hilang (device lost), **lepas semua saat jendela disembunyikan**. | R1 | Buka/tutup jendela 20× → RAM kembali ke angka tray. |
+| R1 | G ☑ | **Prototipe:** satu grafik events/s (gaya "glow bundles") digambar Direct2D. Ukur RAM. | A1 | ☑ `examples/d2d_proto.rs`, `design/r1-proto.png`, angka di bawah. Pemilik pilih **opsi C** (dua proses). |
+| I1 | G | **Protokol IPC (Rust murni).** `src/ipc/protocol.rs`: enum pesan core→UI (`Snapshot` tiap 1 dtk: koneksi, `event_rates`, `process_bytes`, statistik capture; `Alert`; `LogResult`) dan UI→core (`TrustProcess`, `TrustDestination`, `Pause`, `Clear`, `SetSettings`, `ReadLog{days,types,query}`, `Bye`). Bingkai = panjang `u32` little-endian + JSON (`serde_json`, sudah ada). Tolak bingkai > 16 MB / JSON rusak tanpa panic. Tipe yang memakai `Instant` diganti angka (ms sejak start) di sisi pesan. | A2 | Test: roundtrip tiap pesan; bingkai kepotong/terlalu besar/JSON rusak → error, bukan panic. |
+| I2 | G | **Named pipe.** `src/ipc/pipe.rs`: server (core) + client (UI), blocking di thread sendiri. Nama `\\.\pipe\netwatch-<session id>`. Keamanan: DACL hanya SYSTEM + Administrators (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, dan server cek `GetNamedPipeClientProcessId` = PID proses UI yang dia jalankan. Satu client sekaligus; client putus → server kembali menunggu. | I1 | Test (tanpa admin: test boleh pakai DACL user saat ini lewat parameter): client kirim/terima pesan; client kedua ditolak; server tetap hidup setelah client putus. |
+| S1 | C | **Pisah proses.** Core: tanpa jendela utama (cukup message-only window untuk tray), jalankan pipe server, menu tray "Open" / double-click → spawn `netwatch.exe --ui` (kalau UI sudah jalan → fokuskan saja). UI: jendela sekarang dipindah ke mode `--ui`, ambil data dari pipe, kirim perintah lewat pipe, **exit saat jendela ditutup**. Core mati → UI tampilkan "Disconnected". UI crash → core tidak terpengaruh. | I2 | Buka/tutup UI 20× → RAM core tetap ≤ 20 MB; semua fitur jendela lama tetap jalan. |
+| R2 | C | Modul `ui/d2d.rs` (hanya di proses UI): factory, render target, DirectWrite (font), device lost (`D2DERR_RECREATE_TARGET`). Ambil dari kode R1. | S1 | Jendela UI menggambar grafik R1 dengan data asli dari pipe. |
 | R3 | C+G | **Lapisan bentuk (portable):** `ui/shapes.rs` (`Shape::Line/Curve/Rect/Text/Glow`) + backend Direct2D. Fungsi layout grafik = Rust murni → **G** bisa port layout dari JS mockup (beams, bundles, ribbon) ke fungsi yang mengembalikan `Vec<Shape>`, dengan test. **C** mengerjakan backend gambarnya. | R2 | Test layout (G): jumlah serat = f(koneksi), titik ujung = f(skor). Gambar sama dengan mockup (C, dicek pemilik). |
 | R4 | C | Kerangka jendela baru: top bar (logo NETWATCH, tab, ikon), ganti tab, DPI, tema gelap/terang, background kaca (Mica/Acrylic DWM) + mata blur di belakang. | R2 | Bisa pindah 5 view (kosong dulu); DPI 100/150% rapi. |
 
@@ -120,7 +127,7 @@ Teknologi gambar: `ID2D1Factory` + `ID2D1HwndRenderTarget` di-cast ke `ID2D1Devi
 | ID | Siapa | Task | Butuh |
 |---|---|---|---|
 | P1 | G | Notifikasi toast Windows untuk Sus / events lost, hormati quiet hours (logika jadwal + test). | B7 |
-| P2 | C | Uji performa: RAM/CPU idle di tray, jendela terbuka, 1000 koneksi/menit. Target: tray ≤ 20 MB, CPU idle < 1%. | V1–V5 |
+| P2 | C | Uji performa: RAM/CPU idle di tray, jendela terbuka (proses UI terpisah), RAM core setelah UI dibuka-tutup, 1000 koneksi/menit. Target: tray ≤ 20 MB, CPU idle < 1%. | V1–V5 |
 | P3 | U | Jalankan ulang acceptance test + uji pemakaian sehari-hari. | P2 |
 | P4 | G | README akhir (bahasa Inggris) + screenshot + batasan jujur (bagian 4.7 README). | P3 |
 | P5 | U ⛔ | Putuskan distribusi: zip portable / installer, code signing (berbayar). | P3 |
@@ -134,8 +141,9 @@ A1 ─ A2 ─┬─ B1 ─ B2 ─ B3 ─ B4 ─┐    (Gemini, branch gemini/*; 
          │                     ├─ B9
          ├─ B5 ─ B6 ───────────┤
          ├─ B7 ────────────────┘
-         └─ R1 ─ R2 ─ R3 ─ R4 ─ V1…V5 ─ P2 ─ P3 ─ P4   (Claude, src/ui/*)
-                              └─ B8 (setelah R4)
+         ├─ R1 ☑
+         └─ I1 ─ I2 ─ S1 ─ R2 ─ R3 ─ R4 ─ V1…V5 ─ P2 ─ P3 ─ P4   (I1, I2 = Gemini; S1, R*, V* = Claude)
+                                         └─ B8 (setelah R4)
 ```
 
 Fase B (Gemini) dan Fase R (Claude) jalan bersamaan: B menyentuh `src/*.rs` non-UI, R menyentuh `src/ui/*`.
