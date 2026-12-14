@@ -55,7 +55,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE,
     WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE,
-    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    WM_SIZE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
 use crate::config::{SettingsConfig, ThemeSetting, sanitize_settings};
@@ -64,6 +65,10 @@ use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use crate::model::{ConnectionKey, Verdict};
 use crate::ui::d2d::D2dRenderer;
 use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
+use crate::ui::effects::{
+    EffectsMode, choose_effects, is_remote_session, register_wts_session_notification,
+    unregister_wts_session_notification,
+};
 use crate::ui::layout::beams::BeamsData;
 use crate::ui::layout::events::EventsData;
 use crate::ui::layout::flow::FlowData;
@@ -134,6 +139,7 @@ pub struct DashboardSceneInput<'a> {
     pub events: &'a EventsData,
     pub active_tab: Tab,
     pub dark_theme: bool,
+    pub effects: EffectsMode,
     pub paused: bool,
     pub disconnected: bool,
     pub hover: Option<Point>,
@@ -179,6 +185,7 @@ pub fn build_dashboard_scene(
         &FrameInput {
             active_tab: input.active_tab,
             dark_theme: input.dark_theme,
+            effects: input.effects,
             paused: input.paused,
             status,
             hover: input.hover,
@@ -207,6 +214,7 @@ pub fn build_dashboard_scene(
                 size_dip,
                 input.hover,
                 input.dark_theme,
+                input.effects,
             );
             overview_hover = ov.hover_sig;
             has_strand_hover = ov.beams_layout.hovered_strand.is_some();
@@ -238,6 +246,7 @@ pub fn build_dashboard_scene(
                     total_filtered_rows: row_count,
                     selected: selected_for_panel,
                     dark_theme: input.dark_theme,
+                    effects: input.effects,
                     hover: input.hover,
                     detail_scroll: input.conn_detail_scroll,
                     draw_search_text: input.draw_offscreen_table,
@@ -275,6 +284,7 @@ pub fn build_dashboard_scene(
                     process_bytes: &input.snapshot.process_bytes,
                     state: input.procs_state,
                     dark_theme: input.dark_theme,
+                    effects: input.effects,
                     hover: input.hover,
                     draw_search_text: input.draw_offscreen_table,
                 },
@@ -295,6 +305,7 @@ pub fn build_dashboard_scene(
                     retention_days: input.log_retention_days,
                     today: input.today,
                     dark_theme: input.dark_theme,
+                    effects: input.effects,
                     hover: input.hover,
                     draw_search_text: input.draw_offscreen_table,
                 },
@@ -316,6 +327,7 @@ pub fn build_dashboard_scene(
                     wfp_active: input.snapshot.wfp_active,
                     state: input.settings_state,
                     dark_theme: input.dark_theme,
+                    effects: input.effects,
                     hover: input.hover,
                 },
                 frame.content_rect,
@@ -370,6 +382,10 @@ struct WindowState {
     active_tab: Tab,
     paused: bool,
     theme_mode: ThemeMode,
+    remote_session: bool,
+    hw_d2d_ok: bool,
+    effects_mode: EffectsMode,
+    wts_registered: bool,
     pal: Palette,
     edit_bg_brush: HBRUSH,
     dpi: u32,
@@ -414,6 +430,17 @@ impl WindowState {
 
     fn is_dark(&self) -> bool {
         self.theme_mode.is_dark()
+    }
+
+    fn recompute_effects(&mut self) -> bool {
+        let next = choose_effects(
+            self.settings.dashboard_effects,
+            self.remote_session,
+            self.hw_d2d_ok,
+        );
+        let changed = next != self.effects_mode;
+        self.effects_mode = next;
+        changed
     }
 
     fn selected_connection(&self) -> Option<(usize, &ConnectionDto)> {
@@ -498,6 +525,10 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             active_tab: Tab::Overview,
             paused: false,
             theme_mode,
+            remote_session: is_remote_session(),
+            hw_d2d_ok: false,
+            effects_mode: EffectsMode::Full,
+            wts_registered: false,
             pal: theme::palette(theme_mode.is_dark()),
             edit_bg_brush: HBRUSH::default(),
             dpi: 96,
@@ -598,9 +629,13 @@ unsafe extern "system" fn wnd_proc(
             d2d.set_dpi(state.dpi as f32);
             d2d.set_clear_color(frame_colors(state.is_dark()).bg);
             if d2d.attach(hwnd).is_ok() {
+                state.hw_d2d_ok = d2d.is_hardware_accelerated();
                 state.renderer = Some(d2d);
             }
         }
+        state.remote_session = is_remote_session();
+        state.recompute_effects();
+        state.wts_registered = register_wts_session_notification(hwnd);
 
         unsafe {
             init_listview(hwnd, state);
@@ -686,6 +721,17 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_WTSSESSION_CHANGE => {
+            // Re-evaluate Auto effects mode when RDP connects/disconnects.
+            state.remote_session = is_remote_session();
+            if let Some(d2d) = state.renderer.as_ref() {
+                state.hw_d2d_ok = d2d.is_hardware_accelerated();
+            }
+            if state.recompute_effects() {
+                request_repaint(hwnd);
+            }
+            LRESULT(0)
         }
         WM_MOUSEMOVE => {
             if !state.tracking_mouse {
@@ -962,6 +1008,10 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            if state.wts_registered {
+                unregister_wts_session_notification(hwnd);
+                state.wts_registered = false;
+            }
             state.renderer.take();
             unsafe {
                 let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
@@ -1004,6 +1054,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         events: &state.events_data,
         active_tab: state.active_tab,
         dark_theme: dark,
+        effects: state.effects_mode,
         paused: state.paused,
         disconnected: state.disconnected,
         hover: state.hover_pos,
@@ -1041,7 +1092,15 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         d2d.set_clear_color(frame_colors(dark).bg);
         if d2d.draw(&scene.shapes).is_err() {
             // Re-attach cleanly if a transient target error occurred.
-            let _ = d2d.attach(hwnd);
+            if d2d.attach(hwnd).is_ok() {
+                let hw = d2d.is_hardware_accelerated();
+                if hw != state.hw_d2d_ok {
+                    state.hw_d2d_ok = hw;
+                    if state.recompute_effects() {
+                        request_repaint(hwnd);
+                    }
+                }
+            }
         }
     }
 }
@@ -1148,6 +1207,7 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                     state.client_dip,
                     Some(pt),
                     state.is_dark(),
+                    state.effects_mode,
                 );
                 if ov.hover_sig != state.last_overview_hover
                     || ov.beams_layout.hovered_strand.is_some()
@@ -1716,6 +1776,7 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
         SettingsHit::Effects(eff) => {
             if state.settings.dashboard_effects != eff {
                 state.settings.dashboard_effects = eff;
+                state.recompute_effects();
                 push_settings_to_core(hwnd, state);
                 request_repaint(hwnd);
             }
@@ -1867,6 +1928,9 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
             ThemeSetting::System => ThemeMode::System,
         };
         state.settings = cfg;
+        if state.recompute_effects() {
+            need_repaint = true;
+        }
         if new_mode != state.theme_mode {
             state.theme_mode = new_mode;
             apply_theme(hwnd, state);
@@ -2040,6 +2104,7 @@ fn sync_listview_geometry(_hwnd: HWND, state: &mut WindowState) {
         &FrameInput {
             active_tab: state.active_tab,
             dark_theme: state.is_dark(),
+            effects: state.effects_mode,
             paused: state.paused,
             status: snapshot_to_status(&state.last_snapshot, state.disconnected),
             hover: None,
@@ -2057,6 +2122,7 @@ fn sync_listview_geometry(_hwnd: HWND, state: &mut WindowState) {
                     total_filtered_rows: state.rows.len(),
                     selected: sel_conn.as_ref(),
                     dark_theme: state.is_dark(),
+                    effects: state.effects_mode,
                     hover: None,
                     detail_scroll: state.conn_detail_scroll,
                     draw_search_text: false,
@@ -2099,6 +2165,7 @@ fn sync_listview_geometry(_hwnd: HWND, state: &mut WindowState) {
                     process_bytes: &state.last_snapshot.process_bytes,
                     state: &state.procs_state,
                     dark_theme: state.is_dark(),
+                    effects: state.effects_mode,
                     hover: None,
                     draw_search_text: false,
                 },
@@ -2131,6 +2198,7 @@ fn sync_listview_geometry(_hwnd: HWND, state: &mut WindowState) {
                     retention_days: state.settings.log_retention_days,
                     today: Local::now().date_naive(),
                     dark_theme: state.is_dark(),
+                    effects: state.effects_mode,
                     hover: None,
                     draw_search_text: false,
                 },

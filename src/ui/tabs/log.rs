@@ -7,6 +7,7 @@
 use chrono::{DateTime, Local, NaiveDate};
 
 use crate::logger::{LogEntry, LogEventType, MAX_LOG_RESULTS};
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
@@ -157,6 +158,7 @@ pub struct LogLayoutInput<'a> {
     pub retention_days: u64,
     pub today: NaiveDate,
     pub dark_theme: bool,
+    pub effects: EffectsMode,
     pub hover: Option<Point>,
     pub draw_search_text: bool,
 }
@@ -586,6 +588,7 @@ pub fn layout_log_tab(
         eye_rect,
         window_size,
         input.dark_theme,
+        input.effects,
     );
     push_glass_panel(
         &mut shapes,
@@ -594,6 +597,7 @@ pub fn layout_log_tab(
         eye_rect,
         window_size,
         input.dark_theme,
+        input.effects,
     );
 
     // ------------------------------------------------------------------------
@@ -1192,6 +1196,7 @@ mod tests {
             &FrameInput {
                 active_tab: Tab::Log,
                 dark_theme: true,
+                effects: EffectsMode::Full,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,
@@ -1204,6 +1209,7 @@ mod tests {
                 retention_days: 30,
                 today,
                 dark_theme: true,
+                effects: EffectsMode::Full,
                 hover: None,
                 draw_search_text: true,
             },

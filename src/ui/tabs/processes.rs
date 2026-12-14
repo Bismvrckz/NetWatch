@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use crate::model::Verdict;
 use crate::processes::{DestinationSummary, ListeningPortInfo, ProcessSummary};
 use crate::stats::ProcessByteSnapshot;
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::layout::proc_traffic::{
-    ProcTrafficData, ProcTrafficHover, layout_proc_traffic,
+    ProcTrafficData, ProcTrafficHover, layout_proc_traffic_with_effects,
 };
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
@@ -55,6 +56,7 @@ pub struct ProcessesLayoutInput<'a> {
     pub process_bytes: &'a HashMap<String, ProcessByteSnapshot>,
     pub state: &'a ProcessesTabState,
     pub dark_theme: bool,
+    pub effects: EffectsMode,
     pub hover: Option<Point>,
     /// When `true` (offscreen PNG export), draws the search box placeholder/query text.
     pub draw_search_text: bool,
@@ -198,7 +200,15 @@ pub fn layout_processes_tab(
         dest_panel_rect,
         listen_panel_rect,
     ] {
-        push_glass_panel(&mut shapes, panel, 14.0, eye_rect, window_size, input.dark_theme);
+        push_glass_panel(
+            &mut shapes,
+            panel,
+            14.0,
+            eye_rect,
+            window_size,
+            input.dark_theme,
+            input.effects,
+        );
     }
 
     // ------------------------------------------------------------------------
@@ -240,6 +250,7 @@ pub fn layout_processes_tab(
         input.process_bytes,
         input.hover,
         input.dark_theme,
+        input.effects,
         &c,
     );
 
@@ -764,6 +775,7 @@ fn push_identity_header(
     shapes.push(Shape::PopClip);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_traffic_chart_panel(
     shapes: &mut Vec<Shape>,
     panel: Rect,
@@ -771,6 +783,7 @@ fn push_traffic_chart_panel(
     process_bytes: &HashMap<String, ProcessByteSnapshot>,
     hover: Option<Point>,
     dark_theme: bool,
+    effects: EffectsMode,
     c: &FrameColors,
 ) -> (Rect, Option<usize>) {
     let pad_x = 18.0;
@@ -839,7 +852,12 @@ fn push_traffic_chart_panel(
         }
     });
 
-    let mut chart_layout = layout_proc_traffic(&data, (chart_rect.w, chart_rect.h), local_hover);
+    let mut chart_layout = layout_proc_traffic_with_effects(
+        &data,
+        (chart_rect.w, chart_rect.h),
+        local_hover,
+        effects,
+    );
     if let Some(info) = &chart_layout.hovered {
         push_traffic_tooltip(&mut chart_layout.shapes, info, (chart_rect.w, chart_rect.h));
     }
@@ -1363,6 +1381,7 @@ mod tests {
             &FrameInput {
                 active_tab: Tab::Processes,
                 dark_theme: true,
+                effects: EffectsMode::Full,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,
@@ -1376,6 +1395,7 @@ mod tests {
                 process_bytes: &bytes_map,
                 state: &state,
                 dark_theme: true,
+                effects: EffectsMode::Full,
                 hover: None,
                 draw_search_text: true,
             },

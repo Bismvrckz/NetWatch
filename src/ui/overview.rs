@@ -11,15 +11,16 @@ use chrono::{DateTime, Local};
 
 use crate::ipc::protocol::{ConnectionDto, SnapshotDto};
 use crate::model::{Direction, Verdict};
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::beams::{
     AlertBeam, BeamVerdict, BeamsData, BeamsLayout, ProcessStrand, StrandHoverInfo,
-    layout_beam_hover_card, layout_beams,
+    layout_beam_hover_card, layout_beams_with_effects,
 };
 use crate::ui::layout::events::{
-    ChartMark, EventsData, EventsHoverInfo, layout_events,
+    ChartMark, EventsData, EventsHoverInfo, layout_events_with_effects,
 };
 use crate::ui::layout::flow::{
-    FlowData, FlowDestination, FlowHover, FlowProcess, FlowSeverity, layout_flow,
+    FlowData, FlowDestination, FlowHover, FlowProcess, FlowSeverity, layout_flow_with_effects,
 };
 use crate::ui::layout::frame::{StatusBarData, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
@@ -596,6 +597,7 @@ pub fn layout_overview_tab(
     window_size: (f32, f32),
     hover: Option<Point>,
     dark_theme: bool,
+    effects: EffectsMode,
 ) -> OverviewRenderResult {
     let panels = overview_panels(content_rect);
     let c = frame_colors(dark_theme);
@@ -611,12 +613,14 @@ pub fn layout_overview_tab(
         eye_rect,
         window_size,
         dark_theme,
+        effects,
     );
     let flow_hover = hover.and_then(|p| local_point(p, panels.flow_panel));
-    let mut flow_layout = layout_flow(
+    let mut flow_layout = layout_flow_with_effects(
         flow_data,
         (panels.flow_panel.w, panels.flow_panel.h),
         flow_hover,
+        effects,
     );
     if !dark_theme {
         remap_shapes_for_light_theme(&mut flow_layout.shapes);
@@ -634,6 +638,7 @@ pub fn layout_overview_tab(
         eye_rect,
         window_size,
         dark_theme,
+        effects,
     );
     shapes.push(Shape::Text {
         pos: Point::new(panels.beams_panel.x + 18.0, panels.beams_panel.y + 24.0),
@@ -652,7 +657,12 @@ pub fn layout_overview_tab(
         (panels.beams_panel.h - 46.0).max(40.0),
     );
     let beams_hover = hover.and_then(|p| local_point(p, beams_inner));
-    let beams_layout = layout_beams(beams_data, (beams_inner.w, beams_inner.h), beams_hover);
+    let beams_layout = layout_beams_with_effects(
+        beams_data,
+        (beams_inner.w, beams_inner.h),
+        beams_hover,
+        effects,
+    );
 
     let mut beam_shapes = beams_layout.shapes.clone();
     if let Some(card) = &beams_layout.hover_card {
@@ -677,6 +687,7 @@ pub fn layout_overview_tab(
         eye_rect,
         window_size,
         dark_theme,
+        effects,
     );
     shapes.push(Shape::Text {
         pos: Point::new(panels.events_panel.x + 18.0, panels.events_panel.y + 24.0),
@@ -694,8 +705,12 @@ pub fn layout_overview_tab(
         (panels.events_panel.h - 32.0).max(40.0),
     );
     let events_hover = hover.and_then(|p| local_point(p, events_inner));
-    let mut events_layout =
-        layout_events(events_data, (events_inner.w, events_inner.h), events_hover);
+    let mut events_layout = layout_events_with_effects(
+        events_data,
+        (events_inner.w, events_inner.h),
+        events_hover,
+        effects,
+    );
     if let Some(info) = &events_layout.hovered {
         push_events_tooltip(&mut events_layout.shapes, info, (events_inner.w, events_inner.h));
     }
@@ -1199,6 +1214,7 @@ mod tests {
                 &FrameInput {
                     active_tab: Tab::Overview,
                     dark_theme: dark,
+                    effects: EffectsMode::Full,
                     paused: false,
                     status: snapshot_to_status(&snap, false),
                     hover: None,
@@ -1214,9 +1230,98 @@ mod tests {
                 (1440.0, 900.0),
                 None,
                 dark,
+                EffectsMode::Full,
             );
             assert!(all_shapes_finite(&res.shapes));
             assert!(!res.shapes.is_empty());
         }
+    }
+
+    #[test]
+    fn overview_simple_mode_drops_blur_additive_glow_eye_and_reduces_fibres() {
+        let snap = sample_snapshot();
+        let flow = snapshot_to_flow(&snap);
+        let beams = snapshot_to_beams(&snap);
+        let events = snapshot_to_events(&snap);
+
+        let full_frame = layout_frame(
+            &FrameInput {
+                active_tab: Tab::Overview,
+                dark_theme: true,
+                effects: EffectsMode::Full,
+                paused: false,
+                status: snapshot_to_status(&snap, false),
+                hover: None,
+            },
+            (1440.0, 900.0),
+        );
+        let full = layout_overview_tab(
+            &flow,
+            &beams,
+            &events,
+            full_frame.content_rect,
+            full_frame.eye_rect,
+            (1440.0, 900.0),
+            None,
+            true,
+            EffectsMode::Full,
+        );
+
+        let simple_frame = layout_frame(
+            &FrameInput {
+                active_tab: Tab::Overview,
+                dark_theme: true,
+                effects: EffectsMode::Simple,
+                paused: false,
+                status: snapshot_to_status(&snap, false),
+                hover: None,
+            },
+            (1440.0, 900.0),
+        );
+        let simple = layout_overview_tab(
+            &flow,
+            &beams,
+            &events,
+            simple_frame.content_rect,
+            simple_frame.eye_rect,
+            (1440.0, 900.0),
+            None,
+            true,
+            EffectsMode::Simple,
+        );
+
+        assert!(all_shapes_finite(&simple.shapes));
+        assert!(!simple.shapes.iter().any(|s| matches!(
+            s,
+            Shape::Image { blur_sigma, .. } if *blur_sigma > 0.0
+        )));
+        assert!(!simple.shapes.iter().any(|s| matches!(
+            s,
+            Shape::Image { asset: crate::ui::shapes::ImageAsset::EyeBg, .. }
+        )));
+        assert!(!simple.shapes.iter().any(|s| matches!(
+            s,
+            Shape::Path { blend: BlendMode::Additive, .. }
+                | Shape::Polyline { blend: BlendMode::Additive, .. }
+                | Shape::Circle { blend: BlendMode::Additive, .. }
+        )));
+        assert!(!simple.shapes.iter().any(|s| matches!(
+            s,
+            Shape::Path { stroke: Some(Stroke { glow_halo: true, .. }), .. }
+                | Shape::RoundRect { stroke: Some(Stroke { glow_halo: true, .. }), .. }
+        )));
+
+        let count_paths = |shapes: &[Shape]| {
+            shapes
+                .iter()
+                .filter(|s| matches!(s, Shape::Path { .. }))
+                .count()
+        };
+        assert!(
+            count_paths(&simple.shapes) < count_paths(&full.shapes),
+            "Simple mode should emit fewer fibre paths than Full ({} vs {})",
+            count_paths(&simple.shapes),
+            count_paths(&full.shapes)
+        );
     }
 }

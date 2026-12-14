@@ -6,6 +6,7 @@
 
 use crate::config::{DashboardEffects, LanguageSetting, SettingsConfig, ThemeSetting};
 use crate::ipc::protocol::WhitelistDto;
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{BlendMode, DashKind, FontWeight, Point, Rect, Shape, TextAlign};
 use crate::ui::tabs::{
@@ -107,6 +108,7 @@ pub struct SettingsLayoutInput<'a> {
     pub wfp_active: bool,
     pub state: &'a SettingsTabState,
     pub dark_theme: bool,
+    pub effects: EffectsMode,
     pub hover: Option<Point>,
 }
 
@@ -174,6 +176,7 @@ pub fn layout_settings_tab(
         eye_rect,
         window_size,
         input.dark_theme,
+        input.effects,
     );
     push_section_header(
         &mut shapes,
@@ -276,7 +279,15 @@ pub fn layout_settings_tab(
 
     for rect in card_rects {
         if rect.y + rect.h >= body_viewport_rect.y && rect.y <= body_viewport_rect.y + body_viewport_rect.h {
-            push_glass_panel(&mut shapes, rect, 14.0, eye_rect, window_size, input.dark_theme);
+            push_glass_panel(
+                &mut shapes,
+                rect,
+                14.0,
+                eye_rect,
+                window_size,
+                input.dark_theme,
+                input.effects,
+            );
         }
     }
 
@@ -1109,6 +1120,7 @@ mod tests {
             &FrameInput {
                 active_tab: Tab::Settings,
                 dark_theme: true,
+                effects: EffectsMode::Full,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,
@@ -1122,6 +1134,7 @@ mod tests {
                 wfp_active: true,
                 state: &state,
                 dark_theme: true,
+                effects: EffectsMode::Full,
                 hover: None,
             },
             frame.content_rect,

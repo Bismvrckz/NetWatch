@@ -11,6 +11,7 @@
 
 use crate::ipc::protocol::ConnectionDto;
 use crate::model::{ConnSource, Direction, Proto, Verdict};
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, Point, Rect, Shape, TextAlign,
@@ -111,6 +112,7 @@ pub struct ConnectionsLayoutInput<'a> {
     pub total_filtered_rows: usize,
     pub selected: Option<&'a ConnectionDto>,
     pub dark_theme: bool,
+    pub effects: EffectsMode,
     pub hover: Option<Point>,
     pub detail_scroll: f32,
     /// When `true` (offscreen PNG export), renders the search box placeholder/query text with D2D.
@@ -565,6 +567,7 @@ pub fn layout_connections_tab(
         eye_rect,
         window_size,
         input.dark_theme,
+        input.effects,
     );
     push_glass_panel(
         &mut shapes,
@@ -573,6 +576,7 @@ pub fn layout_connections_tab(
         eye_rect,
         window_size,
         input.dark_theme,
+        input.effects,
     );
 
     // ------------------------------------------------------------------------
@@ -1363,6 +1367,7 @@ mod tests {
             &FrameInput {
                 active_tab: Tab::Connections,
                 dark_theme: true,
+                effects: EffectsMode::Full,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,
@@ -1392,6 +1397,7 @@ mod tests {
                 total_filtered_rows: 76,
                 selected: Some(&sel),
                 dark_theme: true,
+                effects: EffectsMode::Full,
                 hover: None,
                 detail_scroll: 0.0,
                 draw_search_text: true,

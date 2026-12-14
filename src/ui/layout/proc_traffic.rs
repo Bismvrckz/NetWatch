@@ -7,6 +7,7 @@
 //!   area fill (`0.32 -> 0.0` alpha) under a glowing 1.3 px line.
 
 use crate::stats::ProcessByteSnapshot;
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::{format_bytes_short, sanitize_f32};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, PathSegment, Point, Rect, Shape,
@@ -61,6 +62,16 @@ pub fn layout_proc_traffic(
     data: &ProcTrafficData,
     size: (f32, f32),
     hover: Option<Point>,
+) -> ProcTrafficLayout {
+    layout_proc_traffic_with_effects(data, size, hover, EffectsMode::Full)
+}
+
+/// Same as [`layout_proc_traffic`], disabling stroke glow halo in [`EffectsMode::Simple`].
+pub fn layout_proc_traffic_with_effects(
+    data: &ProcTrafficData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    effects: EffectsMode,
 ) -> ProcTrafficLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     if w < 64.0 || h < 44.0 {
@@ -164,8 +175,8 @@ pub fn layout_proc_traffic(
             .map(|(i, &(sent, _))| Point::new(x_at(i), y_at(sent as f32)))
             .collect();
 
-        push_area_and_line(&mut shapes, &recv_pts, RECV_BLUE, y0, y1);
-        push_area_and_line(&mut shapes, &sent_pts, SENT_ORANGE, y0, y1);
+        push_area_and_line(&mut shapes, &recv_pts, RECV_BLUE, y0, y1, effects);
+        push_area_and_line(&mut shapes, &sent_pts, SENT_ORANGE, y0, y1, effects);
     }
 
     // Hover crosshair + highlight dots.
@@ -197,7 +208,14 @@ pub fn layout_proc_traffic(
     }
 }
 
-fn push_area_and_line(shapes: &mut Vec<Shape>, pts: &[Point], color: Color, y0: f32, y1: f32) {
+fn push_area_and_line(
+    shapes: &mut Vec<Shape>,
+    pts: &[Point],
+    color: Color,
+    y0: f32,
+    y1: f32,
+    effects: EffectsMode,
+) {
     if pts.len() < 2 {
         return;
     }
@@ -229,10 +247,14 @@ fn push_area_and_line(shapes: &mut Vec<Shape>, pts: &[Point], color: Color, y0: 
         blend: BlendMode::Normal,
     });
 
-    // Crisp glowing line along the data points.
+    // Crisp line along the data points (glowing halo in Full mode, solid in Simple mode).
     shapes.push(Shape::Polyline {
         points: pts.to_vec(),
-        stroke: Stroke::glow(color, 1.3),
+        stroke: if effects.is_simple() {
+            Stroke::solid(color, 1.3)
+        } else {
+            Stroke::glow(color, 1.3)
+        },
         blend: BlendMode::Normal,
     });
 }

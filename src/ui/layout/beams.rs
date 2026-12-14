@@ -9,6 +9,7 @@
 //! - Hover: hovering a beam highlights it, dims other beams, and fills `hover_card` data;
 //!   hovering the top ribbon highlights the nearest process strand.
 
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::{Lcg, sanitize_f32};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, PathSegment, Point, Rect, Shape,
@@ -142,8 +143,19 @@ const RIBBON_BLUE: Color = Color::rgb8(127, 211, 255);
 /// Fibre count formula from the mockup: `round(10 + min(conns, 40) * 1.3)`.
 /// Capping `conns` at 40 keeps huge bursts visually readable without saturating GPU fill.
 pub fn beam_fibre_count(conns: u32) -> usize {
-    let capped = conns.min(40) as f32;
-    (10.0 + capped * 1.3).round() as usize
+    beam_fibre_count_for_mode(conns, EffectsMode::Full)
+}
+
+/// Fibre count adjusted for [`EffectsMode`]: `Simple` uses far fewer fibres (3..=6) to keep
+/// software rasterization (WARP) and Remote Desktop frames crisp and fast.
+pub fn beam_fibre_count_for_mode(conns: u32, effects: EffectsMode) -> usize {
+    if effects.is_simple() {
+        let extra = (conns.min(30) / 10) as usize;
+        3 + extra
+    } else {
+        let capped = conns.min(40) as f32;
+        (10.0 + capped * 1.3).round() as usize
+    }
 }
 
 /// Internal geometry matching `design/mockup/index.html` line 261 when `size = (526, 756)`.
@@ -258,6 +270,16 @@ struct ComputedBeam<'a> {
 
 /// Compute shapes, beam hit boxes, and hover state for the "Connection activity · 60 min" panel.
 pub fn layout_beams(data: &BeamsData, size: (f32, f32), hover: Option<Point>) -> BeamsLayout {
+    layout_beams_with_effects(data, size, hover, EffectsMode::Full)
+}
+
+/// Same as [`layout_beams`], applying [`EffectsMode`] (fewer fibres and no additive glow in `Simple`).
+pub fn layout_beams_with_effects(
+    data: &BeamsData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    effects: EffectsMode,
+) -> BeamsLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     let Some(frame) = BeamsFrame::new(data, w, h) else {
         return BeamsLayout {
@@ -278,7 +300,7 @@ pub fn layout_beams(data: &BeamsData, size: (f32, f32), hover: Option<Point>) ->
             let x = frame.x_at(alert.minute);
             let y0 = frame.alert_start_y(&data.strands, alert);
             let y_end = frame.risk_y(alert.risk as f32);
-            let fibre_count = beam_fibre_count(alert.conns);
+            let fibre_count = beam_fibre_count_for_mode(alert.conns, effects);
             let half_width = 6.0 + (alert.conns.min(40) as f32) * 1.6;
             ComputedBeam {
                 alert,
@@ -298,8 +320,8 @@ pub fn layout_beams(data: &BeamsData, size: (f32, f32), hover: Option<Point>) ->
     let mut shapes = Vec::with_capacity(256);
     push_time_axis(&mut shapes, &frame);
     push_risk_ruler(&mut shapes, &frame);
-    push_ribbon(&mut shapes, &data.strands, hovered_strand_idx, &frame);
-    push_beams(&mut shapes, &computed, hovered_beam);
+    push_ribbon(&mut shapes, &data.strands, hovered_strand_idx, &frame, effects);
+    push_beams(&mut shapes, &computed, hovered_beam, effects);
     push_beam_labels(&mut shapes, &computed, hovered_beam, &frame);
 
     let beam_hits = computed
@@ -593,37 +615,71 @@ fn push_ribbon(
     strands: &[ProcessStrand],
     hovered_idx: Option<usize>,
     f: &BeamsFrame,
+    effects: EffectsMode,
 ) {
-    // 121 samples (every 0.5 minute from 0 to 60), matching JS line 315.
-    const STEPS: usize = 120;
+    let simple = effects.is_simple();
+    // 121 samples in Full (every 0.5 min); 61 samples (1 min) & 1 strand line in Simple.
+    let steps: usize = if simple { 60 } else { 120 };
+    let sub_strands = if simple { 1 } else { 3 };
+    let blend = if simple {
+        BlendMode::Normal
+    } else {
+        BlendMode::Additive
+    };
+
     for (k, strand) in strands.iter().enumerate() {
         let is_hovered = hovered_idx == Some(k);
-        let alpha = match hovered_idx {
-            Some(_) if is_hovered => 0.80,
-            Some(_) => 0.04,
-            None if strand.has_alert => 0.22,
-            None => 0.09,
+        let alpha = if simple {
+            match hovered_idx {
+                Some(_) if is_hovered => 0.85,
+                Some(_) => 0.12,
+                None if strand.has_alert => 0.42,
+                None => 0.22,
+            }
+        } else {
+            match hovered_idx {
+                Some(_) if is_hovered => 0.80,
+                Some(_) => 0.04,
+                None if strand.has_alert => 0.22,
+                None => 0.09,
+            }
         };
-        let width = if is_hovered { 1.2 } else { 0.8 };
+        let width = if is_hovered { 1.3 } else { 0.9 };
 
-        for d in 0..3 {
-            let mut pts = Vec::with_capacity(STEPS + 1);
-            for step in 0..=STEPS {
-                let m = step as f32 * 0.5;
-                let offset = (d as f32 - 1.0) * 2.2 * (m / 5.0 + k as f32).sin();
+        for d in 0..sub_strands {
+            let mut pts = Vec::with_capacity(steps + 1);
+            for step in 0..=steps {
+                let m = (step as f32 / steps as f32) * 60.0;
+                let offset = if simple {
+                    0.0
+                } else {
+                    (d as f32 - 1.0) * 2.2 * (m / 5.0 + k as f32).sin()
+                };
                 let y = (f.strand_y(strand, m) + offset).clamp(18.0, f.ry + 4.0);
                 pts.push(Point::new(f.x_at(m), y));
             }
             shapes.push(Shape::Polyline {
                 points: pts,
                 stroke: Stroke::solid(RIBBON_BLUE.with_alpha(alpha), width),
-                blend: BlendMode::Additive,
+                blend,
             });
         }
     }
 }
 
-fn push_beams(shapes: &mut Vec<Shape>, computed: &[ComputedBeam<'_>], hovered_beam: Option<u64>) {
+fn push_beams(
+    shapes: &mut Vec<Shape>,
+    computed: &[ComputedBeam<'_>],
+    hovered_beam: Option<u64>,
+    effects: EffectsMode,
+) {
+    let simple = effects.is_simple();
+    let blend = if simple {
+        BlendMode::Normal
+    } else {
+        BlendMode::Additive
+    };
+
     for b in computed {
         let col = b.alert.verdict.color();
         let dim = match hovered_beam {
@@ -645,13 +701,18 @@ fn push_beams(shapes: &mut Vec<Shape>, computed: &[ComputedBeam<'_>], hovered_be
             let c2 = Point::new(b.x + (sx - b.x) * 0.12, b.y_end - h_span * 0.2);
             let end = Point::new(b.x, b.y_end);
 
+            let (mid_a, end_a, stroke_w) = if simple {
+                (0.22 * dim, 0.72 * dim, 1.0)
+            } else {
+                (0.06 * dim, 0.50 * dim, 0.8)
+            };
             let grad = Brush::LinearGradient {
                 start: Point::new(b.x, b.y0),
                 end: Point::new(b.x, b.y_end),
                 stops: vec![
                     GradientStop::new(0.0, col.with_alpha(0.0)),
-                    GradientStop::new(0.45, col.with_alpha(0.06 * dim)),
-                    GradientStop::new(1.0, col.with_alpha(0.50 * dim)),
+                    GradientStop::new(0.45, col.with_alpha(mid_a)),
+                    GradientStop::new(1.0, col.with_alpha(end_a)),
                 ],
             };
 
@@ -660,29 +721,46 @@ fn push_beams(shapes: &mut Vec<Shape>, computed: &[ComputedBeam<'_>], hovered_be
                 segments: vec![PathSegment::CubicTo { c1, c2, end }],
                 closed: false,
                 fill: None,
-                stroke: Some(Stroke::with_brush(grad, 0.8)),
-                blend: BlendMode::Additive,
+                stroke: Some(Stroke::with_brush(grad, stroke_w)),
+                blend,
             });
         }
 
-        // Glowing flare at the beam endpoint.
+        // Endpoint marker: additive radial flare in Full mode, crisp flat dot in Simple mode.
         let center = Point::new(b.x, b.y_end);
-        let radius = 16.0;
-        shapes.push(Shape::Circle {
-            center,
-            radius,
-            fill: Some(Brush::RadialGradient {
+        if simple {
+            shapes.push(Shape::Circle {
+                center,
+                radius: 4.5,
+                fill: Some(Brush::Solid(col.with_alpha(0.92 * dim))),
+                stroke: None,
+                blend: BlendMode::Normal,
+            });
+            shapes.push(Shape::Circle {
+                center,
+                radius: 1.8,
+                fill: Some(Brush::Solid(Color::rgba8(255, 255, 255, 0.90 * dim))),
+                stroke: None,
+                blend: BlendMode::Normal,
+            });
+        } else {
+            let radius = 16.0;
+            shapes.push(Shape::Circle {
                 center,
                 radius,
-                stops: vec![
-                    GradientStop::new(0.0, Color::rgba8(255, 255, 255, 0.9 * dim)),
-                    GradientStop::new(0.25, col.with_alpha(0.6 * dim)),
-                    GradientStop::new(1.0, col.with_alpha(0.0)),
-                ],
-            }),
-            stroke: None,
-            blend: BlendMode::Additive,
-        });
+                fill: Some(Brush::RadialGradient {
+                    center,
+                    radius,
+                    stops: vec![
+                        GradientStop::new(0.0, Color::rgba8(255, 255, 255, 0.9 * dim)),
+                        GradientStop::new(0.25, col.with_alpha(0.6 * dim)),
+                        GradientStop::new(1.0, col.with_alpha(0.0)),
+                    ],
+                }),
+                stroke: None,
+                blend: BlendMode::Additive,
+            });
+        }
     }
 }
 
