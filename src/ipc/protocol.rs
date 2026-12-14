@@ -35,7 +35,8 @@ use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 /// Riwayat versi:
 /// - v1: protokol awal (I1)
 /// - v2: tambah `CoreToUi::Focus`, `CoreToUi::Shutdown`, dan `UiToCore::SetWfpAudit` (S1)
-pub const VERSION: u32 = 2;
+/// - v3: tambah `SnapshotDto::core_ram_bytes` untuk menampilkan RAM proses core di status bar UI (R4)
+pub const VERSION: u32 = 3;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -305,6 +306,10 @@ pub struct SnapshotDto {
     pub snapshot_only_count: usize,
     pub wfp_active: bool,
     pub paused: bool,
+    /// Working set RAM proses core dalam byte (ditampilkan di status bar UI agar pemilik
+    /// dapat memantau langsung target RAM core ~15 MB).
+    #[serde(default)]
+    pub core_ram_bytes: u64,
 }
 
 impl SnapshotDto {
@@ -602,6 +607,7 @@ mod tests {
             snapshot_only_count: 3,
             wfp_active: true,
             paused: false,
+            core_ram_bytes: 15 * 1024 * 1024,
         };
 
         let mut settings = SettingsConfig::default();
@@ -843,6 +849,7 @@ mod tests {
             snapshot_only_count: 12,
             wfp_active: true,
             paused: false,
+            core_ram_bytes: 14_900_000,
         });
 
         let mut wire = Vec::new();

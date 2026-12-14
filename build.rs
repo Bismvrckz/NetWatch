@@ -23,8 +23,10 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=netwatch=/MANIFESTUAC:NO");
 
         // Core and UI share one exe. Delay-load the graphics DLLs so Windows only maps them when the
-        // UI process (`--ui`) first calls Direct2D/DirectWrite/WIC; the always-running core never loads them.
-        for dll in ["d2d1.dll", "dwrite.dll", "windowscodecs.dll"] {
+        // UI process (`--ui`) first calls Direct2D/DirectWrite; the always-running core never loads them.
+        // Note: WIC (`windowscodecs.dll`) is activated solely via COM `CoCreateInstance` inside `--ui`,
+        // so it has no PE import entry (passing `/DELAYLOAD:windowscodecs.dll` would emit LNK4199).
+        for dll in ["d2d1.dll", "dwrite.dll"] {
             println!("cargo:rustc-link-arg-bin=netwatch=/DELAYLOAD:{dll}");
         }
         println!("cargo:rustc-link-arg-bin=netwatch=delayimp.lib");
