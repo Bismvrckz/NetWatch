@@ -1,0 +1,1222 @@
+//! Offline UI preview for NetWatch (no admin privileges, no elevated core pipe required).
+//!
+//! Drives the exact same `netwatch::ui::window` frame, Overview layout, Connections tab,
+//! and Direct2D backend with realistic demo data matching `design/mockup/index.html`.
+//!
+//! Usage:
+//! - Interactive window:
+//!     `cargo run --release --example ui_preview`
+//! - Export 1440×900 PNG previews for visual inspection:
+//!     `cargo run --release --example ui_preview -- --png design/ui-preview`
+
+use std::collections::HashMap;
+use std::fs;
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow};
+use netwatch::config::SettingsConfig;
+use netwatch::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore};
+use netwatch::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
+use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
+use netwatch::ui::d2d::D2dRenderer;
+use netwatch::ui::data_source::{UiDataSource, UiEvent};
+use netwatch::ui::layout::beams::layout_beams;
+use netwatch::ui::layout::frame::{FrameInput, Tab, frame_colors, layout_frame};
+use netwatch::ui::overview::{
+    overview_panels, snapshot_to_beams, snapshot_to_events, snapshot_to_flow, snapshot_to_status,
+};
+use netwatch::ui::panels::VerdictFilter;
+use netwatch::ui::shapes::{Point, all_shapes_finite};
+use netwatch::ui::window::{
+    DashboardSceneInput, build_dashboard_scene, count_connections_by_verdict,
+    run_ui_window_with_source,
+};
+
+const PREVIEW_W: u32 = 1440;
+const PREVIEW_H: u32 = 900;
+
+/// Deterministic Park-Miller LCG matching `design/mockup/index.html`.
+struct MockRng(u64);
+impl MockRng {
+    fn next(&mut self) -> f64 {
+        self.0 = (self.0 * 16_807) % 2_147_483_647;
+        self.0 as f64 / 2_147_483_647.0
+    }
+}
+
+fn burst(s: f64, at: f64, h: f64, w: f64) -> f64 {
+    h * (-((s - at).powi(2)) / w).exp()
+}
+
+/// Build a rich [`SnapshotDto`] mirroring the sample scenario in `design/mockup/index.html`.
+pub fn demo_snapshot() -> SnapshotDto {
+    // Fixed reference timestamp so clock labels match the mockup (around 14:02 local / UTC+7).
+    // 2026-12-14T14:02:11+07:00 = 2026-12-14T07:02:11Z
+    let now_unix_ms: u64 = 1_797_231_731_000;
+    let mins_ago = |m: u64| now_unix_ms.saturating_sub(m * 60_000);
+
+    let mut connections = Vec::with_capacity(220);
+
+    // Helper to create a ConnectionDto cleanly.
+    #[allow(clippy::too_many_arguments)]
+    let mk = |pid: u32,
+              proto: Proto,
+              local_port: u16,
+              remote_ip: Ipv4Addr,
+              remote_port: u16,
+              proc_name: &str,
+              path: &str,
+              service: Option<&str>,
+              signer: &str,
+              domain: Option<&str>,
+              dir: Direction,
+              sent: u64,
+              recv: u64,
+              verdict: Verdict,
+              score: u8,
+              is_new: bool,
+              unix_ms: u64,
+              reasons: Vec<(&str, i32)>|
+     -> ConnectionDto {
+        ConnectionDto {
+            key: ConnectionKey {
+                pid,
+                proto,
+                local_addr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+                local_port,
+                remote_addr: IpAddr::V4(remote_ip),
+                remote_port,
+            },
+            process_name: proc_name.to_string(),
+            process_path: Some(path.to_string()),
+            service_name: service.map(str::to_string),
+            signer: signer.to_string(),
+            domain: domain.map(str::to_string),
+            direction: dir,
+            source: ConnSource::Etw,
+            bytes_sent: sent,
+            bytes_recv: recv,
+            packets_sent: (sent / 512).max(1),
+            packets_recv: (recv / 512).max(1),
+            first_seen_unix_ms: unix_ms,
+            first_seen_ms: 1000,
+            last_seen_ms: 2000,
+            closed: false,
+            is_new_destination: is_new,
+            verdict,
+            score,
+            reasons: reasons
+                .into_iter()
+                .map(|(r, w)| (r.to_string(), w))
+                .collect(),
+        }
+    };
+
+    // 1. Put one representative row of each key verdict/scenario first so the Connections table
+    //    immediately shows SUS, UNUSUAL, NEW, WIN, and APP rows (just like `design/mockup/index.html`).
+    // Suspicious #1: updater_x.exe -> 203.0.113.77:4444 (48 min ago -> minute ~12)
+    connections.push(mk(
+        9120,
+        Proto::Tcp,
+        51344,
+        Ipv4Addr::new(203, 0, 113, 77),
+        4444,
+        "updater_x.exe",
+        r"C:\Users\user\AppData\Local\Temp\updater_x.exe",
+        None,
+        "",
+        None,
+        Direction::Outbound,
+        12_700,
+        220,
+        Verdict::Suspicious,
+        87,
+        false,
+        mins_ago(48),
+        vec![
+            ("Unsigned binary in temp folder", 40),
+            ("Suspicious port 4444", 30),
+            ("Raw IP, no DNS lookup", 17),
+        ],
+    ));
+
+    // Suspicious #2 (lead row): svchost.exe (RemoteRegistry) inbound SMB 445
+    connections.push(mk(
+        1240,
+        Proto::Tcp,
+        445,
+        Ipv4Addr::new(198, 51, 100, 9),
+        445,
+        "svchost.exe",
+        r"C:\Windows\System32\svchost.exe",
+        Some("RemoteRegistry"),
+        "Microsoft Windows",
+        None,
+        Direction::Inbound,
+        3_100,
+        1_800,
+        Verdict::Suspicious,
+        72,
+        false,
+        mins_ago(19),
+        vec![
+            ("Inbound SMB from public internet", 50),
+            ("Service rarely used (RemoteRegistry)", 22),
+        ],
+    ));
+
+    // Unusual #1 (lead row): node.exe -> 198.51.100.200:9999 UDP
+    connections.push(mk(
+        7732,
+        Proto::Udp,
+        61022,
+        Ipv4Addr::new(198, 51, 100, 200),
+        9999,
+        "node.exe",
+        r"C:\Program Files\nodejs\node.exe",
+        None,
+        "OpenJS Foundation",
+        None,
+        Direction::Outbound,
+        655_000,
+        0,
+        Verdict::Unusual,
+        35,
+        false,
+        mins_ago(10),
+        vec![
+            ("Uncommon port for this app", 20),
+            ("40 connections in 10 s", 15),
+        ],
+    ));
+
+    // Unusual #2 (lead row): powershell.exe -> files.example.net:443
+    connections.push(mk(
+        6604,
+        Proto::Tcp,
+        51290,
+        Ipv4Addr::new(203, 0, 113, 15),
+        443,
+        "powershell.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        None,
+        "Microsoft Windows",
+        Some("files.example.net"),
+        Direction::Outbound,
+        90_100,
+        1_260_000,
+        Verdict::Unusual,
+        48,
+        false,
+        mins_ago(33),
+        vec![
+            ("LOLBin making outbound connection", 30),
+            ("Parent is cmd.exe", 18),
+        ],
+    ));
+
+    // New destination (lead rows): Code.exe, Discord.exe, steam.exe
+    connections.push(mk(
+        3920,
+        Proto::Tcp,
+        51281,
+        Ipv4Addr::new(198, 51, 100, 60),
+        443,
+        "Code.exe",
+        r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+        None,
+        "Microsoft Corporation",
+        Some("marketplace.example.org"),
+        Direction::Outbound,
+        2_100,
+        18_400,
+        Verdict::App,
+        12,
+        true,
+        mins_ago(54),
+        vec![("First contact with this destination", 12)],
+    ));
+    connections.push(mk(
+        4488,
+        Proto::Udp,
+        54000,
+        Ipv4Addr::new(198, 51, 100, 81),
+        50003,
+        "Discord.exe",
+        r"C:\Users\user\AppData\Local\Discord\Discord.exe",
+        None,
+        "Discord Inc.",
+        Some("voice-31.example.net"),
+        Direction::Outbound,
+        40_000,
+        410_000,
+        Verdict::App,
+        20,
+        true,
+        mins_ago(39),
+        vec![("First contact with this destination", 20)],
+    ));
+    connections.push(mk(
+        2780,
+        Proto::Tcp,
+        55100,
+        Ipv4Addr::new(198, 51, 100, 92),
+        443,
+        "steam.exe",
+        r"C:\Program Files (x86)\Steam\steam.exe",
+        None,
+        "Valve Corp.",
+        Some("cdn.example.org"),
+        Direction::Outbound,
+        4_200,
+        23_500,
+        Verdict::App,
+        9,
+        true,
+        mins_ago(5),
+        vec![("First contact with this destination", 9)],
+    ));
+
+    // Representative WIN & APP rows right below the alerts in Connections table.
+    connections.push(mk(
+        1250,
+        Proto::Icmp,
+        0,
+        Ipv4Addr::new(192, 168, 1, 1),
+        0,
+        "svchost.exe",
+        r"C:\Windows\System32\svchost.exe",
+        Some("NlaSvc"),
+        "Microsoft Windows",
+        None,
+        Direction::Outbound,
+        64,
+        64,
+        Verdict::WindowsCommon,
+        0,
+        false,
+        mins_ago(2),
+        vec![],
+    ));
+    connections.push(mk(
+        5120,
+        Proto::Tcp,
+        56000,
+        Ipv4Addr::new(203, 0, 113, 40),
+        443,
+        "firefox.exe",
+        r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        None,
+        "Mozilla Corporation",
+        Some("www.example.com"),
+        Direction::Outbound,
+        12_000,
+        420_000,
+        Verdict::App,
+        0,
+        false,
+        mins_ago(6),
+        vec![],
+    ));
+    connections.push(mk(
+        7732,
+        Proto::Tcp,
+        61500,
+        Ipv4Addr::new(198, 51, 100, 210),
+        443,
+        "node.exe",
+        r"C:\Program Files\nodejs\node.exe",
+        None,
+        "OpenJS Foundation",
+        Some("registry.example.org"),
+        Direction::Outbound,
+        4_800,
+        92_000,
+        Verdict::App,
+        0,
+        false,
+        mins_ago(11),
+        vec![],
+    ));
+    connections.push(mk(
+        1220,
+        Proto::Tcp,
+        53000,
+        Ipv4Addr::new(198, 51, 100, 30),
+        443,
+        "svchost.exe",
+        r"C:\Windows\System32\svchost.exe",
+        Some("wuauserv"),
+        "Microsoft Windows",
+        Some("update.example.com"),
+        Direction::Outbound,
+        4_200,
+        180_000,
+        Verdict::WindowsCommon,
+        0,
+        false,
+        mins_ago(8),
+        vec![],
+    ));
+    connections.push(mk(
+        6020,
+        Proto::Tcp,
+        58000,
+        Ipv4Addr::new(198, 51, 100, 120),
+        443,
+        "Spotify.exe",
+        r"C:\Program Files\Spotify.exe",
+        None,
+        "Spotify AB",
+        Some("audio.example.net"),
+        Direction::Outbound,
+        8_000,
+        640_000,
+        Verdict::App,
+        0,
+        false,
+        mins_ago(15),
+        vec![],
+    ));
+    connections.push(mk(
+        3300,
+        Proto::Tcp,
+        58002,
+        Ipv4Addr::new(198, 51, 100, 122),
+        443,
+        "MsMpEng.exe",
+        r"C:\ProgramData\Microsoft\Windows Defender\MsMpEng.exe",
+        Some("WinDefend"),
+        "Microsoft Windows",
+        Some("defs.example.com"),
+        Direction::Outbound,
+        3_200,
+        148_000,
+        Verdict::WindowsCommon,
+        0,
+        false,
+        mins_ago(16),
+        vec![],
+    ));
+    connections.push(mk(
+        5544,
+        Proto::Tcp,
+        58001,
+        Ipv4Addr::new(198, 51, 100, 121),
+        443,
+        "OneDrive.exe",
+        r"C:\Program Files\OneDrive.exe",
+        None,
+        "Microsoft Corporation",
+        Some("sync.example.com"),
+        Direction::Outbound,
+        18_400,
+        74_000,
+        Verdict::App,
+        0,
+        false,
+        mins_ago(17),
+        vec![],
+    ));
+
+    // Remaining burst entries (for beam fibre counts and Overview aggregation):
+    // 2. svchost.exe RemoteRegistry remaining 13 attempts (total 14)
+    for k in 1..14u16 {
+        connections.push(mk(
+            1240,
+            Proto::Tcp,
+            445,
+            Ipv4Addr::new(198, 51, 100, 9),
+            445,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            Some("RemoteRegistry"),
+            "Microsoft Windows",
+            None,
+            Direction::Inbound,
+            220,
+            130,
+            Verdict::Suspicious,
+            72,
+            false,
+            mins_ago(19) + (k as u64) * 500,
+            vec![
+                ("Inbound SMB from public internet", 50),
+                ("Service rarely used (RemoteRegistry)", 22),
+            ],
+        ));
+    }
+
+    // 3. powershell.exe remaining 2 connections (total 3)
+    for k in 1..3u16 {
+        connections.push(mk(
+            6604,
+            Proto::Tcp,
+            51290 + k,
+            Ipv4Addr::new(203, 0, 113, 15),
+            443,
+            "powershell.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            None,
+            "Microsoft Windows",
+            Some("files.example.net"),
+            Direction::Outbound,
+            30_000,
+            420_000,
+            Verdict::Unusual,
+            48,
+            false,
+            mins_ago(33) + (k as u64) * 1000,
+            vec![
+                ("LOLBin making outbound connection", 30),
+                ("Parent is cmd.exe", 18),
+            ],
+        ));
+    }
+
+    // 4. node.exe remaining 39 UDP burst connections (total 40)
+    for k in 1..40u16 {
+        connections.push(mk(
+            7732,
+            Proto::Udp,
+            61000 + k,
+            Ipv4Addr::new(198, 51, 100, 200),
+            9999,
+            "node.exe",
+            r"C:\Program Files\nodejs\node.exe",
+            None,
+            "OpenJS Foundation",
+            None,
+            Direction::Outbound,
+            16_400,
+            0,
+            Verdict::Unusual,
+            35,
+            false,
+            mins_ago(10) + (k as u64) * 200,
+            vec![
+                ("Uncommon port for this app", 20),
+                ("40 connections in 10 s", 15),
+            ],
+        ));
+    }
+
+    // 5. Remaining new-destination burst connections
+    connections.push(mk(
+        3920,
+        Proto::Tcp,
+        51282,
+        Ipv4Addr::new(198, 51, 100, 60),
+        443,
+        "Code.exe",
+        r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+        None,
+        "Microsoft Corporation",
+        Some("marketplace.example.org"),
+        Direction::Outbound,
+        1_050,
+        9_200,
+        Verdict::App,
+        12,
+        true,
+        mins_ago(54) + 1000,
+        vec![("First contact with this destination", 12)],
+    ));
+    for k in 1..6u16 {
+        connections.push(mk(
+            4488,
+            Proto::Udp,
+            54000 + k,
+            Ipv4Addr::new(198, 51, 100, 81),
+            50003,
+            "Discord.exe",
+            r"C:\Users\user\AppData\Local\Discord\Discord.exe",
+            None,
+            "Discord Inc.",
+            Some("voice-31.example.net"),
+            Direction::Outbound,
+            40_000,
+            410_000,
+            Verdict::App,
+            20,
+            true,
+            mins_ago(39) + (k as u64) * 800,
+            vec![("First contact with this destination", 20)],
+        ));
+    }
+    for k in 1..4u16 {
+        connections.push(mk(
+            2780,
+            Proto::Tcp,
+            55100 + k,
+            Ipv4Addr::new(198, 51, 100, 92),
+            443,
+            "steam.exe",
+            r"C:\Program Files (x86)\Steam\steam.exe",
+            None,
+            "Valve Corp.",
+            Some("cdn.example.org"),
+            Direction::Outbound,
+            4_200,
+            23_500,
+            Verdict::App,
+            9,
+            true,
+            mins_ago(5) + (k as u64) * 700,
+            vec![("First contact with this destination", 9)],
+        ));
+    }
+
+    // 6. Normal traffic for svchost.exe (multiple PIDs/services), firefox.exe, powershell.exe, etc.
+    //    Totals ~214 active connections matching mockup's status bar!
+    for k in 0..40u16 {
+        let svc = match k % 9 {
+            0..=4 => "Dnscache",
+            5 => "wuauserv",
+            6 => "W32Time",
+            7 => "NlaSvc",
+            _ => "BITS",
+        };
+        connections.push(mk(
+            1200 + (k % 12) as u32 * 10,
+            Proto::Udp,
+            52000 + k,
+            Ipv4Addr::new(192, 168, 1, 1),
+            53,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            Some(svc),
+            "Microsoft Windows",
+            None,
+            Direction::Outbound,
+            240,
+            520,
+            Verdict::WindowsCommon,
+            0,
+            false,
+            mins_ago(2) + (k as u64) * 200,
+            vec![],
+        ));
+    }
+    for k in 0..12u16 {
+        connections.push(mk(
+            1220,
+            Proto::Tcp,
+            53000 + k,
+            Ipv4Addr::new(198, 51, 100, 30),
+            443,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            Some("wuauserv"),
+            "Microsoft Windows",
+            Some("update.example.com"),
+            Direction::Outbound,
+            4_200,
+            180_000,
+            Verdict::WindowsCommon,
+            0,
+            false,
+            mins_ago(8) + (k as u64) * 400,
+            vec![],
+        ));
+    }
+    connections.push(mk(
+        1250,
+        Proto::Udp,
+        53123,
+        Ipv4Addr::new(198, 51, 100, 44),
+        123,
+        "svchost.exe",
+        r"C:\Windows\System32\svchost.exe",
+        Some("W32Time"),
+        "Microsoft Windows",
+        Some("time.example.com"),
+        Direction::Outbound,
+        96,
+        96,
+        Verdict::WindowsCommon,
+        0,
+        false,
+        mins_ago(14),
+        vec![],
+    ));
+    // powershell.exe also touches update.example.com and 192.168.1.1 (matching mockup flow links)
+    connections.push(mk(
+        6604,
+        Proto::Tcp,
+        51310,
+        Ipv4Addr::new(198, 51, 100, 30),
+        443,
+        "powershell.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        None,
+        "Microsoft Windows",
+        Some("update.example.com"),
+        Direction::Outbound,
+        1_800,
+        6_400,
+        Verdict::WindowsCommon,
+        0,
+        false,
+        mins_ago(30),
+        vec![],
+    ));
+
+    // firefox.exe normal browsing connections (31 connections across www.example.com, cdn.example.org, DNS)
+    for k in 0..18u16 {
+        connections.push(mk(
+            5120,
+            Proto::Tcp,
+            56000 + k,
+            Ipv4Addr::new(203, 0, 113, 40 + (k % 5) as u8),
+            443,
+            "firefox.exe",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            None,
+            "Mozilla Corporation",
+            Some("www.example.com"),
+            Direction::Outbound,
+            12_000,
+            420_000,
+            Verdict::App,
+            0,
+            false,
+            mins_ago(6) + (k as u64) * 300,
+            vec![],
+        ));
+    }
+    for k in 0..9u16 {
+        connections.push(mk(
+            5120,
+            Proto::Tcp,
+            56100 + k,
+            Ipv4Addr::new(198, 51, 100, 92),
+            443,
+            "firefox.exe",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            None,
+            "Mozilla Corporation",
+            Some("cdn.example.org"),
+            Direction::Outbound,
+            3_400,
+            240_000,
+            Verdict::App,
+            0,
+            false,
+            mins_ago(4) + (k as u64) * 300,
+            vec![],
+        ));
+    }
+    for k in 0..4u16 {
+        connections.push(mk(
+            5120,
+            Proto::Udp,
+            56200 + k,
+            Ipv4Addr::new(192, 168, 1, 1),
+            53,
+            "firefox.exe",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            None,
+            "Mozilla Corporation",
+            None,
+            Direction::Outbound,
+            180,
+            420,
+            Verdict::App,
+            0,
+            false,
+            mins_ago(3) + (k as u64) * 200,
+            vec![],
+        ));
+    }
+
+    // Background normal apps + loopback to reach ~214 active connections.
+    for k in 0..50u16 {
+        let (proc, pid, signer, dom) = match k % 5 {
+            0 => ("Spotify.exe", 6020, "Spotify AB", "audio.example.net"),
+            1 => ("OneDrive.exe", 5544, "Microsoft Corporation", "sync.example.com"),
+            2 => ("MsMpEng.exe", 3300, "Microsoft Windows", "defs.example.com"),
+            3 => ("Discord.exe", 4488, "Discord Inc.", "gateway.example.net"),
+            _ => ("Code.exe", 3920, "Microsoft Corporation", "api.example.org"),
+        };
+        connections.push(mk(
+            pid,
+            Proto::Tcp,
+            58000 + k,
+            Ipv4Addr::new(198, 51, 100, 120 + (k % 20) as u8),
+            443,
+            proc,
+            &format!(r"C:\Program Files\{proc}"),
+            None,
+            signer,
+            Some(dom),
+            Direction::Outbound,
+            8_000,
+            64_000,
+            if proc == "MsMpEng.exe" {
+                Verdict::WindowsCommon
+            } else {
+                Verdict::App
+            },
+            0,
+            false,
+            mins_ago(15) + (k as u64) * 500,
+            vec![],
+        ));
+    }
+    for k in 0..9u16 {
+        connections.push(mk(
+            1720,
+            Proto::Tcp,
+            59000 + k,
+            Ipv4Addr::new(127, 0, 0, 1),
+            5432,
+            "postgres.exe",
+            r"C:\Program Files\PostgreSQL\16\bin\postgres.exe",
+            None,
+            "PostgreSQL Global Dev.",
+            None,
+            Direction::Outbound,
+            1_200,
+            3_600,
+            Verdict::Local,
+            0,
+            false,
+            mins_ago(1) + (k as u64) * 100,
+            vec![],
+        ));
+    }
+
+    // 7. 60-minute process byte history matching mockup's top ribbon strands.
+    let strand_defs: [(&str, f64, f64, Option<(f64, f64)>); 10] = [
+        ("svchost.exe", 1.3, 30.0, Some((41.0, 22.0))),
+        ("firefox.exe", 2.1, 26.0, None),
+        ("Discord.exe", 0.7, 22.0, None),
+        ("Spotify.exe", 3.0, 18.0, None),
+        ("Code.exe", 1.8, 14.0, None),
+        ("OneDrive.exe", 2.6, 12.0, None),
+        ("steam.exe", 0.4, 10.0, None),
+        ("powershell.exe", 5.2, 4.0, Some((27.0, 26.0))),
+        ("node.exe", 4.1, 5.0, Some((50.0, 30.0))),
+        ("updater_x.exe", 6.0, 2.0, Some((12.0, 18.0))),
+    ];
+    let mut process_bytes = HashMap::new();
+    for (name, seed, amp, spike) in strand_defs {
+        let mut minutes = Vec::with_capacity(60);
+        let mut total_sent = 0u64;
+        let mut total_recv = 0u64;
+        for m_idx in 0..60 {
+            let m = m_idx as f64;
+            let bump = match spike {
+                Some((at, h)) => h * (-((m - at).powi(2)) / 6.0).exp(),
+                None => 0.0,
+            };
+            let px_h = amp
+                * 1.7
+                * (0.55 + 0.45 * (m / 7.0 + seed).sin() * (m / 17.0 + seed * 2.0).sin())
+                + bump;
+            let total = (px_h.max(0.0) * 9.0 * 1024.0).round() as u64;
+            let sent = total / 4;
+            let recv = total - sent;
+            total_sent += sent;
+            total_recv += recv;
+            minutes.push((sent, recv));
+        }
+        process_bytes.insert(
+            name.to_ascii_lowercase(),
+            ProcessByteSnapshot {
+                minutes,
+                total_sent,
+                total_recv,
+            },
+        );
+    }
+
+    // 8. 60-second event rates matching mockup's "Events per second" glow bundles.
+    let mut rng = MockRng(7);
+    let specs: [(EventKind, fn(f64, f64) -> f64); 7] = [
+        (EventKind::Udp, |s, r| {
+            12.0 + r * 5.0 + burst(s, 40.0, 34.0, 3.0)
+        }),
+        (EventKind::TcpConnect, |s, r| {
+            6.0 + r * 4.0 + burst(s, 18.0, 22.0, 2.0) + burst(s, 47.0, 10.0, 1.5)
+        }),
+        (EventKind::Wfp5156, |s, r| {
+            9.0 + r * 4.0 + burst(s, 18.0, 14.0, 2.0) + burst(s, 40.0, 12.0, 3.0)
+        }),
+        (EventKind::Dns, |s, r| {
+            3.0 + r * 3.0 + burst(s, 18.0, 12.0, 1.5)
+        }),
+        (EventKind::TcpAccept, |s, r| {
+            1.0 + r * 2.0 + burst(s, 31.0, 6.0, 1.0)
+        }),
+        (EventKind::Wfp5157, |s, r| {
+            (if r < 0.25 { 1.0 } else { 0.0 }) + burst(s, 47.0, 4.0, 1.2)
+        }),
+        (EventKind::ProcessStart, |_, r| {
+            if r < 0.15 { 2.0 } else { 0.0 }
+        }),
+    ];
+    let mut by_kind = HashMap::new();
+    for (kind, f) in specs {
+        let rows = (0..60)
+            .map(|s| {
+                let r1 = rng.next();
+                let r2 = rng.next();
+                let avg = f(s as f64, r1).round();
+                let jit = 1.0 + avg * (0.15 + r2 * 0.35);
+                SecondRateStats {
+                    total: avg as u64,
+                    avg_per_sec: avg,
+                    min_per_sec: (avg - jit).max(0.0).round() as u64,
+                    max_per_sec: (avg + jit).round() as u64,
+                }
+            })
+            .collect();
+        by_kind.insert(kind, rows);
+    }
+    let mut lost_per_sec = vec![0u32; 60];
+    lost_per_sec[47] = 12;
+
+    SnapshotDto {
+        connections,
+        event_rates: EventRateSnapshot {
+            by_kind,
+            lost_per_sec,
+        },
+        process_bytes,
+        events_processed: 42_810,
+        events_per_sec: 39,
+        events_lost: 12,
+        buffers_lost: 0,
+        snapshot_only_count: 0,
+        wfp_active: true,
+        paused: false,
+        // 14.2 MB matching the mockup status bar!
+        core_ram_bytes: (14.2 * 1024.0 * 1024.0) as u64,
+    }
+}
+
+/// Offline [`UiDataSource`] that feeds [`demo_snapshot`] into the real UI window without a pipe.
+struct DemoDataSource {
+    snapshot: SnapshotDto,
+    settings: SettingsConfig,
+    sent_initial: bool,
+    pending_snapshot: bool,
+}
+
+impl DemoDataSource {
+    fn new() -> Self {
+        Self {
+            snapshot: demo_snapshot(),
+            settings: SettingsConfig::default(),
+            sent_initial: false,
+            pending_snapshot: false,
+        }
+    }
+}
+
+impl UiDataSource for DemoDataSource {
+    fn poll(&mut self) -> Vec<UiEvent> {
+        let mut out = Vec::new();
+        if !self.sent_initial {
+            self.sent_initial = true;
+            out.push(UiEvent::Snapshot(self.snapshot.clone()));
+        } else if self.pending_snapshot {
+            self.pending_snapshot = false;
+            out.push(UiEvent::Snapshot(self.snapshot.clone()));
+        }
+        out
+    }
+
+    fn send(&mut self, cmd: UiToCore) -> bool {
+        match cmd {
+            UiToCore::Pause(p) => {
+                self.snapshot.paused = p;
+                self.pending_snapshot = true;
+            }
+            UiToCore::SetSettings(cfg) => {
+                self.settings = cfg;
+            }
+            UiToCore::TrustProcess { path, .. } => {
+                for c in &mut self.snapshot.connections {
+                    if c.process_path.as_deref() == Some(path.as_str()) {
+                        c.verdict = Verdict::App;
+                        c.score = 0;
+                        c.reasons.clear();
+                    }
+                }
+                self.pending_snapshot = true;
+            }
+            UiToCore::TrustDestination { host, .. } => {
+                for c in &mut self.snapshot.connections {
+                    let h = c
+                        .domain
+                        .clone()
+                        .unwrap_or_else(|| c.key.remote_addr.to_string());
+                    if h.eq_ignore_ascii_case(&host) {
+                        c.verdict = Verdict::App;
+                        c.score = 0;
+                        c.reasons.clear();
+                    }
+                }
+                self.pending_snapshot = true;
+            }
+            UiToCore::Clear => {
+                self.snapshot.connections.clear();
+                self.pending_snapshot = true;
+            }
+            UiToCore::Hello { .. }
+            | UiToCore::ReadLog { .. }
+            | UiToCore::SetWfpAudit(_)
+            | UiToCore::Bye => {}
+        }
+        true
+    }
+}
+
+/// Render all preview tabs offscreen to PNG files at 1440×900 (96 DPI).
+fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
+    fs::create_dir_all(out_dir)
+        .with_context(|| format!("create_dir_all({})", out_dir.display()))?;
+
+    let snap = demo_snapshot();
+    let flow = snapshot_to_flow(&snap);
+    let beams = snapshot_to_beams(&snap);
+    let events = snapshot_to_events(&snap);
+    let counts = count_connections_by_verdict(&snap.connections, true, true);
+    let size_dip = (PREVIEW_W as f32, PREVIEW_H as f32);
+
+    let mut renderer = D2dRenderer::new()?;
+
+    // 1. Overview (default dark theme)
+    let ov_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Overview,
+            dark_theme: true,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: VerdictFilter::All,
+            conn_counts: counts,
+            history_mode: true,
+            hide_loopback: true,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&ov_scene.shapes));
+    renderer.set_clear_color(frame_colors(true).bg);
+    renderer.render_to_png(
+        &ov_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("overview.png"),
+    )?;
+
+    // 2. Overview with beam hover (aim directly at updater_x.exe SUS beam!)
+    let frame = layout_frame(
+        &FrameInput {
+            active_tab: Tab::Overview,
+            dark_theme: true,
+            paused: false,
+            status: snapshot_to_status(&snap, false),
+            hover: None,
+        },
+        size_dip,
+    );
+    let panels = overview_panels(frame.content_rect);
+    let beams_origin = Point::new(panels.beams_panel.x + 14.0, panels.beams_panel.y + 36.0);
+    let beams_size = (
+        (panels.beams_panel.w - 28.0).max(40.0),
+        (panels.beams_panel.h - 46.0).max(40.0),
+    );
+    let base_beams = layout_beams(&beams, beams_size, None);
+    let target_hit = base_beams
+        .beam_hits
+        .iter()
+        .zip(beams.alerts.iter())
+        .find(|(_, a)| a.process.starts_with("updater_x"))
+        .map(|(h, _)| h)
+        .or_else(|| base_beams.beam_hits.first())
+        .ok_or_else(|| anyhow!("demo snapshot produced no alert beams"))?;
+    let hover_pt = Point::new(
+        beams_origin.x + target_hit.axis_x,
+        beams_origin.y + (target_hit.start_y + target_hit.end_y) * 0.5,
+    );
+
+    let ov_hover_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Overview,
+            dark_theme: true,
+            paused: false,
+            disconnected: false,
+            hover: Some(hover_pt),
+            conn_filter: VerdictFilter::All,
+            conn_counts: counts,
+            history_mode: true,
+            hide_loopback: true,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&ov_hover_scene.shapes));
+    assert!(
+        ov_hover_scene.overview_hover.beam.is_some(),
+        "beam hover probe should select updater_x.exe beam"
+    );
+    renderer.render_to_png(
+        &ov_hover_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("overview-hover.png"),
+    )?;
+
+    // 3. Connections tab
+    let conn_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Connections,
+            dark_theme: true,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: VerdictFilter::All,
+            conn_counts: counts,
+            history_mode: true,
+            hide_loopback: true,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&conn_scene.shapes));
+    renderer.render_to_png(
+        &conn_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("connections.png"),
+    )?;
+
+    // 4. Processes tab ("Coming soon" frosted glass panel)
+    let proc_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Processes,
+            dark_theme: true,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: VerdictFilter::All,
+            conn_counts: counts,
+            history_mode: true,
+            hide_loopback: true,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&proc_scene.shapes));
+    renderer.render_to_png(
+        &proc_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("processes.png"),
+    )?;
+
+    // 5. Light theme Overview (visual verification that light theme is readable)
+    let light_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Overview,
+            dark_theme: false,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: VerdictFilter::All,
+            conn_counts: counts,
+            history_mode: true,
+            hide_loopback: true,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&light_scene.shapes));
+    renderer.set_clear_color(frame_colors(false).bg);
+    renderer.render_to_png(
+        &light_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("overview-light.png"),
+    )?;
+
+    println!(
+        "Generated 5 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
+        out_dir.display()
+    );
+    println!("  overview.png        ({} shapes)", ov_scene.shapes.len());
+    println!(
+        "  overview-hover.png  ({} shapes)",
+        ov_hover_scene.shapes.len()
+    );
+    println!("  connections.png     ({} shapes)", conn_scene.shapes.len());
+    println!("  processes.png       ({} shapes)", proc_scene.shapes.len());
+    println!("  overview-light.png  ({} shapes)", light_scene.shapes.len());
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pos) = args.iter().position(|a| a == "--png") {
+        let dir = args
+            .get(pos + 1)
+            .map(String::as_str)
+            .unwrap_or("design/ui-preview");
+        return generate_preview_pngs(Path::new(dir));
+    }
+
+    run_ui_window_with_source(Box::new(DemoDataSource::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_all_five_ui_preview_pngs() {
+        let tmp = std::env::temp_dir().join("netwatch_ui_preview_test");
+        let _ = fs::remove_dir_all(&tmp);
+        generate_preview_pngs(&tmp).expect("generate_preview_pngs");
+        for name in [
+            "overview.png",
+            "overview-hover.png",
+            "connections.png",
+            "processes.png",
+            "overview-light.png",
+        ] {
+            let bytes = fs::read(tmp.join(name)).expect("PNG should exist");
+            assert!(bytes.len() > 500, "{name} unexpectedly small");
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{name} invalid PNG header");
+            let png_w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            let png_h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            assert_eq!((png_w, png_h), (PREVIEW_W, PREVIEW_H));
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
