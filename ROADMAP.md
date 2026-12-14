@@ -673,3 +673,108 @@ Dua task (**B8: terjemahan EN/ID + alasan terstruktur** dan **P1: notifikasi toa
 - **Label beam Connection activity:** cuma muncul saat hover (bukan digabung ×N). → task U1.
 - **B9 (capture trait) & B10 (GeoIP):** ditunda sampai pengguna sudah banyak.
 - Catatan uji: animasi masih kaku; Settings kepotong saat jendela kecil; jendela ditarik sangat kecil malah menutup sendiri; title bar bawaan Windows kurang elok. → task U1 (paket polish jendela & animasi).
+
+---
+
+## Laporan Gemini (U1)
+
+Seluruh paket **U1 (U1a – U1e)** selesai dikerjakan di branch **`gemini/U1`** (dibuat dari `devel`, belum di-push; `main` dan riwayat lama tidak disentuh). Semua commit membangun bersih dengan **0 warning** dan lulus semua unit test.
+
+### Status & Commit per Sub-Task
+
+| Sub-task | Status | Commit | Ringkasan |
+|---|---|---|---|
+| **U1a** | ☑ | `18cf439` | **Perbaikan crash saat jendela ditarik sangat kecil + ukuran minimum 960×600 DIP:** memperbaiki dua panic `f32::clamp(min > max)` di layout, melewati rendering saat area klien 0 atau jendela diminimize (`IsIconic`), dan membatasi ukuran minimum jendela melalui `WM_GETMINMAXINFO` (960×600 DIP, diskalakan per DPI). |
+| **U1b** | ☑ | `b204f18` | **Settings tidak lagi terpotong di jendela kecil + cek tab lain:** area Settings kini scroll halus dengan roda mouse (di mana saja dalam jendela), tombol Panah/PageUp/PageDown/Home/End, serta scrollbar tipis yang bisa di-drag; otomatis beralih ke **1 kolom** saat lebar jendela < 1100 DIP (`body_viewport_rect.w < 1056 DIP`). Tab lain ikut dirapikan untuk ukuran minimum 960×600 (toolbar Connections & Log wrap ke 2 baris saat sempit, scrollbar tipis ditambahkan di panel detail/daftar Processes & Log, kartu Flow merapat tanpa teks bertumpuk). Preview baru `design/ui-preview/settings-small.png` (1000×620) dirender dan diverifikasi. |
+| **U1c** | ◐ | `0676561` | **Custom title bar tanpa bar putih bawaan Windows:** `WM_NCCALCSIZE` memperluas area klien ke caption (dengan inset `SM_CXSIZEFRAME + SM_CXPADDEDBORDER` saat maximized agar sisi atas tidak terpotong keluar layar), `WM_NCHITTEST` mengembalikan `HTCAPTION` di area kosong top bar (drag & double-click maximize), `HTLEFT/RIGHT/TOP/BOTTOM`/sudut pada tepi resize 6 DIP, dan `HTMAXBUTTON` di tombol Maximize agar **Windows 11 Snap Layouts** tetap muncul. Tombol Minimize / Maximize-Restore / Close digambar di kanan atas sesuai tema gelap & terang (Close menyala merah saat hover). Sudut membulat dan bayangan DWM dipertahankan (`DWMWA_WINDOW_CORNER_PREFERENCE` + `DwmExtendFrameIntoClientArea` 1 px). *(Status `◐` menunggu uji interaksi DWM/Snap Layouts oleh pemilik.)* |
+| **U1d** | ☑ | `b2dfd85` | **Label beam "Connection activity" hanya muncul saat hover/dipilih:** secara default tidak ada label di bawah beam sehingga tidak saling bertumpuk. Saat kursor mengarah ke beam (hit-test murni `hit_test_beam` berdasarkan jarak X terdekat ±14 DIP) atau beam diklik untuk di-pin, label 3 baris (alamat, proses, jumlah koneksi & waktu) digambar paling atas dengan latar belakang gelap semi-transparan (dan warna terang di tema terang) agar selalu mudah dibaca. |
+| **U1e** | ◐ | `fc4eb7f` | **Transisi animasi halus & hemat CPU:** modul murni baru `src/ui/anim.rs` (`ease_out_cubic`, 140–200 ms) untuk hover highlight (tombol, baris tabel, chip, tab, tombol caption), indikator tab aktif yang bergeser antar tab, knob toggle yang bergeser, pil segmented control yang bergeser, fade-in isi panel detail saat pilihan berubah, dan fade cepat saat pindah tab. Timer cepat ~60 fps (`IDT_ANIM_TICK`, 16 ms) **hanya berjalan saat ada animasi aktif**, lalu langsung dimatikan kembali ke mode idle begitu selesai; saat jendela disembunyikan/minimize tidak menggambar sama sekali. Menghormati `EffectsMode::Simple` dan setelan Windows *"Animation effects"* (`SPI_GETCLIENTAREAANIMATION`): jika nonaktif, semua transisi langsung instan. *(Status `◐` menunggu uji rasa gerak oleh pemilik.)* |
+
+### Akar Penyebab Bug "Jendela Ditarik Sangat Kecil Menutup Sendiri" (U1a)
+
+Reproduksi lewat unit test `every_tab_and_frame_handles_tiny_sizes_without_panic` menemukan **dua panic `f32::clamp` dengan `min > max`**:
+1. **`src/ui/tabs/settings.rs` (`push_card_detection`):**
+   `let edit_w = (approx_text_w(...) + 24.0).clamp(178.0, w)` — ketika jendela ditarik sempit hingga lebar konten kartu `w < 178.0` (atau `content_rect` menjadi `0x0`), `f32::clamp(178.0, w)` langsung panic (`min = 178.0 > max = 144.0`).
+2. **`src/ui/tabs/mod.rs` (`push_scrollbar`):**
+   `((viewport_h / total_h) * track.h).clamp(24.0, track.h)` — ketika tinggi jendela ditarik pendek hingga `track.h` berada di kisaran `12..24` DIP (terjadi di tab Connections maupun Settings), `f32::clamp(24.0, track.h)` panic (`min = 24.0 > max = 16.0`).
+
+Karena `Cargo.toml` memakai `panic = "abort"` pada profil release, panic di dalam `wnd_proc` langsung mematikan proses `--ui` tanpa dialog error — sehingga di mata pengguna jendela terlihat menutup sendiri. Selain memperbaiki kedua `clamp` tersebut, semua fungsi layout kini menolak ukuran nol/terlalu kecil dengan aman, `paint_frame`/`WM_SIZE` melewati gambar saat minimize atau ukuran klien 0, dan `WM_GETMINMAXINFO` menjaga ukuran minimum jendela di **960×600 DIP** (diskalakan DPI).
+
+### File Baru & Berubah
+- **Baru:**
+  - `src/ui/anim.rs` — helper animasi murni (`ease_out_cubic`, `lerp`, `lerp_color`, `Tween`, `AnimKey`, `AnimBank`, + 5 unit test).
+  - `design/ui-preview/settings-small.png` — preview tab Settings pada ukuran kecil `1000×620` (1 kolom + scrollbar terlihat).
+- **Berubah:**
+  - `src/ui/mod.rs`, `src/ui/effects.rs`, `src/ui/shapes.rs`, `src/ui/theme.rs`, `src/ui/d2d.rs`, `src/ui/overview.rs`, `src/ui/window.rs`
+  - `src/ui/layout/frame.rs`, `src/ui/layout/beams.rs`, `src/ui/layout/flow.rs`
+  - `src/ui/tabs/mod.rs`, `src/ui/tabs/connections.rs`, `src/ui/tabs/processes.rs`, `src/ui/tabs/log.rs`, `src/ui/tabs/settings.rs`
+  - `examples/ui_preview.rs` (tambah preview `settings-small.png` dan mode benchmark CPU `--bench`)
+  - `design/ui-preview/*.png` (10 file PNG diperbarui)
+
+### Verifikasi Build, Test & Preview PNG
+- `cargo test`: **99/99 lulus** (0 gagal, 0 warning), termasuk test baru:
+  - **U1a:** `ui::window::tests::every_tab_and_frame_handles_tiny_sizes_without_panic` (uji semua 5 tab + frame pada `0x0`, `1x1`, `50x30`, `160x120`, `200x150`, `300x226`, `400x230`, `640x400`), `ui::window::tests::min_window_track_size_scales_with_dpi`.
+  - **U1b:** perluasan test Settings (verifikasi switch 1 kolom di `< 1100 DIP` dan `body_scrollbar_track` aktif).
+  - **U1c:** test `classify_nc_hit` (caption, resize border 6 px, `HTMAXBUTTON`, maximized).
+  - **U1d:** `ui::layout::beams::tests::default_view_hides_beam_labels_and_hover_or_selection_shows_backed_label`, `ui::layout::beams::tests::hit_test_beam_picks_nearest_x_within_radius_and_checks_vertical_span`.
+  - **U1e:** 5 test di `ui::anim::tests::*` + `ui::effects::tests::animations_require_full_effects_and_system_preference`.
+- `cargo test --examples`: **5/5 lulus** (0 warning, memverifikasi ke-10 PNG).
+- `cargo build --release --examples`: **lulus, 0 warning**.
+- `cargo build --release`: karena `target\release\netwatch.exe` sedang berjalan di mesin pemilik (`os error 5`), verifikasi build release dilakukan dengan `--target-dir %TEMP%\nw-u1` → **lulus, 0 warning** (folder sementara sudah dihapus kembali setelah verifikasi `dumpbin`).
+- **Path PNG preview yang diperbarui (sudah dicek visual):**
+  - `design/ui-preview/overview.png` (1440×900 — custom title bar, beam bersih tanpa label default)
+  - `design/ui-preview/overview-hover.png` (1440×900 — label beam berlatar gelap + kartu hover tanpa tumpang tindih)
+  - `design/ui-preview/overview-light.png` (1440×900 — tema terang + tombol caption gelap)
+  - `design/ui-preview/overview-simple.png` (1440×900 — mode Simple)
+  - `design/ui-preview/connections.png` (1440×900) & `design/ui-preview/connections-wide.png` (2000×1000)
+  - `design/ui-preview/processes.png` (1440×900)
+  - `design/ui-preview/log.png` (1440×900)
+  - `design/ui-preview/settings.png` (1440×900) & `design/ui-preview/settings-small.png` (1000×620 — 1 kolom + scrollbar)
+
+### Pengukuran CPU (Idle vs Hover, U1e)
+
+Diukur lewat `cargo run --release --example ui_preview -- --bench` (1440×900, Direct2D hardware GPU aktif `hw_d2d=true`, `GetProcessTimes`, tanpa menjalankan `netwatch.exe`):
+
+| Skenario | Frame | Durasi | CPU (ms) | CPU % (1 core) |
+|---|---:|---:|---:|---:|
+| **Idle (1 snapshot/dtk, 0 animasi aktif)** | 5 | 5,00 s | 31,2 ms | **0,62%** |
+| **Hover bursts (2 geser hover/dtk, 60 fps 140 ms → balik idle)** | 70 | 5,00 s | 578,1 ms | **11,56%** |
+| **Transisi terus-menerus 60 fps (puncak sesaat 160–200 ms)** | 87 | 2,00 s | 546,9 ms | **27,32%** |
+
+Saat tidak ada gerakan mouse / transisi selesai, timer 60 fps otomatis mati dan beban kembali ke **~0,6% single-core** (setara < 0,1% total CPU mesin multi-core). Saat jendela diminimize atau disembunyikan, tidak ada frame yang digambar (0% CPU UI).
+
+### Verifikasi `dumpbin` pada `netwatch.exe` (Release)
+- **`dumpbin /dependents`:**
+  - **Normal imports:** hanya DLL standar Windows & capture (tidak ada `d2d1.dll`, `dwrite.dll`, `d3d11.dll`, `dxgi.dll`, atau `windowscodecs.dll`).
+  - **Delay load imports:** tetap hanya **`d2d1.dll`** dan **`dwrite.dll`** (proses core tidak pernah memuat Direct2D/DirectWrite).
+- **`dumpbin /headers`:**
+  - **Resource Directory:** `25A000 [37F68]` (`.rsrc` = `0x38000`, ikon aplikasi, ikon tray, dan manifest tetap tertanam utuh; `build.rs` tidak diubah).
+
+### Checklist Uji Manual untuk Pemilik (jalankan sebagai Administrator)
+*(Tutup dulu `netwatch.exe` yang sedang aktif di tray sebelum `cargo build --release` setelah merge `gemini/U1`.)*
+1. **Tarik jendela sekecil mungkin (U1a):** tarik sisi/sudut jendela ke ukuran terkecil → jendela berhenti rapi di 960×600 DIP dan **tidak pernah menutup sendiri** di semua tab. Coba juga minimize ke taskbar lalu restore.
+2. **Custom title bar, maximize, double-click & Snap Layouts (U1c):**
+   - Pastikan tidak ada bar putih bawaan Windows di bagian atas; sudut jendela membulat dan ada bayangan tipis DWM.
+   - Drag area kosong di top bar untuk memindahkan jendela; **double-click** area kosong untuk maximize/restore.
+   - Saat **maximized**, pastikan top bar (logo, tab, tombol kanan atas) utuh dan tidak terpotong keluar atas layar.
+   - Arahkan kursor (diam ~0,5 detik) di atas tombol **Maximize** (ikon kotak) → pastikan **Windows 11 Snap Layouts** muncul.
+   - Coba `Win + Panah Kiri/Kanan/Atas/Bawah` dan seret ke tepi layar (Aero Snap) serta resize dari keempat sisi & sudut.
+   - Arahkan kursor ke tombol **Close (×)** → berubah menjadi merah halus; cek juga di **Light theme** dan **Dark theme**.
+   - Cek ikon dan judul `NetWatch` di taskbar dan `Alt+Tab` tetap normal.
+3. **Settings scroll & responsif (U1b):**
+   - Perkecil jendela ke sekitar `1000×620` atau `1450×680` → buka tab **Settings** → pastikan scrollbar tipis terlihat di sisi kanan, bisa di-scroll dengan roda mouse & di-drag, dan kartu otomatis menjadi 1 kolom di bawah lebar ~1100 DIP sehingga **Notifications** dan **Data & performance** terjangkau penuh.
+   - Cek tab Overview, Connections, Processes, dan Log di ukuran minimum 960×600: tidak ada teks/tombol yang tumpang tindih atau terpotong tanpa scrollbar.
+4. **Hover beam di Overview (U1d):**
+   - Buka **Overview** → pastikan panel *Connection activity* bersih tanpa label bertumpuk di bawah beam.
+   - Arahkan kursor ke salah satu beam → label 3 baris berlatar gelap + kartu detail muncul di atas beam tersebut tanpa saling menutupi; klik beam untuk pin/unpin.
+5. **Animasi & hemat daya (U1e):**
+   - Pindah antar tab (*Overview / Connections / Processes / Log*) → pil tab bergeser halus + isi tab fade cepat.
+   - Buka *Settings*: klik toggle switch & segmented control → knob/pil bergeser halus; ubah *Dashboard effects* ke **Simple** → semua transisi langsung instan.
+   - Klik baris di *Connections / Processes / Log* → panel detail fade-in halus; geser mouse di tombol/chip/baris → highlight muncul/hilang lembut.
+   - Diamkan kursor beberapa detik dan cek Task Manager → CPU proses `--ui` turun kembali mendekati 0% saat idle.
+
+### Pertanyaan Terbuka untuk Pemilik
+1. **Ukuran minimum 960×600 DIP:** apakah batas minimum ini sudah nyaman di layar laptop/monitor pemilik, atau ingin lebih kecil (mis. 900×560)?
+2. **Klik beam di Overview untuk pin label (U1d):** selain tampil saat hover, saat ini klik pada sebuah beam akan me-pin label beam tersebut (klik lagi atau klik area kosong untuk melepas). Apakah perilaku pin ini terasa membantu, atau lebih suka murni hover saja?
+3. **Kecepatan animasi (U1e):** durasi saat ini 140 ms (hover), 150–160 ms (fade & toggle), 180–200 ms (segmented & slide tab). Kalau terasa terlalu cepat atau terlalu lambat, tinggal ubah konstanta `DUR_*_MS` di `src/ui/anim.rs`.
+
