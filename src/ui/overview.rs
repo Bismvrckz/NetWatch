@@ -362,11 +362,12 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
         .unwrap_or(0);
 
     #[derive(Hash, PartialEq, Eq)]
+    // One beam per process + service + verdict (not per destination): an app talking to 7 IPs
+    // used to draw 7 identical needles side by side, which looked like a comb. Destinations are
+    // counted instead and shown in the label and hover card.
     struct BeamGroupKey {
         proc_lower: String,
         service: String,
-        dest_lower: String,
-        port: u16,
         verdict_code: u8,
     }
 
@@ -379,6 +380,7 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
         total_recv: u64,
         latest_unix_ms: u64,
         dest: String,
+        dests: BTreeSet<String>,
     }
 
     let mut groups: HashMap<BeamGroupKey, BeamGroupAcc<'_>> = HashMap::new();
@@ -398,8 +400,6 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
         let key = BeamGroupKey {
             proc_lower: c.process_name.to_ascii_lowercase(),
             service: c.service_name.clone().unwrap_or_default(),
-            dest_lower: dest.to_ascii_lowercase(),
-            port: c.key.remote_port,
             verdict_code: match bv {
                 BeamVerdict::Sus => 2,
                 BeamVerdict::Unusual => 1,
@@ -414,8 +414,10 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
             total_sent: 0,
             total_recv: 0,
             latest_unix_ms: c.first_seen_unix_ms,
-            dest,
+            dest: dest.clone(),
+            dests: BTreeSet::new(),
         });
+        entry.dests.insert(dest.to_ascii_lowercase());
         entry.conns += 1;
         entry.max_risk = entry.max_risk.max(c.score);
         entry.total_sent = entry.total_sent.saturating_add(c.bytes_sent);
@@ -423,6 +425,7 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
         if c.first_seen_unix_ms > entry.latest_unix_ms {
             entry.latest_unix_ms = c.first_seen_unix_ms;
             entry.rep = c;
+            entry.dest = dest;
         }
     }
 
@@ -449,9 +452,11 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
         alerting_procs.insert(g.rep.process_name.to_ascii_lowercase());
         let age_ms = latest_unix_ms.saturating_sub(g.latest_unix_ms);
         let age_min = (age_ms as f64 / 60_000.0) as f32;
-        let mut minute = (56.0 - age_min).clamp(4.0, 56.0);
-        while used_minutes.iter().any(|&m| (m - minute).abs() < 3.5) && minute > 5.0 {
-            minute -= 4.0;
+        // Real time position. Beams that land on top of each other get only a small nudge
+        // (1.5 min) so they stay readable without faking a time spread.
+        let mut minute = (59.0 - age_min).clamp(1.0, 59.0);
+        while used_minutes.iter().any(|&m| (m - minute).abs() < 1.4) && minute > 1.5 {
+            minute -= 1.5;
         }
         used_minutes.push(minute);
 
@@ -463,7 +468,7 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
         let details = build_beam_details(g.rep, g.verdict, g.conns, g.total_sent, g.total_recv, lang);
 
         // Stable FNV-1a hash from process + dest + port so fibre wobble never jitters across snapshots.
-        let id = stable_beam_id(&process_label, &g.dest, g.rep.key.remote_port);
+        let id = stable_beam_id(&process_label, beam_verdict_tag(g.verdict), 0);
 
         alerts.push(AlertBeam {
             id,
@@ -472,7 +477,11 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
             process: process_label,
             conns: g.conns,
             risk: g.max_risk.min(100),
-            dest: g.dest,
+            dest: if g.dests.len() > 1 {
+                format!("{} +{}", g.dest, g.dests.len() - 1)
+            } else {
+                g.dest
+            },
             port: g.rep.key.remote_port,
             time_label: format_clock_time(g.latest_unix_ms),
             inbound,
@@ -1173,6 +1182,14 @@ fn severity_rank(s: FlowSeverity) -> u8 {
     }
 }
 
+fn beam_verdict_tag(v: BeamVerdict) -> &'static str {
+    match v {
+        BeamVerdict::Sus => "sus",
+        BeamVerdict::Unusual => "unusual",
+        BeamVerdict::New => "new",
+    }
+}
+
 fn beam_verdict_rank(v: BeamVerdict) -> u8 {
     match v {
         BeamVerdict::Sus => 2,
@@ -1619,7 +1636,12 @@ mod tests {
         let snap = sample_snapshot();
         let beams = snapshot_to_beams(&snap);
 
-        assert_eq!(beams.alerts.len(), MAX_ALERT_BEAMS);
+        assert!(!beams.alerts.is_empty() && beams.alerts.len() <= MAX_ALERT_BEAMS);
+        // One beam per process + verdict: never two needles for the same app and verdict.
+        let mut seen = std::collections::HashSet::new();
+        for a in &beams.alerts {
+            assert!(seen.insert((a.process.clone(), a.verdict as u8)), "duplicate beam for {}", a.process);
+        }
         assert!(beams.alerts.iter().any(|a| a.verdict == BeamVerdict::Sus && a.risk == 87));
         assert!(beams.alerts.iter().any(|a| a.verdict == BeamVerdict::Unusual && a.risk == 48));
         assert!(!beams.strands.is_empty());

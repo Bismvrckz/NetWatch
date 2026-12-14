@@ -262,7 +262,11 @@ impl BeamsFrame {
     fn strand_y(&self, strand: &ProcessStrand, m: f32) -> f32 {
         let bytes = self.sample_bytes(strand, m);
         let span = (self.ribbon_base - self.ribbon_top).max(1.0);
-        let height = (bytes / self.max_bytes).clamp(0.0, 1.0) * span;
+        // Log scale: one big burst (e.g. a download manager) used to flatten every other
+        // process into a single line on the baseline. ln(1+x) keeps small traffic visible.
+        let height = ((1.0 + bytes.max(0.0)).ln() / (1.0 + self.max_bytes.max(1.0)).ln())
+            .clamp(0.0, 1.0)
+            * span;
         self.ribbon_base - height
     }
 
@@ -389,7 +393,8 @@ pub fn layout_beams_with_selection(
             let (source_strand_idx, y0) = frame.alert_start_y(&data.strands, alert);
             let y_end = frame.risk_y(alert.risk as f32);
             let fibre_count = beam_fibre_count_for_mode(alert.conns, effects);
-            let half_width = 6.0 + (alert.conns.min(40) as f32) * 1.6;
+            // Wider minimum so a 1-connection beam reads as a soft fan of light, not a needle.
+            let half_width = (14.0 + (alert.conns.min(40) as f32) * 1.4).min(64.0);
             ComputedBeam {
                 alert,
                 source_strand_idx,
@@ -904,16 +909,17 @@ fn push_beams(
         for k in 0..b.fibre_count {
             let frac = k as f32 / denom;
             let fan = (frac - 0.5) * 2.0 * b.half_width;
-            let sx = b.x + fan * 0.14 + (rng.next_f32() - 0.5) * 2.5;
+            // Fibres leave the strand spread out and funnel into the risk dot (mockup look).
+            let sx = b.x + fan * 0.55 + (rng.next_f32() - 0.5) * 2.5;
             let sy = b.y0 + (rng.next_f32() - 0.5) * 3.0;
             let wobble = (rng.next_f32() - 0.5) * 8.0;
 
             let c1 = Point::new(
-                spine_c1.x + fan * 0.78 + wobble,
+                spine_c1.x + fan * 0.62 + wobble,
                 sy + h_span * 0.42,
             );
             let c2 = Point::new(
-                spine_c2.x + fan * 0.24,
+                spine_c2.x + fan * 0.16,
                 b.y_end - h_span * 0.22,
             );
             let end = Point::new(b.x, b.y_end);
@@ -952,7 +958,7 @@ fn push_beams(
         } else if is_hot {
             (0.88 * dim, 0.70 * dim, 0.96 * dim, 1.85)
         } else {
-            (0.54 * dim, 0.36 * dim, 0.82 * dim, 1.3)
+            (0.30 * dim, 0.20 * dim, 0.70 * dim, 1.0)
         };
         if !simple && is_hot {
             // Soft outer highlight ribbon along the hovered beam's spine.
