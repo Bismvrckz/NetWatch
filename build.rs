@@ -22,6 +22,13 @@ fn main() {
         );
         println!("cargo:rustc-link-arg-bin=netwatch=/MANIFESTUAC:NO");
 
+        // Core and UI share one exe. Delay-load the graphics DLLs so Windows only maps them when the
+        // UI process (`--ui`) first calls Direct2D/DirectWrite/WIC; the always-running core never loads them.
+        for dll in ["d2d1.dll", "dwrite.dll", "windowscodecs.dll"] {
+            println!("cargo:rustc-link-arg-bin=netwatch=/DELAYLOAD:{dll}");
+        }
+        println!("cargo:rustc-link-arg-bin=netwatch=delayimp.lib");
+
         embed_resource::compile_for(
             "assets/netwatch.rc",
             std::iter::empty::<&str>(),

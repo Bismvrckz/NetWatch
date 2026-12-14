@@ -69,7 +69,7 @@ Referensi bentuk data: fungsi JS di `design/mockup/index.html` (cari `alerts`, `
 | I1 | G ☑ | **Protokol IPC (Rust murni).** `src/ipc/protocol.rs`: enum pesan core→UI (`Snapshot` tiap 1 dtk: koneksi, `event_rates`, `process_bytes`, statistik capture; `Alert`; `LogResult`) dan UI→core (`TrustProcess`, `TrustDestination`, `Pause`, `Clear`, `SetSettings`, `ReadLog{days,types,query}`, `Bye`). Bingkai = panjang `u32` little-endian + JSON (`serde_json`, sudah ada). Tolak bingkai > 16 MB / JSON rusak tanpa panic. Tipe yang memakai `Instant` diganti angka (ms sejak start) di sisi pesan. | A2 | ☑ Test: roundtrip tiap pesan; bingkai kepotong/terlalu besar/JSON rusak → error, bukan panic. |
 | I2 | G ☑ | **Named pipe.** `src/ipc/pipe.rs`: server (core) + client (UI), blocking di thread sendiri. Nama `\\.\pipe\netwatch-<session id>`. Keamanan: DACL hanya SYSTEM + Administrators (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, dan server cek `GetNamedPipeClientProcessId` = PID proses UI yang dia jalankan. Satu client sekaligus; client putus → server kembali menunggu. | I1 | ☑ Test (tanpa admin: test boleh pakai DACL user saat ini lewat parameter): client kirim/terima pesan; client kedua ditolak; server tetap hidup setelah client putus. |
 | S1 | C/G ◐ | **Pisah proses.** Core: tanpa jendela utama (cukup message-only window untuk tray), jalankan pipe server, menu tray "Open" / double-click → spawn `netwatch.exe --ui` (kalau UI sudah jalan → fokuskan saja). UI: jendela sekarang dipindah ke mode `--ui`, ambil data dari pipe, kirim perintah lewat pipe, **exit saat jendela ditutup**. Core mati → UI tampilkan "Disconnected". UI crash → core tidak terpengaruh. | I2 | ◐ Kode & unit test lulus di `gemini/S1`; menunggu uji manual admin (buka/tutup UI 20× → RAM core ≤ 20 MB; semua fitur jalan). |
-| R2 | C | Modul `ui/d2d.rs` (hanya di proses UI): factory, render target, DirectWrite (font), device lost (`D2DERR_RECREATE_TARGET`). Ambil dari kode R1. | S1 | Jendela UI menggambar grafik R1 dengan data asli dari pipe. |
+| R2 | C+G ◐ | Modul `ui/d2d.rs` (hanya di proses UI): factory, render target, DirectWrite (font), device lost (`D2DERR_RECREATE_TARGET`). Ambil dari kode R1. | S1 | ☑ Backend `src/ui/d2d.rs` + preview PNG selesai (G); menunggu S1 untuk sambung ke jendela UI dengan data asli dari pipe. |
 | R3 | C+G | **Lapisan bentuk (portable):** `ui/shapes.rs` (`Shape::Line/Curve/Rect/Text/Glow`) + backend Direct2D. Fungsi layout grafik = Rust murni → **G** bisa port layout dari JS mockup (beams, bundles, ribbon) ke fungsi yang mengembalikan `Vec<Shape>`, dengan test. **C** mengerjakan backend gambarnya. | R2 | Test layout (G): jumlah serat = f(koneksi), titik ujung = f(skor). Gambar sama dengan mockup (C, dicek pemilik). |
 | R4 | C | Kerangka jendela baru: top bar (logo NETWATCH, tab, ikon), ganti tab, DPI, tema gelap/terang, background kaca (Mica/Acrylic DWM) + mata blur di belakang. | R2 | Bisa pindah 5 view (kosong dulu); DPI 100/150% rapi. |
 
@@ -327,3 +327,50 @@ Jalankan `target\release\netwatch.exe` (UAC admin) lalu cek urutan ini:
 2. **Startup diam di tray vs langsung buka UI:** sesuai spesifikasi S1 (*"No visible window"* di core, *"tray icon appears, Open shows window"*), core sekarang mulai diam di tray sampai user klik ikon tray atau menjalankan `netwatch.exe` lagi. Jika pemilik ingin jendela otomatis terbuka saat pertama kali diluncurkan, cukup tambahkan satu `ipc_tx.send(IpcControl::OpenOrFocusUi)` saat startup core.
 3. **Payload snapshot besar (catatan dari I1/I2):** buffer snapshot kini dipakai ulang saat UI terbuka dan dibebaskan total saat UI tutup, namun jika suatu saat ada >5.000 koneksi aktif terus-menerus sambil UI terbuka, pengiriman ~3 MB JSON/detik tetap perlu dipantau di tahap P2.
 4. **Satu executable untuk core & UI:** ketika Direct2D ditambahkan ke `src/ui/d2d.rs` di R2 nanti, pastikan pemanggilan DLL Direct2D/DWrite tidak memicu load DLL di startup core (misalnya pakai `/DELAYLOAD:d2d1.dll` & `/DELAYLOAD:dwrite.dll` atau `LoadLibraryW` di proses UI saja), karena jika DLL di-import secara statis di satu binary yang sama, Windows loader bisa memuat `d2d1.dll` ke proses core juga! Ini catatan penting sebelum R2.
+
+## Laporan Gemini (R2)
+
+- **Status:** Selesai untuk bagian backend Direct2D (`src/ui/d2d.rs`), migrasi `examples/d2d_proto.rs`, helper kartu hover `layout_beam_hover_card`, dan 5 preview PNG (`◐` di tabel R2: backend selesai, tinggal disambungkan ke jendela proses `--ui` setelah S1 merge).
+- **Branch:** `gemini/R2` (dari `devel`, belum di-push; `main`, `src/main.rs`, `src/ui/window.rs`, dan `src/ui/tray.rs` tidak disentuh).
+- **Commits:**
+  - `630159c` — `R2: add Direct2D backend (ui::d2d) and migrate d2d_proto`
+  - `965a858` — `R2: add BeamHoverCard layout, layout_png example, and preview PNGs`
+  - *(commit laporan ini di `ROADMAP.md` menyusul tepat setelahnya)*
+- **File baru / berubah:**
+  - `src/ui/d2d.rs` — backend Direct2D + DirectWrite untuk `&[Shape]` (hanya dipakai di proses UI):
+    - Bagian device-independent: `ID2D1Factory1`, `IDWriteFactory`, stroke style solid/grid/mark, pengukuran rasio baseline Segoe UI sekali saat init, dan cache `IDWriteTextFormat` dengan kunci `(size, weight)`.
+    - Bagian per-target: `ID2D1HwndRenderTarget` + `ID2D1DeviceContext` (`D2D1_PRIMITIVE_BLEND_ADD` aktif; bila tidak tersedia, otomatis fallback ke normal blend dan mencetak peringatan), brush solid yang dipakai ulang, serta cache linear/radial gradient brush (kunci stop warna, dibatasi 128 entri agar tidak tumbuh tanpa batas). Buffer sementara UTF-16/titik/stop dipakai ulang antar frame.
+    - Pemulihan otomatis saat `D2DERR_RECREATE_TARGET` (lepas dan buat ulang target HWND tanpa membongkar factory).
+    - Mode offscreen PNG lewat WIC: `render_png(shapes, size, dpi, path)` dan `D2dRenderer::render_to_png(...)`.
+    - API publik bersih tanpa membocorkan tipe `windows` kecuali `HWND` pada `attach(hwnd)` (`resize`, `set_dpi`, `set_clear_color`, `target_size_dip`, `additive_supported`, `draw`, `detach`).
+  - `src/ui/mod.rs` — hanya menambah 1 baris `pub mod d2d;`.
+  - `src/ui/layout/beams.rs` — murni tambahan: fungsi baru `layout_beam_hover_card(&BeamHoverCard) -> Vec<Shape>` untuk menggambar kartu kaca hover (bayangan halus, latar gelap transparan, border tipis sesuai verdict, garis gradien di bawah endpoint, baris detail, dan pil merah `Risk score`) + pengecekan di unit test.
+  - `examples/d2d_proto.rs` — dimigrasikan ke `netwatch::ui::d2d::D2dRenderer` (~826 baris kode D2D/WIC duplikat dihapus; mode interaktif, `--bench`, `--software`, dan `--png` tetap jalan).
+  - `examples/layout_png.rs` — contoh penghasil 5 PNG preview memakai `d2d::render_png` dan data contoh yang sama dengan `examples/layout_svg.rs`.
+  - `design/layout-preview/events.png`, `beams.png`, `beams-hover.png`, `flow.png`, `proc_traffic.png` — 5 hasil render Direct2D.
+- **Verifikasi build, test, dan benchmark:**
+  - `cargo test` — **47/47 lulus** (0 warning), termasuk 3 test baru di `ui::d2d`: `render_png_draws_every_shape_variant_and_brush_type`, `text_format_cache_reuses_same_size_and_weight`, `standalone_render_png_respects_dpi_scaling` (cek 144 DPI = 1,5× piksel di header PNG).
+  - `cargo test --examples` — **4/4 lulus** (`d2d_proto` 2 test, `layout_png` 1 test, `layout_svg` 1 test).
+  - `cargo build --release` — lulus (0 warning).
+  - `cargo build --release --examples` — lulus (0 warning).
+  - `cargo run --release --example d2d_proto -- --png ...` — lulus (`additive_blend=true`).
+  - `cargo run --release --example d2d_proto -- --bench` (Hardware GPU, via `ui::d2d`):
+    - `D2D1_PRIMITIVE_BLEND_ADD`: **true**
+    - Private Bytes: baseline `1.64 MB` → tampil 120 frame `60.98 MB` (R1: `60.99 MB`) → setelah hide `26.37 MB` (R1: `26.91 MB`) → setelah 20 siklus show/hide `32.22 MB` (plateau di siklus 10/15/20: `31.80 / 32.10 / 32.22 MB`).
+    - CPU saat tampil: **0.62%** @ 1 redraw/detik (`62.5 ms` / 10 dtk), **5.93%** @ 30 redraws/detik (`593.8 ms` / 10 dtk — lebih dari 2× lebih ringan dibanding R1 `12.80%` karena cache brush/font & buffer scratch dipakai ulang).
+- **Preview PNG untuk dicek visual:**
+  - `design/layout-preview/events.png` (820×210)
+  - `design/layout-preview/beams.png` (526×756)
+  - `design/layout-preview/beams-hover.png` (526×756, hover `updater_x.exe` SUS + kartu kaca `Suspicious connection`)
+  - `design/layout-preview/flow.png` (820×600)
+  - `design/layout-preview/proc_traffic.png` (960×160)
+- **Perbedaan jujur dibanding SVG preview dan mockup (`design/mockup/index.html`):**
+  1. **Efek blur kaca & latar belakang mata:** `beams-hover.png` memakai kartu gelap semi-transparan bergradien (terlihat garis beam redup di baliknya), tetapi belum memakai `backdrop-filter: blur(18px)` sungguhan maupun latar mata biru DWM/Mica (memang masuk task R4).
+  2. **Posisi kartu hover di `beams-hover.png`:** `card_rect` dari `build_hover_card` (`beam.x + 40`) sedikit menimpa bagian kanan teks label `203.0.113.77` milik beam yang sedang di-hover (perilaku sama seperti formula JS mockup `hot.x + 40`; `build_hover_card` tidak diubah agar perubahan di `beams.rs` tetap murni aditif).
+  3. **Judul kartu hover:** mockup HTML memakai `text-transform: uppercase` + dua baris (`SUSPICIOUS\nCONNECTION`), sedangkan `layout_beam_hover_card` menampilkan satu baris `"Suspicious connection"` sesuai `BeamHoverCard.title` dan spesifikasi R2.
+  4. **Additive blending & halo:** di Direct2D (`D2D1_PRIMITIVE_BLEND_ADD`), pendaran puncak grafik `events.png` dan ujung beam `beams.png` terlihat lebih halus dan konsisten daripada SVG (`mix-blend-mode: plus-lighter` yang hasilnya bisa beda antar browser). Garis `Polyline` pada pita atas `beams.png` digambar sebagai satu `ID2D1PathGeometry` sehingga mulus tanpa titik terang di tiap simpul.
+  5. **Perbedaan bawaan dari layout R3:** sama seperti laporan R3 (ikon lingkaran konsentris vektor di `flow.png` alih-alih emoji Unicode, label sumbu Y byte di `proc_traffic.png`, dan seri ke-7 `WFP 5157` di `events.png`).
+- **Pertanyaan terbuka untuk pemilik / tahap R4 & V1:**
+  1. Cek visual 5 PNG di `design/layout-preview/*.png` (terutama `beams-hover.png`): apakah gaya kartu kaca `Suspicious connection` dan jarak posisinya terhadap label beam sudah pas, atau sebaiknya `build_hover_card` nanti menggeser kartu sedikit lebih ke kanan/atas supaya label `203.0.113.77` tidak tertutup?
+  2. Saat menyambungkan `D2dRenderer` ke jendela UI (R4/V1) yang punya efek DWM Mica/Acrylic di belakang panel, apakah `clear_color` perlu mendukung `alpha = 0.0` (transparan di atas kompositor DWM / `DirectComposition`) atau cukup `HwndRenderTarget` opaque dulu untuk tahap awal?
+  3. Untuk mode **Simple** di V6 (RDP / tanpa GPU), apakah `D2dRenderer::new_with_software(true)` sudah cukup atau perlu opsi tambahan di `D2dRenderer` untuk mematikan `glow_halo`?

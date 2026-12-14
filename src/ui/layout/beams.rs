@@ -663,6 +663,222 @@ fn push_beam_labels(
     }
 }
 
+/// Convert a [`BeamHoverCard`] into portable glass-card [`Shape`] primitives.
+///
+/// Mirrors the floating `.alert` hover card in `design/mockup/index.html` (dark translucent
+/// rounded panel, thin verdict-tinted border, gradient divider under the endpoint row,
+/// key-value detail rows, and a highlighted Risk score pill when `card.high_risk` is true).
+pub fn layout_beam_hover_card(card: &BeamHoverCard) -> Vec<Shape> {
+    let r = card.card_rect;
+    if !r.is_finite() || r.w < 80.0 || r.h < 80.0 {
+        return Vec::new();
+    }
+
+    let mut shapes = Vec::with_capacity(16 + card.rows.len() * 3);
+
+    // Soft drop shadow underneath the floating glass card.
+    shapes.push(Shape::RoundRect {
+        x: r.x,
+        y: r.y + 6.0,
+        w: r.w,
+        h: r.h,
+        radius: 12.0,
+        fill: Some(Brush::Solid(Color::rgba8(0, 0, 0, 0.36))),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+
+    // Dark translucent frosted card surface + thin border tinted for SUS/UNUSUAL alerts.
+    let border_col = match card.verdict {
+        BeamVerdict::Sus => Color::rgba8(255, 77, 61, 0.42),
+        BeamVerdict::Unusual => Color::rgba8(255, 181, 71, 0.35),
+        BeamVerdict::New => Color::rgba8(160, 190, 220, 0.22),
+    };
+    let card_fill = Brush::LinearGradient {
+        start: Point::new(r.x, r.y),
+        end: Point::new(r.x, r.y + r.h),
+        stops: vec![
+            GradientStop::new(0.0, Color::rgba8(44, 54, 66, 0.86)),
+            GradientStop::new(1.0, Color::rgba8(24, 32, 42, 0.90)),
+        ],
+    };
+    shapes.push(Shape::RoundRect {
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+        radius: 12.0,
+        fill: Some(card_fill),
+        stroke: Some(Stroke::solid(border_col, 1.0)),
+        blend: BlendMode::Normal,
+    });
+
+    // Subtle top edge glass specular highlight.
+    shapes.push(Shape::Line {
+        from: Point::new(r.x + 12.0, r.y + 1.0),
+        to: Point::new(r.x + r.w - 12.0, r.y + 1.0),
+        color: Color::rgba8(255, 255, 255, 0.10),
+        width: 1.0,
+        dash: DashKind::Solid,
+        blend: BlendMode::Normal,
+    });
+
+    let lx = r.x + 16.0;
+    let rx = r.x + r.w - 16.0;
+    let label_col = Color::rgb8(154, 167, 180); // #9aa7b4
+
+    // Title row + external-arrow glyph on the right.
+    shapes.push(Shape::Text {
+        pos: Point::new(lx, r.y + 26.0),
+        text: card.title.clone(),
+        size: 12.5,
+        weight: FontWeight::SemiBold,
+        color: BRIGHT_TEXT,
+        align: TextAlign::Left,
+    });
+    shapes.push(Shape::Text {
+        pos: Point::new(rx, r.y + 26.0),
+        text: "\u{2197}".to_string(),
+        size: 13.0,
+        weight: FontWeight::Normal,
+        color: MUTED_TEXT,
+        align: TextAlign::Right,
+    });
+
+    // Process + timestamp subtitle.
+    shapes.push(Shape::Text {
+        pos: Point::new(lx, r.y + 44.0),
+        text: card.subtitle.clone(),
+        size: 10.5,
+        weight: FontWeight::Normal,
+        color: MUTED_TEXT,
+        align: TextAlign::Left,
+    });
+
+    // Primary endpoint row (Remote / From) + warm horizontal gradient underline.
+    shapes.push(Shape::Text {
+        pos: Point::new(lx, r.y + 68.0),
+        text: card.endpoint_label.clone(),
+        size: 11.0,
+        weight: FontWeight::Normal,
+        color: label_col,
+        align: TextAlign::Left,
+    });
+    shapes.push(Shape::Text {
+        pos: Point::new(rx, r.y + 68.0),
+        text: card.endpoint_value.clone(),
+        size: 11.0,
+        weight: FontWeight::Normal,
+        color: BRIGHT_TEXT,
+        align: TextAlign::Right,
+    });
+
+    let (u_start, u_mid) = match card.verdict {
+        BeamVerdict::Sus => (Color::rgb8(255, 90, 60), Color::rgb8(255, 178, 122)),
+        BeamVerdict::Unusual => (Color::rgb8(255, 181, 71), Color::rgb8(255, 214, 145)),
+        BeamVerdict::New => (Color::rgb8(92, 200, 255), Color::rgb8(169, 227, 255)),
+    };
+    shapes.push(Shape::Rect {
+        x: lx,
+        y: r.y + 77.0,
+        w: (rx - lx).max(1.0),
+        h: 1.0,
+        fill: Some(Brush::LinearGradient {
+            start: Point::new(lx, r.y + 77.0),
+            end: Point::new(rx, r.y + 77.0),
+            stops: vec![
+                GradientStop::new(0.0, u_start),
+                GradientStop::new(0.45, u_mid),
+                GradientStop::new(1.0, Color::rgba8(255, 255, 255, 0.22)),
+            ],
+        }),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+
+    // Detail key-value rows.
+    for (idx, (key, val)) in card.rows.iter().enumerate() {
+        let baseline_y = r.y + 98.0 + (idx as f32) * 24.0;
+        shapes.push(Shape::Text {
+            pos: Point::new(lx, baseline_y),
+            text: key.clone(),
+            size: 11.0,
+            weight: FontWeight::Normal,
+            color: label_col,
+            align: TextAlign::Left,
+        });
+        shapes.push(Shape::Text {
+            pos: Point::new(rx, baseline_y),
+            text: val.clone(),
+            size: 11.0,
+            weight: FontWeight::Normal,
+            color: BRIGHT_TEXT,
+            align: TextAlign::Right,
+        });
+        if idx + 1 < card.rows.len() {
+            shapes.push(Shape::Line {
+                from: Point::new(lx, baseline_y + 8.0),
+                to: Point::new(rx, baseline_y + 8.0),
+                color: Color::rgba8(160, 190, 220, 0.07),
+                width: 1.0,
+                dash: DashKind::Solid,
+                blend: BlendMode::Normal,
+            });
+        }
+    }
+
+    // Bottom Risk score row (with red translucent highlight pill when `high_risk` is true).
+    let box_y = r.y + 90.0 + (card.rows.len() as f32) * 24.0;
+    let box_h = 28.0;
+    if card.high_risk {
+        shapes.push(Shape::RoundRect {
+            x: r.x + 8.0,
+            y: box_y,
+            w: (r.w - 16.0).max(1.0),
+            h: box_h,
+            radius: 6.0,
+            fill: Some(Brush::LinearGradient {
+                start: Point::new(r.x + 8.0, box_y),
+                end: Point::new(r.x + r.w - 8.0, box_y),
+                stops: vec![
+                    GradientStop::new(0.0, Color::rgba8(255, 77, 61, 0.34)),
+                    GradientStop::new(1.0, Color::rgba8(255, 77, 61, 0.06)),
+                ],
+            }),
+            stroke: None,
+            blend: BlendMode::Normal,
+        });
+    }
+
+    let risk_baseline = box_y + 18.0;
+    shapes.push(Shape::Text {
+        pos: Point::new(lx, risk_baseline),
+        text: "Risk score".to_string(),
+        size: 11.5,
+        weight: FontWeight::Normal,
+        color: if card.high_risk {
+            Color::rgb8(255, 210, 204) // #ffd2cc
+        } else {
+            label_col
+        },
+        align: TextAlign::Left,
+    });
+    shapes.push(Shape::Text {
+        pos: Point::new(rx, risk_baseline),
+        text: card.risk.to_string(),
+        size: 11.5,
+        weight: FontWeight::SemiBold,
+        color: if card.high_risk {
+            Color::rgb8(255, 106, 90) // #ff6a5a
+        } else {
+            BRIGHT_TEXT
+        },
+        align: TextAlign::Right,
+    });
+
+    shapes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,6 +1023,13 @@ mod tests {
         assert_eq!(card.risk, 87);
         assert!(card.high_risk);
         assert_eq!(card.endpoint_value, "203.0.113.77:4444");
+
+        let card_shapes = layout_beam_hover_card(&card);
+        assert!(all_shapes_finite(&card_shapes));
+        assert!(card_shapes.iter().any(|s| matches!(
+            s,
+            Shape::Text { text, .. } if text == "Suspicious connection"
+        )));
 
         // Verify the non-hovered beam's endpoint glow got dimmed (center alpha < 0.5).
         let glows: Vec<f32> = hovered
