@@ -1,11 +1,14 @@
+//! Jendela utama proses **UI** (`netwatch.exe --ui`).
+//!
+//! Membaca snapshot & event dari proses core melalui `ClientConnection` (named pipe),
+//! dan mengirim perintah user (Trust proses/tujuan, ganti tema/settings, Bye) lewat pipe.
+//! Menutup jendela akan mengakhiri proses UI sepenuhnya (tidak bersembunyi ke tray).
+
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
-use crossbeam_channel::Sender;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -16,9 +19,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Controls::{
-    InitCommonControlsEx, CDRF_DODEFAULT, CDRF_NEWFONT, CDRF_NOTIFYITEMDRAW, CDDS_ITEMPREPAINT,
-    CDDS_PREPAINT, EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES,
-    INITCOMMONCONTROLSEX, LVCFMT_LEFT, LVCOLUMNW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVIF_TEXT,
+    InitCommonControlsEx, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NEWFONT,
+    CDRF_NOTIFYITEMDRAW, EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES,
+    INITCOMMONCONTROLSEX, LVCFMT_LEFT, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT,
     LVM_GETCOLUMNWIDTH, LVM_GETHEADER, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_SETBKCOLOR,
     LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT, LVM_SETTEXTBKCOLOR,
     LVM_SETTEXTCOLOR, LVNI_SELECTED, LVN_GETDISPINFOW, LVSICF_NOINVALIDATEALL, LVSICF_NOSCROLL,
@@ -26,39 +29,32 @@ use windows::Win32::UI::Controls::{
     LVS_SINGLESEL, NMHDR, NMLVCUSTOMDRAW, NMLVDISPINFOW, NM_CUSTOMDRAW, NM_RCLICK, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowTextW,
-    LoadCursorW, LoadIconW, MoveWindow, PostQuitMessage, RegisterClassW, SendMessageW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TrackPopupMenu, TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX,
+    IsIconic, KillTimer, LoadCursorW, LoadIconW, MoveWindow, PostQuitMessage, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TrackPopupMenu, TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX,
     BS_AUTORADIOBUTTON, BS_PUSHBUTTON, BS_PUSHLIKE, CREATESTRUCTW, CW_USEDEFAULT, EN_CHANGE,
     ES_AUTOHSCROLL, GWLP_USERDATA, HMENU, IDC_ARROW, MF_STRING, MSG, NONCLIENTMETRICSW,
-    SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_TOPALIGN, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_TOPALIGN, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
     WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_NOTIFY, WM_SETFONT,
     WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE,
     WS_GROUP, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
-use crate::aggregator::SharedState;
-use crate::capture::wfp::{
-    enable_wfp_audit, revert_wfp_audit, start_wfp_subscription, WfpSubscription,
-};
-use crate::config::{load_settings, save_settings, ThemeSetting};
-use crate::model::{ConnEvent, Connection, Verdict};
+use crate::config::{SettingsConfig, ThemeSetting};
+use crate::ipc::pipe::ClientConnection;
+use crate::ipc::protocol::{ConnectionDto, CoreToUi, SnapshotDto, UiToCore};
+use crate::model::Verdict;
 use crate::ui::theme::{self, Palette, ThemeMode};
-use crate::ui::tray::{
-    TrayManager, TrayStatus, IDM_TRAY_EXIT, IDM_TRAY_LOGS, IDM_TRAY_OPEN, IDM_TRAY_PAUSE,
-    IDM_TRAY_WFP, WM_TRAYICON,
-};
 
 pub const WINDOW_CLASS_NAME: &str = "NetWatchMainWindow";
-pub const WM_RESTORE_INSTANCE: u32 = WM_APP + 2;
 
-const IDT_REFRESH: usize = 1;
+const IDT_IPC_POLL: usize = 1;
+const IPC_POLL_MS: u32 = 100;
 
 const IDC_BTN_ALL: i32 = 201;
 const IDC_BTN_SUS: i32 = 202;
@@ -106,24 +102,16 @@ enum VerdictFilter {
 }
 
 struct RowDisplay {
-    conn: Connection,
+    conn: ConnectionDto,
     cols: [String; 13],
 }
 
-pub struct UiContext {
-    pub shared: Arc<RwLock<SharedState>>,
-    pub tx: Sender<ConnEvent>,
-    pub paused: Arc<AtomicBool>,
-    pub logs_dir: PathBuf,
-    pub theme_path: PathBuf,
-    pub wfp_prev_path: PathBuf,
-    pub wfp_sub: Option<WfpSubscription>,
-    pub settings_path: PathBuf,
-}
-
 struct WindowState {
-    ctx: UiContext,
-    tray: Option<TrayManager>,
+    conn: Option<ClientConnection>,
+    disconnected: bool,
+    has_snapshot: bool,
+    last_snapshot: SnapshotDto,
+    settings: SettingsConfig,
     hwnd_list: HWND,
     hwnd_status: HWND,
     hwnd_search: HWND,
@@ -176,7 +164,9 @@ impl Drop for WindowState {
     }
 }
 
-pub fn run_gui(ctx: UiContext) -> anyhow::Result<()> {
+/// Buka jendela utama UI dan jalankan message loop Win32 sampai user menutup jendela
+/// atau core mengirim `CoreToUi::Shutdown`.
+pub fn run_ui_window(conn: ClientConnection) -> anyhow::Result<()> {
     unsafe {
         let icc = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -201,14 +191,15 @@ pub fn run_gui(ctx: UiContext) -> anyhow::Result<()> {
         };
         RegisterClassW(&wc);
 
-        let theme_mode = match load_settings(&ctx.settings_path).theme {
-            ThemeSetting::System => ThemeMode::System,
-            ThemeSetting::Light => ThemeMode::Light,
-            ThemeSetting::Dark => ThemeMode::Dark,
-        };
+        let settings = SettingsConfig::default();
+        let theme_mode = theme_setting_to_mode(settings.theme);
+
         let state = Box::new(WindowState {
-            ctx,
-            tray: None,
+            conn: Some(conn),
+            disconnected: false,
+            has_snapshot: false,
+            last_snapshot: SnapshotDto::default(),
+            settings,
             hwnd_list: HWND::default(),
             hwnd_status: HWND::default(),
             hwnd_search: HWND::default(),
@@ -256,7 +247,7 @@ pub fn run_gui(ctx: UiContext) -> anyhow::Result<()> {
             0,
             1280 * dpi / 96,
             720 * dpi / 96,
-            SWP_NOZORDER | SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
 
@@ -266,7 +257,6 @@ pub fn run_gui(ctx: UiContext) -> anyhow::Result<()> {
             DispatchMessageW(&msg);
         }
 
-        // Bersihkan WindowState setelah message loop berakhir
         drop(Box::from_raw(state_ptr));
     }
     Ok(())
@@ -287,9 +277,9 @@ unsafe extern "system" fn wnd_proc(
         unsafe { init_controls(hwnd, state) };
         apply_font(state);
         apply_theme(hwnd, state);
-        state.tray = Some(TrayManager::new(hwnd));
-        unsafe { SetTimer(Some(hwnd), IDT_REFRESH, 1000, None) };
-        refresh_view(hwnd, state);
+        set_status_text(state, "Menghubungkan ke NetWatch core...");
+        unsafe { SetTimer(Some(hwnd), IDT_IPC_POLL, IPC_POLL_MS, None) };
+        poll_ipc(hwnd, state);
         return LRESULT(0);
     }
 
@@ -347,7 +337,12 @@ unsafe extern "system" fn wnd_proc(
                 unsafe {
                     let w = SendMessageW(state.hwnd_list, LVM_GETCOLUMNWIDTH, Some(WPARAM(i)), None).0;
                     let w = w * state.dpi as isize / old_dpi as isize;
-                    SendMessageW(state.hwnd_list, LVM_SETCOLUMNWIDTH, Some(WPARAM(i)), Some(LPARAM(w)));
+                    SendMessageW(
+                        state.hwnd_list,
+                        LVM_SETCOLUMNWIDTH,
+                        Some(WPARAM(i)),
+                        Some(LPARAM(w)),
+                    );
                 }
             }
             apply_font(state);
@@ -367,35 +362,8 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == IDT_REFRESH {
-                refresh_view(hwnd, state);
-            }
-            LRESULT(0)
-        }
-        WM_RESTORE_INSTANCE => {
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
-            }
-            LRESULT(0)
-        }
-        WM_TRAYICON => {
-            let event_msg = (lparam.0 & 0xFFFF) as u32;
-            match event_msg {
-                0x0203 /* WM_LBUTTONDBLCLK */ | 0x0202 /* WM_LBUTTONUP */ => {
-                    unsafe {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
-                }
-                0x0205 /* WM_RBUTTONUP */ => {
-                    let paused = state.ctx.paused.load(Ordering::Relaxed);
-                    let wfp_active = state.ctx.wfp_sub.is_some();
-                    if let Some(tray) = &state.tray {
-                        tray.show_context_menu(paused, wfp_active);
-                    }
-                }
-                _ => {}
+            if wparam.0 == IDT_IPC_POLL {
+                poll_ipc(hwnd, state);
             }
             LRESULT(0)
         }
@@ -411,7 +379,9 @@ unsafe extern "system" fn wnd_proc(
                         IDC_BTN_APP => VerdictFilter::App,
                         _ => VerdictFilter::All,
                     };
-                    refresh_view(hwnd, state);
+                    if !state.disconnected && state.has_snapshot {
+                        rebuild_view_from_snapshot(state);
+                    }
                 }
                 IDC_BTN_MODE => {
                     state.history_mode = !state.history_mode;
@@ -423,90 +393,59 @@ unsafe extern "system" fn wnd_proc(
                     unsafe {
                         let _ = SetWindowTextW(state.hwnd_mode_btn, label);
                     }
-                    refresh_view(hwnd, state);
+                    if !state.disconnected && state.has_snapshot {
+                        rebuild_view_from_snapshot(state);
+                    }
                 }
                 IDC_BTN_THEME => {
                     state.theme_mode = state.theme_mode.next();
-                    let mut settings = load_settings(&state.ctx.settings_path);
-                    settings.theme = match state.theme_mode {
-                        ThemeMode::System => ThemeSetting::System,
-                        ThemeMode::Light => ThemeSetting::Light,
-                        ThemeMode::Dark => ThemeSetting::Dark,
-                    };
-                    let _ = save_settings(&state.ctx.settings_path, &settings);
+                    state.settings.theme = theme_mode_to_setting(state.theme_mode);
                     apply_theme(hwnd, state);
+                    send_ui_command(
+                        hwnd,
+                        state,
+                        &UiToCore::SetSettings(state.settings.clone()),
+                    );
                 }
                 IDC_CHK_HIDE_LOCAL => {
                     let checked =
                         unsafe { SendMessageW(state.hwnd_chk_local, BM_GETCHECK, None, None) }.0
                             == 1;
                     state.hide_loopback = checked;
-                    refresh_view(hwnd, state);
+                    if !state.disconnected && state.has_snapshot {
+                        rebuild_view_from_snapshot(state);
+                    }
                 }
                 IDC_EDIT_SEARCH if code == EN_CHANGE => {
                     let mut buf = [0u16; 256];
                     let len = unsafe { GetWindowTextW(state.hwnd_search, &mut buf) } as usize;
                     state.search_query = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
-                    refresh_view(hwnd, state);
-                }
-                x if x == IDM_TRAY_OPEN as i32 => unsafe {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                    let _ = SetForegroundWindow(hwnd);
-                },
-                x if x == IDM_TRAY_PAUSE as i32 => {
-                    let prev = state.ctx.paused.load(Ordering::Relaxed);
-                    state.ctx.paused.store(!prev, Ordering::Relaxed);
-                }
-                x if x == IDM_TRAY_LOGS as i32 => {
-                    let path_wide: Vec<u16> = state
-                        .ctx
-                        .logs_dir
-                        .to_string_lossy()
-                        .encode_utf16()
-                        .chain(std::iter::once(0))
-                        .collect();
-                    unsafe {
-                        ShellExecuteW(
-                            Some(hwnd),
-                            w!("open"),
-                            PCWSTR(path_wide.as_ptr()),
-                            None,
-                            None,
-                            SW_SHOW,
-                        );
+                    if !state.disconnected && state.has_snapshot {
+                        rebuild_view_from_snapshot(state);
                     }
                 }
-                x if x == IDM_TRAY_WFP as i32 => {
-                    toggle_wfp(state);
-                    refresh_view(hwnd, state);
-                }
-                x if x == IDM_TRAY_EXIT as i32 => unsafe {
-                    state.tray.take();
-                    let _ = DestroyWindow(hwnd);
-                },
                 x if x == IDM_CTX_TRUST_PROC as i32 => {
-                    if let Some(row) = selected_row(state) {
-                        if let Some(path) = row.conn.process_path.clone() {
-                            let _ = state.ctx.tx.send(ConnEvent::TrustProcess {
-                                path,
-                                signer: row.conn.signer.clone(),
-                            });
-                        }
+                    if let Some((path, signer)) = selected_row(state)
+                        .and_then(|r| r.conn.process_path.clone().map(|p| (p, r.conn.signer.clone())))
+                    {
+                        send_ui_command(hwnd, state, &UiToCore::TrustProcess { path, signer });
                     }
                 }
                 x if x == IDM_CTX_TRUST_DEST as i32 => {
-                    if let Some(row) = selected_row(state) {
-                        let host = row
+                    if let Some((host, port)) = selected_row(state).map(|r| {
+                        let host = r
                             .conn
                             .domain
                             .clone()
-                            .unwrap_or_else(|| row.conn.key.remote_addr.to_string());
-                        let port = if row.conn.key.remote_port != 0 {
-                            Some(row.conn.key.remote_port)
+                            .unwrap_or_else(|| r.conn.key.remote_addr.to_string());
+                        let port = if r.conn.key.remote_port != 0 {
+                            Some(r.conn.key.remote_port)
                         } else {
                             None
                         };
-                        let _ = state.ctx.tx.send(ConnEvent::TrustDestination { host, port });
+                        (host, port)
+                    }) {
+                        send_ui_command(hwnd, state, &UiToCore::TrustDestination { host, port });
                     }
                 }
                 _ => {}
@@ -570,7 +509,7 @@ unsafe extern "system" fn wnd_proc(
                         };
                     }
                     NM_RCLICK => {
-                        if selected_row(state).is_some() {
+                        if !state.disconnected && selected_row(state).is_some() {
                             unsafe { show_row_context_menu(hwnd) };
                         }
                         return LRESULT(0);
@@ -581,18 +520,149 @@ unsafe extern "system" fn wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
-            // Menutup jendela = minimize ke tray, bukan keluar
+            // Di proses UI terpisah, menutup jendela langsung mengakhiri proses UI
+            // agar RAM UI/GPU dilepas 100% ke OS.
+            if let Some(conn) = state.conn.take() {
+                let _ = conn.send(&UiToCore::Bye);
+            }
             unsafe {
-                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
+                let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
         }
         WM_DESTROY => {
-            state.tray.take();
-            unsafe { PostQuitMessage(0) };
+            state.conn.take();
+            unsafe {
+                let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
+                PostQuitMessage(0);
+            }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Baca semua pesan yang masuk dari proses core secara non-blocking lalu perbarui tampilan.
+fn poll_ipc(hwnd: HWND, state: &mut WindowState) {
+    if state.disconnected {
+        return;
+    }
+
+    let mut received_snapshot = false;
+    let mut disconnected_now = false;
+    let mut shutdown_now = false;
+    let mut focus_now = false;
+    let mut updated_settings: Option<SettingsConfig> = None;
+
+    if let Some(conn) = &state.conn {
+        while let Some(res) = conn.try_recv() {
+            match res {
+                Ok(CoreToUi::Snapshot(snap)) => {
+                    state.last_snapshot = snap;
+                    state.has_snapshot = true;
+                    received_snapshot = true;
+                }
+                Ok(CoreToUi::Alert(_)) => {
+                    // Notifikasi balloon sudah ditangani oleh tray di proses core.
+                }
+                Ok(CoreToUi::SettingsChanged(new_settings)) => {
+                    updated_settings = Some(new_settings);
+                }
+                Ok(CoreToUi::LogResult { .. }) => {}
+                Ok(CoreToUi::Focus) => {
+                    focus_now = true;
+                }
+                Ok(CoreToUi::Shutdown) => {
+                    shutdown_now = true;
+                    break;
+                }
+                Err(_) => {
+                    disconnected_now = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if shutdown_now {
+        state.conn.take();
+        unsafe {
+            let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
+
+    if disconnected_now {
+        mark_disconnected(hwnd, state);
+        return;
+    }
+
+    if let Some(new_settings) = updated_settings {
+        let new_mode = theme_setting_to_mode(new_settings.theme);
+        state.settings = new_settings;
+        if new_mode != state.theme_mode {
+            state.theme_mode = new_mode;
+            apply_theme(hwnd, state);
+        }
+    }
+
+    if focus_now {
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    if received_snapshot {
+        rebuild_view_from_snapshot(state);
+    }
+}
+
+fn send_ui_command(hwnd: HWND, state: &mut WindowState, cmd: &UiToCore) {
+    if state.disconnected {
+        return;
+    }
+    let failed = match &state.conn {
+        Some(conn) => conn.send(cmd).is_err(),
+        None => true,
+    };
+    if failed {
+        mark_disconnected(hwnd, state);
+    }
+}
+
+fn mark_disconnected(hwnd: HWND, state: &mut WindowState) {
+    state.disconnected = true;
+    state.conn.take();
+    unsafe {
+        let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
+        let _ = SetWindowTextW(hwnd, w!("NetWatch — Disconnected from NetWatch core"));
+    }
+    set_status_text(
+        state,
+        "Disconnected from NetWatch core — close this window and relaunch NetWatch from tray.",
+    );
+}
+
+fn theme_setting_to_mode(setting: ThemeSetting) -> ThemeMode {
+    match setting {
+        ThemeSetting::System => ThemeMode::System,
+        ThemeSetting::Light => ThemeMode::Light,
+        ThemeSetting::Dark => ThemeMode::Dark,
+    }
+}
+
+fn theme_mode_to_setting(mode: ThemeMode) -> ThemeSetting {
+    match mode {
+        ThemeMode::System => ThemeSetting::System,
+        ThemeMode::Light => ThemeSetting::Light,
+        ThemeMode::Dark => ThemeSetting::Dark,
     }
 }
 
@@ -627,9 +697,18 @@ unsafe fn mk_child(
 
 unsafe fn init_controls(hwnd: HWND, state: &mut WindowState) {
     // Filter = radio "push-like": tombol yang aktif tampil tertekan, jadi kelihatan filter mana yang dipakai.
-    let ids = [IDC_BTN_ALL, IDC_BTN_SUS, IDC_BTN_UNUSUAL, IDC_BTN_WIN, IDC_BTN_APP];
+    let ids = [
+        IDC_BTN_ALL,
+        IDC_BTN_SUS,
+        IDC_BTN_UNUSUAL,
+        IDC_BTN_WIN,
+        IDC_BTN_APP,
+    ];
     for (i, id) in ids.iter().enumerate() {
-        let label: Vec<u16> = FILTER_LABELS[i].encode_utf16().chain(std::iter::once(0)).collect();
+        let label: Vec<u16> = FILTER_LABELS[i]
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let group = if i == 0 { WS_GROUP } else { WINDOW_STYLE(0) };
         state.filter_btns[i] = unsafe {
             mk_child(
@@ -795,7 +874,13 @@ unsafe fn layout_controls(hwnd: HWND, state: &WindowState) {
     let list_y = top + ctl_h + state.px(10);
     let list_h = (h - list_y - status_h - state.px(8)).max(state.px(50));
     mv(state.hwnd_list, m, list_y, w - 2 * m, list_h);
-    mv(state.hwnd_status, m, list_y + list_h + state.px(5), w - 2 * m, status_h);
+    mv(
+        state.hwnd_status,
+        m,
+        list_y + list_h + state.px(5),
+        w - 2 * m,
+        status_h,
+    );
 }
 
 /// Font UI sistem (Segoe UI) sesuai DPI monitor, dipasang ke semua control.
@@ -818,7 +903,14 @@ fn apply_font(state: &mut WindowState) {
     }
     let new_font = unsafe { CreateFontIndirectW(&ncm.lfMessageFont) };
     for c in state.all_controls() {
-        unsafe { SendMessageW(c, WM_SETFONT, Some(WPARAM(new_font.0 as usize)), Some(LPARAM(1))) };
+        unsafe {
+            SendMessageW(
+                c,
+                WM_SETFONT,
+                Some(WPARAM(new_font.0 as usize)),
+                Some(LPARAM(1)),
+            )
+        };
     }
     if !state.font.is_invalid() {
         unsafe {
@@ -843,23 +935,39 @@ fn apply_theme(hwnd: HWND, state: &mut WindowState) {
     theme::apply_menu_mode(dark);
 
     let mut buttons = state.filter_btns.to_vec();
-    buttons.extend([state.hwnd_mode_btn, state.hwnd_chk_local, state.hwnd_theme_btn]);
+    buttons.extend([
+        state.hwnd_mode_btn,
+        state.hwnd_chk_local,
+        state.hwnd_theme_btn,
+    ]);
     for b in buttons {
         theme::apply_control_theme(b, dark, w!("DarkMode_Explorer"));
     }
     theme::apply_control_theme(state.hwnd_search, dark, w!("DarkMode_CFD"));
     theme::apply_control_theme(state.hwnd_list, dark, w!("DarkMode_Explorer"));
-    let header = HWND(unsafe { SendMessageW(state.hwnd_list, LVM_GETHEADER, None, None) }.0 as *mut c_void);
+    let header = HWND(
+        unsafe { SendMessageW(state.hwnd_list, LVM_GETHEADER, None, None) }.0 as *mut c_void,
+    );
     theme::apply_control_theme(header, dark, w!("DarkMode_ItemsView"));
 
     unsafe {
         let s = LPARAM(state.pal.surface.0 as isize);
         SendMessageW(state.hwnd_list, LVM_SETBKCOLOR, None, Some(s));
         SendMessageW(state.hwnd_list, LVM_SETTEXTBKCOLOR, None, Some(s));
-        SendMessageW(state.hwnd_list, LVM_SETTEXTCOLOR, None, Some(LPARAM(state.pal.text.0 as isize)));
+        SendMessageW(
+            state.hwnd_list,
+            LVM_SETTEXTCOLOR,
+            None,
+            Some(LPARAM(state.pal.text.0 as isize)),
+        );
     }
 
-    let label: Vec<u16> = state.theme_mode.label().encode_utf16().chain(std::iter::once(0)).collect();
+    let label: Vec<u16> = state
+        .theme_mode
+        .label()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         let _ = SetWindowTextW(state.hwnd_theme_btn, PCWSTR(label.as_ptr()));
         let _ = InvalidateRect(Some(hwnd), None, true);
@@ -869,50 +977,12 @@ fn apply_theme(hwnd: HWND, state: &mut WindowState) {
     }
 }
 
-fn refresh_view(hwnd: HWND, state: &mut WindowState) {
-    let (conns, ev_sec, lost, buf_lost, wfp_active, alerts) = {
-        let Ok(mut guard) = state.ctx.shared.write() else {
-            return;
-        };
-        let alerts = std::mem::take(&mut guard.pending_alerts);
-        (
-            guard.connections.clone(),
-            guard.events_per_sec,
-            guard.events_lost,
-            guard.buffers_lost,
-            guard.wfp_active,
-            alerts,
-        )
-    };
-
-    // Update tray icon & kirim balloon untuk Suspicious baru
-    let mut has_sus = false;
-    let mut has_unusual = false;
-    for c in &conns {
-        match c.verdict {
-            Verdict::Suspicious => has_sus = true,
-            Verdict::Unusual => has_unusual = true,
-            _ => {}
-        }
-    }
-    if let Some(tray) = &mut state.tray {
-        let status = if has_sus {
-            TrayStatus::Red
-        } else if has_unusual {
-            TrayStatus::Yellow
-        } else {
-            TrayStatus::Green
-        };
-        tray.update_status(status);
-        for alert in alerts {
-            tray.notify_suspicious(&alert.process_name, &alert.remote, &alert.reason);
-        }
-    }
-
-    // Filter baris sesuai pilihan user; hitung juga jumlah per kategori untuk label tombol.
+/// Filter dan bangun ulang baris ListView serta baris status dari `last_snapshot`.
+fn rebuild_view_from_snapshot(state: &mut WindowState) {
     let mut counts = [0usize; 5];
     let mut new_rows = Vec::new();
-    for c in conns {
+
+    for c in &state.last_snapshot.connections {
         if !state.history_mode && c.closed {
             continue;
         }
@@ -956,7 +1026,8 @@ fn refresh_view(hwnd: HWND, state: &mut WindowState) {
             continue;
         }
 
-        let dt: DateTime<Local> = c.first_seen_sys.into();
+        let sys_time = UNIX_EPOCH + Duration::from_millis(c.first_seen_unix_ms);
+        let dt: DateTime<Local> = sys_time.into();
         let cols = [
             dt.format("%H:%M:%S").to_string(),
             c.verdict.to_string(),
@@ -972,7 +1043,10 @@ fn refresh_view(hwnd: HWND, state: &mut WindowState) {
             c.signer.clone(),
             c.reasons_text(),
         ];
-        new_rows.push(RowDisplay { conn: c, cols });
+        new_rows.push(RowDisplay {
+            conn: c.clone(),
+            cols,
+        });
     }
 
     // Label tombol cuma diganti kalau angkanya berubah, biar tidak kedip tiap detik.
@@ -1001,26 +1075,33 @@ fn refresh_view(hwnd: HWND, state: &mut WindowState) {
         let _ = InvalidateRect(Some(state.hwnd_list), None, false);
     }
 
-    let paused = if state.ctx.paused.load(Ordering::Relaxed) {
-        "[JEDA]   ·   "
+    let snap = &state.last_snapshot;
+    let paused = if snap.paused { "[JEDA]   ·   " } else { "" };
+    let lost_warn = if snap.events_lost > 0 || snap.buffers_lost > 0 {
+        "⚠ "
     } else {
         ""
     };
-    let lost_warn = if lost > 0 || buf_lost > 0 { "⚠ " } else { "" };
-    let wfp = if wfp_active {
+    let wfp = if snap.wfp_active {
         "WFP aktif (ICMP/raw dipantau)"
     } else {
         "WFP nonaktif (ICMP/raw tidak dipantau)"
     };
     let status = format!(
-        "{paused}{count} baris   ·   {ev_sec} event/dtk   ·   {lost_warn}Events lost: {lost} (buf {buf_lost})   ·   {wfp}   ·   RAM {:.1} MB",
+        "{paused}{count} baris   ·   {} event/dtk   ·   {lost_warn}Events lost: {} (buf {})   ·   {wfp}   ·   UI RAM {:.1} MB",
+        snap.events_per_sec,
+        snap.events_lost,
+        snap.buffers_lost,
         current_process_ram_mb()
     );
-    let wide: Vec<u16> = status.encode_utf16().chain(std::iter::once(0)).collect();
+    set_status_text(state, &status);
+}
+
+fn set_status_text(state: &WindowState, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let _ = SetWindowTextW(state.hwnd_status, PCWSTR(wide.as_ptr()));
     }
-    let _ = hwnd;
 }
 
 fn fmt_bytes(b: u64) -> String {
@@ -1084,30 +1165,26 @@ unsafe fn show_row_context_menu(hwnd: HWND) {
             IDM_CTX_TRUST_PROC,
             w!("Percayai proses ini (path + signer)"),
         );
-        let _ = AppendMenuW(menu, MF_STRING, IDM_CTX_TRUST_DEST, w!("Percayai tujuan ini"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            IDM_CTX_TRUST_DEST,
+            w!("Percayai tujuan ini"),
+        );
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, None, hwnd, None);
+        let _ = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_TOPALIGN,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        );
         let _ = DestroyMenu(menu);
-    }
-}
-
-fn toggle_wfp(state: &mut WindowState) {
-    if state.ctx.wfp_sub.is_some() {
-        state.ctx.wfp_sub.take();
-        let _ = revert_wfp_audit(&state.ctx.wfp_prev_path);
-        if let Ok(mut g) = state.ctx.shared.write() {
-            g.wfp_active = false;
-        }
-    } else if enable_wfp_audit(&state.ctx.wfp_prev_path).is_ok() {
-        if let Ok(sub) = start_wfp_subscription(state.ctx.tx.clone()) {
-            state.ctx.wfp_sub = Some(sub);
-            if let Ok(mut g) = state.ctx.shared.write() {
-                g.wfp_active = true;
-            }
-        }
     }
 }
 

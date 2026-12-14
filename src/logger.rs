@@ -189,6 +189,12 @@ impl JsonlLogger {
         }
     }
 
+    /// Perbarui retensi log (hari) secara langsung lalu bersihkan file lama bila perlu.
+    pub fn set_retention_days(&mut self, days: u64) {
+        self.retention_days = days;
+        self.cleanup_old_logs();
+    }
+
     fn ensure_today_file(&mut self) -> Result<()> {
         let today = Local::now().format("%Y-%m-%d").to_string();
         if self.current_date == today && self.writer.is_some() {

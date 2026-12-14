@@ -1,7 +1,10 @@
 pub mod aggregator;
 pub mod capture;
 pub mod classify;
+pub mod cli;
 pub mod config;
+pub mod core_app;
+pub mod core_ipc;
 pub mod dns;
 pub mod ipc;
 pub mod logger;
@@ -9,4 +12,5 @@ pub mod model;
 pub mod processes;
 pub mod procinfo;
 pub mod stats;
+pub mod tray_host;
 pub mod ui;
