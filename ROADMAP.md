@@ -549,3 +549,11 @@ cargo run --release --example ui_preview
 - **V6 ☑** (`014daed`, merge `9d2e6b9`): `src/ui/effects.rs` memilih Full/Simple (Auto → Simple saat Remote Desktop atau Direct2D hardware tidak ada); Simple = tanpa blur, glow aditif, dan mata latar. Preview: `design/ui-preview/overview-simple.png`. Build + 79 test lulus; `d2d1.dll`/`dwrite.dll` tetap delay-load saja.
 - **B8 ◐:** kuota Gemini (agy) habis di tengah jalan. Hasil setengah jadi disimpan di branch `gemini/P-b8-wip` (`6194807`, **belum bisa di-build**: 10 error, kebanyakan field `lang` yang belum diisi di input layout). Lanjutkan dari branch itu, jangan mulai ulang.
 - **P1 ☐:** belum dimulai.
+
+## Catatan pemilik (uji pertama, 14 Des)
+
+App jalan sebagai admin, Overview/Connections/Settings tampil. Catatan:
+
+1. **Overview → Connection activity (kanan):** label beam saling tumpang tindih kalau banyak alert di waktu/skor berdekatan (mis. 4 alert wininit/spoolsv di 16:06:20). Dicatat dulu, solusi belum diputuskan (opsi: gabung beam berdekatan jadi satu "×N", atau label cuma untuk hover/yang terpilih).
+2. **Connections → tabel:** masih kasar, perlu dipoles + tambah kolom lokasi file (path exe). → dikerjakan (P-polish).
+3. **Settings → sidebar kiri:** nggak berguna, semua section udah kelihatan di satu layar. → dihapus, grid pakai lebar penuh (P-polish).
