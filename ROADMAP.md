@@ -964,3 +964,9 @@ Prinsip: **user gak boleh keganggu; setiap alert harus valid**, bukan sekadar "a
    - Bisa dibatalkan (restore).
    - Pilihan: blokir jaringan exe itu lewat aturan Windows Firewall, hentikan prosesnya, dan opsional pindahkan file ke folder karantina.
    - Mengubah non-goal "tidak memblokir" menjadi "tidak pernah memblokir otomatis".
+
+## Catatan pemilik (14 Des, evaluasi desain setelah U2) → D1
+Prinsip: UX tidak boleh kalah dari fungsinya. User harus merasa enak, nyaman, dan aman.
+1. **Events per second dan Connection activity masih patah-patah:** jalan, berhenti, jalan lagi, berhenti lagi. Ilusi strand yang mengalir jadi hilang.
+2. **Bola-bola lampu kecil yang berjalan di Connection activity:** hapus, norak. Ditambah animasinya yang patah-patah, strand jadi terlihat jelek.
+3. **Ganti tab:** elemen hilang dulu baru muncul lagi, jadi background (mata) terlihat sepersekian detik. Tidak boleh ada frame kosong.
