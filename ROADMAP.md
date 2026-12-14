@@ -116,10 +116,10 @@ Teknologi gambar: `ID2D1Factory` + `ID2D1HwndRenderTarget` di-cast ke `ID2D1Devi
 | ID | Siapa | Task | Butuh | Selesai kalau |
 |---|---|---|---|---|
 | V1 | C/G ◐ | **Overview:** flow proses→tujuan, grafik sapu (alert beams) + kartu saat hover, pita proses + hover, grafik events/s. | R3, R4, B1–B4 | ◐ Selesai di `gemini/R4` (konverter snapshot→Flow/Beams/Events, hover card tidak lagi menimpa label, preview PNG); menunggu uji live admin. |
-| V2 | C ◐ | **Connections:** ListView owner-draw gelap, chip verdict + jumlah, Live/History, In/Out, cari, sembunyikan loopback, panel detail + "Why flagged" (bobot), tombol Trust/Open location/Copy. | R4, B1, B2 | ◐ V2-light selesai di `gemini/R4` (ListView gelap di dalam frame baru + chip filter + Live/History + Hide loopback + klik kanan Trust); panel detail & search penuh menyusul di V2. |
-| V3 | C | **Processes:** daftar per program (urut risk/traffic/name), header identitas, grafik trafik 60 menit, tujuan, listening ports. | R4, B3, B6 | Sesuai mockup. |
-| V4 | C | **Log:** chip tipe, Today/7/30 hari, cari, detail + JSON mentah, "Show in Connections", Export CSV/JSONL. | R4, B5 | Export menghasilkan file valid. |
-| V5 | C | **Settings:** semua bagian di mockup, tersambung ke `settings.toml`. | R4, B7 | Ubah setting → tersimpan & berlaku tanpa restart (kecuali yang ditandai). |
+| V2 | C/G ◐ | **Connections:** ListView owner-draw gelap, chip verdict + jumlah, Live/History, In/Out, cari, sembunyikan loopback, panel detail + "Why flagged" (bobot), tombol Trust/Open location/Copy. | R4, B1, B2 | ◐ Selesai penuh di `gemini/V` (chip 6 verdict, Live/History, All/In/Out, search Edit gelap, Hide loopback, panel detail 340 px + bar bobot "Why flagged" + 5 tombol aksi + footer "N rows", `connections.png`); menunggu uji live admin. |
+| V3 | C/G ◐ | **Processes:** daftar per program (urut risk/traffic/name), header identitas, grafik trafik 60 menit, tujuan, listening ports. | R4, B3, B6 | ◐ Selesai di `gemini/V` (agregasi `aggregate_processes` di snapshot core hanya saat UI konek, daftar kiri 380 px + sort + filter, header identitas + tag, grafik `proc_traffic` 60 mnt, tabel Destinations & Listening ports + `⚠ all interfaces`, `processes.png`); menunggu uji live admin. |
+| V4 | C/G ◐ | **Log:** chip tipe, Today/7/30 hari, cari, detail + JSON mentah, "Show in Connections", Export CSV/JSONL. | R4, B5 | ◐ Selesai di `gemini/V` (`ReadLog` capped 5.000 entri, chip 4 tipe + range + search, grup Today/Yesterday/tanggal, panel detail 400 px + JSONL mentah + "Show in Connections", Export CSV anti-formula-injection & JSONL, `log.png`); menunggu uji live admin. |
+| V5 | C/G ◐ | **Settings:** semua bagian di mockup, tersambung ke `settings.toml`. | R4, B7 | ◐ Selesai di `gemini/V` (nav kiri + 7 kartu pengaturan, tema System ikut `AppsUseLightTheme`, slider threshold live + validasi core, Trusted list + Remove via IPC, WFP toggle, Reset learned state + konfirmasi, `settings.png`); menunggu uji live admin. |
 | V6 | G | **Mode efek otomatis:** deteksi Remote Desktop (`GetSystemMetrics(SM_REMOTESESSION)`) / tanpa GPU (Direct2D software) → pakai mode Simple. | R2, B7 | Test fungsi pemilih mode (input: rdp/gpu/setting → output mode). |
 
 ## Fase P — Rapikan & rilis
@@ -450,3 +450,96 @@ cargo run --release --example ui_preview
 1. **Visual 5 PNG di `design/ui-preview/*.png`:** apakah intensitas mata biru blur di balik panel kaca, proporsi 3 panel Overview, dan posisi kartu hover beam sudah cocok, atau ada yang ingin diperhalus sebelum lanjut ke **V2** (Connections penuh)?
 2. **Status bar vs header Events/s:** apakah status bar bawah yang selalu tampil di semua tab sudah sesuai keinginan, atau pemilik lebih suka metrik itu hanya ada di kanan atas panel *Events per second*?
 3. **Tema default:** saat `settings.toml` bernilai `theme = "system"`, UI baru saat ini memprioritaskan tema gelap mockup di startup awal kecuali user memilih `light` di settings. Apakah sebaiknya `theme = "system"` tetap mengikuti `AppsUseLightTheme` Windows secara otomatis?
+
+---
+
+## Laporan Gemini (V2–V5)
+
+Keempat halaman tersisa (**V2 Connections penuh**, **V3 Processes**, **V4 Log**, dan **V5 Settings**) selesai dikerjakan berurutan di branch **`gemini/V`** (dibuat dari `devel`, belum di-push; `main` dan history lama tidak disentuh). Setiap task lulus `cargo test`, `cargo test --examples`, `cargo build --release`, dan `cargo build --release --examples` dengan **0 warning**, lengkap dengan preview PNG 1440×900.
+
+### Status & Commit per Task
+
+| Task | Status | Commit | Ringkasan |
+|---|---|---|---|
+| **V2** | ◐ | `e9d9dd6` | **Connections tab penuh:** 6 chip verdict (`All`, `Sus`, `Unusual`, `New`, `App`, `Windows`) + jumlah, toggle `Live / History`, arah `All / In / Out`, kotak cari Win32 Edit gelap, chip `Hide loopback`, ListView virtual gelap tetap dipakai, panel detail kanan 340 px (termasuk `parent_name` baru di `Connection`/`ConnectionDto`, IPC v4), bar gradien **"Why flagged"** berbobot (`reasons: Vec<(String, i32)>`), 5 tombol aksi (*Trust process*, *Trust destination*, *Open file location*, *Copy details*, *Show process* → lompat ke tab Processes), dan footer `"N rows"`. |
+| **V3** | ◐ | `7c44a9d` | **Processes tab:** agregasi `processes::aggregate_processes` dikirim via `SnapshotDto.processes` (IPC v5 — hanya dihitung di core saat proses UI terhubung), daftar kiri 380 px dengan filter + sort `Risk / Traffic / Name` + bar trafik biru, header identitas (inisial, nama, badge verdict, path, tag `unsigned`/`LOLBin`/`new`/`system`, PID/instances, parent, signer, tombol *Trust* & *Open location*), grafik trafik 60 menit (`layout::proc_traffic` dari `process_bytes` + tooltip hover), tabel *Destinations* (`Destination / Conns / Bytes / Last`), dan tabel *Listening ports* (`⚠ all interfaces` kuning saat terbuka ke `0.0.0.0`/`::`). |
+| **V4** | ◐ | `b0fbbcb` | **Log tab:** 4 chip tipe (*Alerts*, *New destinations*, *Trust changes*, *Capture health*) dengan titik warna & jumlah, range `Today / 7 days / 30 days`, kotak cari, daftar terkelompok `Today / Yesterday / YYYY-MM-DD`, panel detail kanan 400 px dengan raw JSONL terformat + *Show in Connections* + *Copy JSON*, serta *Export CSV* (dialog Save COM `IFileSaveDialog`, aman dari *CSV formula injection* untuk awalan `=`, `+`, `-`, `@`, `\t`, `\r`) dan *Export JSONL*. Core memakai `logger::read_log_capped` dengan batas **5.000 entri** terbaru + banner peringatan bila terpotong (`CoreToUi::LogResult { entries, truncated }`, IPC v6). |
+| **V5** | ◐ | `3f173e6` | **Settings tab:** nav kiri 220 px + grid 2 kolom berisi 7 kartu (*General*, *Detection rules*, *Trusted list*, *Capture*, *Notifications*, *Data & performance*, *About*). Tema `System` kini otomatis mengikuti `AppsUseLightTheme` Windows; slider threshold *Suspicious*/*Unusual* bisa di-drag dan langsung me-reclassify koneksi aktif tanpa restart; core memvalidasi semua nilai lewat `sanitize_settings`; *Trusted list* menampilkan isi `whitelist.toml` dengan tombol *Remove* via `UiToCore::RemoveTrustProcess` / `RemoveTrustDestination` (IPC v7, core cek entri benar-benar ada sebelum hapus); *Edit rules.toml* buka Notepad; *Open log folder* buka Explorer; *Reset learned state…* tampilkan konfirmasi lalu kirim `UiToCore::ResetLearnedState`; *Start with Windows* hanya disimpan di TOML (tidak membuat autostart). |
+
+*(Status `◐` mengikuti konvensi R4+V1: seluruh kode, test otomatis, `dumpbin`, dan PNG 1440×900 selesai; tinggal verifikasi manual sebagai Administrator oleh pemilik.)*
+
+### File Baru & Berubah
+- **Baru (modul kecil per tugas supaya mudah dibaca):**
+  - `src/ui/tabs/mod.rs` — helper gambar murni lintas tab (chip, segmented control, tombol, pil verdict, tag, baris KV, switch, slider, truncator teks, deteksi tag LOLBin/unsigned/system).
+  - `src/ui/tabs/connections.rs` — logika filter, hitung chip, format copy details, layout toolbar + panel detail 340 px + preview tabel (V2).
+  - `src/ui/tabs/processes.rs` — filter & sort proses, daftar kiri, header identitas, panel grafik `proc_traffic`, tabel Destinations & Listening ports (V3).
+  - `src/ui/tabs/log.rs` — filter & grouping hari, CSV formula-injection escaping + export CSV/JSONL, layout toolbar + daftar + detail JSONL 400 px (V4).
+  - `src/ui/tabs/settings.rs` — nav kiri + 7 kartu pengaturan, konversi koordinat slider, hit-testing (V5).
+  - `src/ui/win_actions.rs` — helper desktop khusus proses `--ui` (clipboard, Explorer `/select`, buka folder, Notepad, konfirmasi `MessageBoxW`, dialog Save COM `IFileSaveDialog`).
+- **Berubah:**
+  - `Cargo.toml` — tambah feature flag `Win32_System_DataExchange` (clipboard) dan `Win32_UI_Shell_Common` (`COMDLG_FILTERSPEC` untuk `IFileSaveDialog`), **tanpa crate baru**.
+  - `src/model.rs`, `src/classify.rs`, `src/config.rs`, `src/aggregator.rs`, `src/processes.rs`, `src/logger.rs`, `src/ipc/protocol.rs`, `src/core_ipc.rs` — `parent_name`, `ProcessSummary` + `DestinationSummary`, `read_log_capped` (cap 5.000), `sanitize_settings`, `WhitelistDto`, `RemoveTrustProcess`/`RemoveTrustDestination`/`ResetLearnedState`, live threshold re-classification, protokol IPC v7.
+  - `src/ui/mod.rs`, `src/ui/panels.rs`, `src/ui/data_source.rs`, `src/ui/overview.rs`, `src/ui/window.rs`, `src/tray_host.rs` — integrasi penuh V2–V5, kontrol search native gelap dipakai ulang di Connections/Processes/Log, scroll wheel per panel, drag slider, tema `System` mengikuti Windows.
+  - `examples/ui_preview.rs` — demo data lengkap (termasuk `parent_name`, listening ports, 13 entri log Today/Yesterday, whitelist) dan generator 7 PNG 1440×900.
+
+### Verifikasi Build, Test & `dumpbin /dependents`
+- `cargo test`: **75/75 lulus** (0 gagal, 0 warning), termasuk test baru:
+  - `ui::tabs::connections::tests::filtering_respects_verdict_direction_history_loopback_and_search`
+  - `ui::tabs::connections::tests::detail_panel_layout_has_340px_width_and_all_hit_targets`
+  - `ui::tabs::processes::tests::sort_and_filter_processes_work_for_risk_traffic_and_name`
+  - `ui::tabs::processes::tests::layout_processes_emits_finite_shapes_and_hit_tests_cleanly`
+  - `ui::tabs::log::tests::csv_escaping_neutralizes_formula_injection_and_quotes_commas`
+  - `ui::tabs::log::tests::groups_entries_into_today_yesterday_and_iso_date`
+  - `ui::tabs::log::tests::filter_counts_exports_and_layout_hit_tests`
+  - `ui::tabs::settings::tests::slider_value_from_x_maps_and_clamps_bounds`
+  - `ui::tabs::settings::tests::layout_settings_renders_all_seven_sections_and_hit_tests`
+  - `config::tests::sanitize_settings_clamps_out_of_range_values`
+  - Tambahan coverage roundtrip & mapping IPC di `ipc::protocol::tests` dan `core_ipc::tests`.
+- `cargo test --examples`: **5/5 lulus** (termasuk verifikasi seluruh 7 PNG 1440×900 di `ui_preview`).
+- `cargo build --release` & `cargo build --release --examples`: **lulus, 0 warning**.
+- **`dumpbin /dependents target\release\netwatch.exe`:**
+  - **Normal imports:** hanya DLL standar OS & capture (`kernel32.dll`, `user32.dll`, `comctl32.dll`, `advapi32.dll`, `gdi32.dll`, `tdh.dll`, `iphlpapi.dll`, `wevtapi.dll`, `wintrust.dll`, `crypt32.dll`, `ole32.dll`, `oleaut32.dll`, `shell32.dll`, `combase.dll`, `dwmapi.dll`, `uxtheme.dll`, `psapi.dll`, CRT). **Tidak ada** `d2d1.dll`, `dwrite.dll`, `windowscodecs.dll`, `d3d11.dll`, `dxgi.dll`, maupun `comdlg32.dll`.
+  - **Delay load imports:** hanya **`d2d1.dll`** dan **`dwrite.dll`** (tidak bertambah).
+
+### Preview PNG (1440×900, sudah di-commit)
+- `design/ui-preview/connections.png` — Tab Connections penuh (toolbar lengkap + tabel gelap + panel detail 340 px dengan bar *"Why flagged · score 87"* + 5 tombol aksi + footer `212 rows`).
+- `design/ui-preview/processes.png` — Tab Processes (daftar kiri 380 px + header `updater_x.exe` + grafik trafik 60 menit + Destinations + Listening ports `⚠ all interfaces`).
+- `design/ui-preview/log.png` — Tab Log (4 chip tipe + range + search + grup Today/Yesterday + detail 400 px dengan raw JSONL + *Show in Connections*).
+- `design/ui-preview/settings.png` — Tab Settings (nav kiri + seluruh 7 kartu pengaturan).
+- *(Tetap ada: `overview.png`, `overview-hover.png`, `overview-light.png`.)*
+
+### Perbedaan Jujur dibanding `design/mockup/index.html`
+1. **Header Processes (tombol "Look up hash ↗"):** sengaja tidak dipasang di V3 karena belum ada perhitungan SHA-256 file di backend dan menjaga prinsip 100% lokal (tidak membuka browser eksternal). Yang aktif adalah *Trust* dan *Open location* sesuai spesifikasi V3.
+2. **Settings — General & Data:** sesuai arsitektur 2 proses (Opsi C), tombol tutup jendela (`X`) memang keluar dari proses UI untuk membebaskan RAM GPU, sehingga di Settings ditampilkan sebagai info *"Exits UI (frees GPU RAM)"* dan *"Free GPU renderer on close: Enabled (separate UI process)"* alih-alih toggle yang menyesatkan.
+3. **Settings — Quiet hours & Language/Keep log:** alih-alih dropdown `<select>` HTML (yang di Win32 harus membuat combobox child terpisah di atas kanvas scroll), Language (`English / Bahasa Indonesia`) dan Keep log (`7 days / 30 days / 90 days`) memakai segmented control kaca yang menyatu dengan tema, dan Quiet hours memakai tombol jam klik (`23:00` – `07:00`) yang menaikkan jam per klik + switch on/off.
+4. **Blok JSON mentah di Log detail:** menggunakan font Segoe UI DirectWrite yang sama (belum menambah family Consolas terpisah ke cache `IDWriteTextFormat`), dipotong hingga 18 baris pertama agar tetap rapi di panel (salinan lengkap tetap utuh lewat tombol *Copy JSON* atau *Export JSONL*).
+5. **Screenshot `connections.png` vs runtime:** sama seperti R4, pada `connections.png` offscreen isi tabel dirender Direct2D karena WIC tidak menangkap child HWND ListView; saat runtime (`--ui` dan `ui_preview`), tabel memakai **native virtual ListView** gelap + native dark Edit control untuk pencarian.
+
+### Checklist Uji Manual untuk Pemilik
+**A. Uji cepat tanpa admin (interaktif, data demo):**
+```powershell
+cargo run --release --example ui_preview
+```
+1. **Connections:** klik chip `Sus`/`Unusual`/`New`, ganti `Live`/`History` & `All`/`In`/`Out`, ketik di kotak cari, klik beberapa baris → panel detail kanan 340 px ikut berubah, coba *Copy details* dan *Show process* (harus pindah ke tab Processes dengan proses itu terpilih).
+2. **Processes:** coba sort `Risk / Traffic / Name`, ketik filter, pilih proses lain (mis. `svchost.exe` atau `Code.exe`), arahkan mouse ke grafik 60 menit → tooltip muncul; cek `⚠ all interfaces` vs `localhost only`.
+3. **Log:** klik chip tipe untuk toggle on/off, ganti `Today` / `7 days` / `30 days`, ketik pencarian, klik baris → JSONL kanan berubah, coba *Show in Connections*, *Copy JSON*, *Export CSV*, dan *Export JSONL* (buka CSV di Excel/Notepad untuk memastikan sel bersih).
+4. **Settings:** klik nav kiri, geser slider *Suspicious*/*Unusual*, klik *Remove* di *Trusted list*, ganti tema `System / Light / Dark` dan lihat perubahan langsung.
+
+**B. Uji produksi sebagai Administrator (`target\release\netwatch.exe`):**
+1. Jalankan `target\release\netwatch.exe` (UAC admin) → cek di Task Manager/Process Explorer proses core ~15 MB dan tidak memuat `d2d1.dll`/`dwrite.dll`.
+2. Buka UI dari tray → cek semua 5 tab (*Overview*, *Connections*, *Processes*, *Log*, *Settings*) menampilkan data asli PC ini.
+3. Di **Connections**: pilih satu baris, klik *Open file location* (Explorer membuka folder & menyorot `.exe`), klik *Trust process* → baris jadi `APP` dan muncul di *Settings → Trusted list*.
+4. Di **Settings**:
+   - Geser slider threshold *Suspicious*/*Unusual* → cek `settings.toml` ter-update & verdict di Connections berubah tanpa restart.
+   - Klik *Remove* pada entri di *Trusted list* → cek `whitelist.toml` ter-update.
+   - Klik *Edit rule weights (rules.toml)* → terbuka di Notepad; klik *Open log folder* → folder log terbuka di Explorer.
+   - Toggle *WFP audit* → cek status WFP di status bar ikut berubah (dan tetap kembali ke semula saat core keluar).
+   - Klik *Reset learned state…* → muncul dialog konfirmasi; klik Yes → `state.json` ter-reset.
+   - Set Theme = `System` lalu ubah mode Gelap/Terang di Windows Settings → UI mengikuti otomatis.
+5. Tutup jendela UI (`X`) → proses `netwatch.exe --ui` langsung hilang dari Task Manager, proses core tetap ~15 MB tanpa menghitung `aggregate_processes` lagi.
+
+### Pertanyaan Terbuka untuk Pemilik
+1. **Review & merge `gemini/V` ke `devel`:** cek 4 PNG baru di `design/ui-preview/` (`connections.png`, `processes.png`, `log.png`, `settings.png`) — apakah sudah cocok dengan mockup sebelum lanjut ke **V6** (deteksi RDP/no-GPU untuk mode *Simple*), **B8** (tabel terjemahan EN/ID), dan **P1–P2** (toast quiet hours & benchmark RAM/CPU)?
+2. **Font monospace di Log detail:** apakah perlu menambah family font `Consolas` di `src/ui/d2d.rs` khusus untuk kotak `RAW RECORD (JSONL)` di tab Log, atau font sekarang sudah cukup nyaman dibaca?
+3. **Tombol "Look up hash ↗" di Processes:** apakah ingin ditambahkan di tahap lanjutan (menghitung SHA-256 lokal lalu membuka VirusTotal/browser), atau memang sengaja dihilangkan agar NetWatch 100% offline?
+4. **Settings "Dashboard effects = Simple":** nilai pengaturannya sudah tersimpan dan dikirim ke core; wiring otomatis untuk mematikan blur/glow + deteksi RDP (`SM_REMOTESESSION`) masuk task **V6** berikutnya. Apakah urutan **V6 → B8 → P1 → P2** sudah pas?
