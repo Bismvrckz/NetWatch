@@ -14,6 +14,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use chrono::Local;
 use chrono::NaiveDate;
@@ -21,7 +22,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT,
-    InvalidateRect, PAINTSTRUCT, SetBkColor, SetTextColor,
+    InvalidateRect, PAINTSTRUCT, ScreenToClient, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
@@ -29,68 +30,85 @@ use windows::Win32::UI::Controls::{
     WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
-    SystemParametersInfoForDpi,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi,
+    SetProcessDpiAwarenessContext, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_END, VK_HOME, VK_NEXT,
-    VK_PRIOR, VK_UP,
+    SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_END, VK_HOME,
+    VK_NEXT, VK_PRIOR, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA,
     GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW,
-    HMENU, IDC_ARROW, IDC_HAND, IsIconic, KillTimer, LoadCursorW, LoadIconW, MF_STRING, MSG,
-    MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
-    SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN,
-    TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IsIconic, IsWindowVisible,
+    IsZoomed, KillTimer,
+    LoadCursorW, LoadIconW, MF_STRING, MINMAXINFO, MSG, MoveWindow, NCCALCSIZE_PARAMS,
+    NONCLIENTMETRICSW, PostMessageW, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
+    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SM_CYSIZEFRAME,
+    SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN,
+    TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
-use crate::config::{LanguageSetting, SettingsConfig, ThemeSetting, sanitize_settings};
+use crate::config::{
+    DashboardEffects, LanguageSetting, SettingsConfig, ThemeSetting, sanitize_settings,
+};
 use crate::ipc::pipe::ClientConnection;
 use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use crate::model::ConnectionKey;
 use crate::strings::{StrKey, t};
+use crate::ui::anim::{
+    AnimBank, AnimKey, DUR_DETAIL_FADE_MS, DUR_SEGMENT_MS, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS,
+    DUR_TOGGLE_MS, SEG_CONN_DIR, SEG_CONN_MODE, SEG_LOG_RANGE, SEG_PROCS_SORT, SEG_SET_EFFECTS,
+    SEG_SET_KEEP_LOG, SEG_SET_LANG, SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST,
+    TOGGLE_NOTIFY_LOST, TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_QUIET_HOURS,
+    TOGGLE_START_WITH_WINDOWS, TOGGLE_WFP_AUDIT,
+};
 use crate::ui::d2d::D2dRenderer;
 use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
 use crate::ui::effects::{
-    EffectsMode, choose_effects, is_remote_session, register_wts_session_notification,
+    EffectsMode, animations_enabled, choose_effects, is_remote_session,
+    register_wts_session_notification, system_animations_enabled,
     unregister_wts_session_notification,
 };
-use crate::ui::layout::beams::BeamsData;
+use crate::ui::layout::beams::{BEAM_HIT_RADIUS_X, BeamHit, BeamsData, hit_test_beam};
 use crate::ui::layout::events::EventsData;
 use crate::ui::layout::flow::FlowData;
 use crate::ui::layout::frame::{
-    FrameHit, FrameInput, FrameLayout, Tab, frame_colors, hit_test_frame, layout_frame,
+    FrameHit, FrameInput, FrameLayout, NcHitZone, RESIZE_BORDER_DIP, Tab, classify_nc_hit,
+    frame_colors, frame_hit_hover_id, hit_test_frame, layout_frame, layout_frame_animated,
 };
 use crate::ui::overview::{
-    OverviewHoverSig, layout_overview_tab, snapshot_to_beams_lang, snapshot_to_events_lang,
-    snapshot_to_flow_lang, snapshot_to_status,
+    OverviewHoverSig, layout_overview_tab_with_selection, snapshot_to_beams_lang,
+    snapshot_to_events_lang, snapshot_to_flow_lang, snapshot_to_status,
 };
-use crate::ui::shapes::{Point, Shape};
+use crate::ui::shapes::{Point, Shape, multiply_shapes_alpha};
 use crate::ui::tabs::connections::{
     CONN_TABLE_ROW_H, ConnectionsFilterState, ConnectionsHit, ConnectionsLayout,
-    ConnectionsLayoutInput, DirectionFilter, count_verdicts, filter_connection_indices,
-    format_connection_details_lang, hit_test_connections, layout_connections_tab,
-    table_scroll_from_y,
+    ConnectionsLayoutInput, DirectionFilter, conn_hit_hover_id, count_verdicts,
+    filter_connection_indices, format_connection_details_lang, hit_test_connections,
+    layout_connections_tab, layout_connections_tab_animated, table_scroll_from_y,
 };
 use crate::ui::tabs::log::{
-    LogHit, LogLayout, LogLayoutInput, LogTabState, export_logs_to_csv, export_logs_to_jsonl,
-    hit_test_log, layout_log_tab,
+    LogHit, LogLayout, LogLayoutInput, LogRange, LogTabState, export_logs_to_csv,
+    export_logs_to_jsonl, hit_test_log, layout_log_tab, layout_log_tab_animated, log_hit_hover_id,
 };
 use crate::ui::tabs::processes::{
-    ProcessesHit, ProcessesLayout, ProcessesLayoutInput, ProcessesTabState, hit_test_processes,
-    layout_processes_tab,
+    ProcessSort, ProcessesHit, ProcessesLayout, ProcessesLayoutInput, ProcessesTabState,
+    hit_test_processes, layout_processes_tab, layout_processes_tab_animated, procs_hit_hover_id,
 };
 use crate::ui::tabs::settings::{
-    SettingsHit, SettingsLayout, SettingsLayoutInput, SettingsTabState, SliderKind,
-    hit_test_settings, layout_settings_tab, slider_value_from_x,
+    SettingsHit, SettingsLayout, SettingsLayoutInput, SettingsTabState, SliderKind, TrustedSubTab,
+    hit_test_settings, layout_settings_tab_animated, settings_hit_hover_id, slider_value_from_x,
 };
 use crate::ui::theme::{self, Palette, ThemeMode};
 use crate::ui::win_actions;
@@ -99,6 +117,9 @@ pub const WINDOW_CLASS_NAME: &str = "NetWatchMainWindow";
 
 const IDT_IPC_POLL: usize = 1;
 const IPC_POLL_MS: u32 = 100;
+const IDT_ANIM_TICK: usize = 2;
+/// ~60 fps tick interval used ONLY while `WindowState.anim.is_animating()` is `true`.
+const ANIM_TICK_MS: u32 = 16;
 
 const IDC_SEARCH_EDIT: i32 = 210;
 const IDM_CTX_TRUST_PROC: usize = 3001;
@@ -107,6 +128,18 @@ const IDM_CTX_TRUST_DEST: usize = 3002;
 /// Default window size in DIP matching the 1440×900 dashboard mockup.
 const DEFAULT_WIDTH_DIP: i32 = 1440;
 const DEFAULT_HEIGHT_DIP: i32 = 900;
+
+/// Minimum usable dashboard window size in DIP (enforced via `WM_GETMINMAXINFO`).
+pub const MIN_WIDTH_DIP: i32 = 960;
+pub const MIN_HEIGHT_DIP: i32 = 600;
+
+/// Compute the DPI-scaled minimum window track size in physical pixels.
+pub fn min_window_track_size(dpi: u32) -> (i32, i32) {
+    let safe_dpi = dpi.max(96) as i64;
+    let w = ((MIN_WIDTH_DIP as i64 * safe_dpi + 48) / 96) as i32;
+    let h = ((MIN_HEIGHT_DIP as i64 * safe_dpi + 48) / 96) as i32;
+    (w, h)
+}
 
 /// Full-window scene configuration shared between live `WM_PAINT` and offscreen `--png` previews.
 #[derive(Debug, Clone)]
@@ -119,8 +152,11 @@ pub struct DashboardSceneInput<'a> {
     pub dark_theme: bool,
     pub effects: EffectsMode,
     pub paused: bool,
+    pub maximized: bool,
     pub disconnected: bool,
     pub hover: Option<Point>,
+    /// Optional pinned/selected alert beam ID in Overview ("Connection activity").
+    pub selected_overview_beam: Option<u64>,
     pub conn_filter: &'a ConnectionsFilterState,
     pub conn_counts: [usize; 6],
     /// Optional pre-filtered indices into `snapshot.connections` (avoids re-filtering on hover/scroll).
@@ -152,6 +188,7 @@ pub struct DashboardScene {
     pub overview_hover: OverviewHoverSig,
     pub has_strand_hover: bool,
     pub beams_canvas_origin: Point,
+    pub beam_hits: Vec<BeamHit>,
     pub hovered_clickable: bool,
 }
 
@@ -160,19 +197,31 @@ pub fn build_dashboard_scene(
     input: &DashboardSceneInput<'_>,
     size_dip: (f32, f32),
 ) -> DashboardScene {
+    build_dashboard_scene_animated(input, size_dip, None)
+}
+
+/// Animated variant of [`build_dashboard_scene`] driving eased hover highlights, sliding tab and
+/// segmented-control pills, sliding toggle knobs, and tab/detail fade-ins from `anim`.
+pub fn build_dashboard_scene_animated(
+    input: &DashboardSceneInput<'_>,
+    size_dip: (f32, f32),
+    anim: Option<&AnimBank>,
+) -> DashboardScene {
     let lang = input.settings.language;
     let status = snapshot_to_status(input.snapshot, input.disconnected);
-    let frame = layout_frame(
+    let frame = layout_frame_animated(
         &FrameInput {
             active_tab: input.active_tab,
             dark_theme: input.dark_theme,
             effects: input.effects,
             lang,
             paused: input.paused,
+            maximized: input.maximized,
             status,
             hover: input.hover,
         },
         size_dip,
+        anim,
     );
 
     let mut shapes = frame.shapes.clone();
@@ -183,11 +232,32 @@ pub fn build_dashboard_scene(
     let mut overview_hover = OverviewHoverSig::default();
     let mut has_strand_hover = false;
     let mut beams_canvas_origin = Point::new(0.0, 0.0);
+    let mut beam_hits = Vec::new();
     let mut hovered_clickable = frame.hovered.is_some();
+
+    // When the window is tiny (smaller than the frame's minimum chrome threshold), skip tab
+    // layout completely so no tab ever runs with a zero-sized content rect.
+    if frame.content_rect.w < 1.0 || frame.content_rect.h < 1.0 {
+        return DashboardScene {
+            shapes,
+            frame,
+            conn_layout: None,
+            procs_layout: None,
+            log_layout: None,
+            settings_layout: None,
+            overview_hover,
+            has_strand_hover,
+            beams_canvas_origin,
+            beam_hits,
+            hovered_clickable,
+        };
+    }
+
+    let tab_shapes_start = shapes.len();
 
     match input.active_tab {
         Tab::Overview => {
-            let ov = layout_overview_tab(
+            let ov = layout_overview_tab_with_selection(
                 input.flow,
                 input.beams,
                 input.events,
@@ -195,6 +265,7 @@ pub fn build_dashboard_scene(
                 frame.eye_rect,
                 size_dip,
                 input.hover,
+                input.selected_overview_beam,
                 input.dark_theme,
                 input.effects,
                 lang,
@@ -202,6 +273,10 @@ pub fn build_dashboard_scene(
             overview_hover = ov.hover_sig;
             has_strand_hover = ov.beams_layout.hovered_strand.is_some();
             beams_canvas_origin = ov.beams_canvas_origin;
+            if ov.beams_layout.hovered_beam.is_some() {
+                hovered_clickable = true;
+            }
+            beam_hits = ov.beams_layout.beam_hits;
             shapes.extend(ov.shapes);
         }
         Tab::Connections => {
@@ -226,7 +301,7 @@ pub fn build_dashboard_scene(
                 .selected_conn
                 .or_else(|| sel_idx.and_then(|i| row_refs.get(i).copied()));
 
-            let layout = layout_connections_tab(
+            let layout = layout_connections_tab_animated(
                 &ConnectionsLayoutInput {
                     filter: input.conn_filter,
                     counts: input.conn_counts,
@@ -244,6 +319,7 @@ pub fn build_dashboard_scene(
                 frame.content_rect,
                 frame.eye_rect,
                 size_dip,
+                anim,
             );
             if layout.hovered.is_some() {
                 hovered_clickable = true;
@@ -252,7 +328,7 @@ pub fn build_dashboard_scene(
             conn_layout = Some(layout);
         }
         Tab::Processes => {
-            let layout = layout_processes_tab(
+            let layout = layout_processes_tab_animated(
                 &ProcessesLayoutInput {
                     processes: &input.snapshot.processes,
                     process_bytes: &input.snapshot.process_bytes,
@@ -266,6 +342,7 @@ pub fn build_dashboard_scene(
                 frame.content_rect,
                 frame.eye_rect,
                 size_dip,
+                anim,
             );
             if layout.hovered.is_some() {
                 hovered_clickable = true;
@@ -274,7 +351,7 @@ pub fn build_dashboard_scene(
             procs_layout = Some(layout);
         }
         Tab::Log => {
-            let layout = layout_log_tab(
+            let layout = layout_log_tab_animated(
                 &LogLayoutInput {
                     state: input.log_state,
                     retention_days: input.log_retention_days,
@@ -288,6 +365,7 @@ pub fn build_dashboard_scene(
                 frame.content_rect,
                 frame.eye_rect,
                 size_dip,
+                anim,
             );
             if layout.hovered.is_some() {
                 hovered_clickable = true;
@@ -296,7 +374,7 @@ pub fn build_dashboard_scene(
             log_layout = Some(layout);
         }
         Tab::Settings => {
-            let layout = layout_settings_tab(
+            let layout = layout_settings_tab_animated(
                 &SettingsLayoutInput {
                     settings: input.settings,
                     whitelist: input.whitelist,
@@ -309,12 +387,20 @@ pub fn build_dashboard_scene(
                 frame.content_rect,
                 frame.eye_rect,
                 size_dip,
+                anim,
             );
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
             shapes.extend(layout.shapes.clone());
             settings_layout = Some(layout);
+        }
+    }
+
+    if let Some(a) = anim {
+        let tab_fade = a.tab_fade();
+        if tab_fade < 0.999 {
+            multiply_shapes_alpha(&mut shapes[tab_shapes_start..], tab_fade);
         }
     }
 
@@ -328,6 +414,7 @@ pub fn build_dashboard_scene(
         overview_hover,
         has_strand_hover,
         beams_canvas_origin,
+        beam_hits,
         hovered_clickable,
     }
 }
@@ -352,6 +439,9 @@ struct WindowState {
     whitelist: WhitelistDto,
     active_tab: Tab,
     paused: bool,
+    maximized: bool,
+    nc_max_pressed: bool,
+    tracking_nc_mouse: bool,
     theme_mode: ThemeMode,
     remote_session: bool,
     hw_d2d_ok: bool,
@@ -371,6 +461,9 @@ struct WindowState {
     last_log_hit: Option<LogHit>,
     last_settings_hit: Option<SettingsHit>,
     last_overview_hover: OverviewHoverSig,
+    selected_overview_beam: Option<u64>,
+    last_beam_hits: Vec<BeamHit>,
+    last_beams_origin: Point,
     last_frame_layout: Option<FrameLayout>,
     last_conn_layout: Option<ConnectionsLayout>,
     last_procs_layout: Option<ProcessesLayout>,
@@ -386,10 +479,16 @@ struct WindowState {
     selected_conn_key: Option<ConnectionKey>,
     conn_table_scroll: f32,
     dragging_conn_scrollbar: bool,
+    dragging_settings_scrollbar: bool,
     conn_detail_scroll: f32,
     procs_state: ProcessesTabState,
     log_state: LogTabState,
     settings_state: SettingsTabState,
+    anim: AnimBank,
+    system_animations: bool,
+    anim_timer_active: bool,
+    last_anim_tick: Instant,
+    is_hidden: bool,
     cursor_arrow: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
     cursor_hand: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
 }
@@ -403,6 +502,25 @@ impl WindowState {
         self.theme_mode.is_dark()
     }
 
+    fn animations_instant(&self) -> bool {
+        !animations_enabled(self.effects_mode, self.system_animations)
+    }
+
+    fn refresh_animation_policy(&mut self) {
+        if self.animations_instant() {
+            self.anim.finish_all();
+        }
+    }
+
+    fn snap_tab_indicator_to_current(&mut self) {
+        if let Some(fl) = &self.last_frame_layout {
+            if let Some((_, rect)) = fl.tab_rects.iter().find(|(t, _)| *t == self.active_tab) {
+                self.anim.restart(AnimKey::TabIndicatorX, rect.x, rect.x, 0.0, true);
+                self.anim.restart(AnimKey::TabIndicatorW, rect.w, rect.w, 0.0, true);
+            }
+        }
+    }
+
     fn recompute_effects(&mut self) -> bool {
         let next = choose_effects(
             self.settings.dashboard_effects,
@@ -411,6 +529,7 @@ impl WindowState {
         );
         let changed = next != self.effects_mode;
         self.effects_mode = next;
+        self.refresh_animation_policy();
         changed
     }
 
@@ -503,6 +622,9 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             whitelist: WhitelistDto::default(),
             active_tab: Tab::Overview,
             paused: false,
+            maximized: false,
+            nc_max_pressed: false,
+            tracking_nc_mouse: false,
             theme_mode,
             remote_session: is_remote_session(),
             hw_d2d_ok: false,
@@ -522,6 +644,9 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             last_log_hit: None,
             last_settings_hit: None,
             last_overview_hover: OverviewHoverSig::default(),
+            selected_overview_beam: None,
+            last_beam_hits: Vec::new(),
+            last_beams_origin: Point::new(0.0, 0.0),
             last_frame_layout: None,
             last_conn_layout: None,
             last_procs_layout: None,
@@ -537,10 +662,16 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             selected_conn_key: None,
             conn_table_scroll: 0.0,
             dragging_conn_scrollbar: false,
+            dragging_settings_scrollbar: false,
             conn_detail_scroll: 0.0,
             procs_state: ProcessesTabState::default(),
             log_state: LogTabState::default(),
             settings_state: SettingsTabState::default(),
+            anim: AnimBank::new(),
+            system_animations: system_animations_enabled(),
+            anim_timer_active: false,
+            last_anim_tick: Instant::now(),
+            is_hidden: false,
             cursor_arrow,
             cursor_hand,
         });
@@ -574,7 +705,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             0,
             init_w,
             init_h,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_FRAMECHANGED,
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
 
@@ -601,6 +732,8 @@ unsafe extern "system" fn wnd_proc(
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
         let state = unsafe { &mut *state_ptr };
         state.dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        state.maximized = unsafe { IsZoomed(hwnd).as_bool() };
+        theme::apply_custom_window_frame(hwnd);
         update_client_dip(hwnd, state);
 
         // Initialize Direct2D renderer (inside UI process only).
@@ -628,6 +761,42 @@ unsafe extern "system" fn wnd_proc(
         return LRESULT(0);
     }
 
+    // `WM_NCCALCSIZE` and `WM_GETMINMAXINFO` can arrive before `WM_CREATE` (while `GWLP_USERDATA`
+    // is still null), so handle both before checking `state_ptr`.
+    if msg == WM_NCCALCSIZE {
+        if wparam.0 != 0 {
+            let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
+            // When maximized, Windows extends the window rect past the monitor work area by the
+            // resize frame thickness; inset `rgrc[0]` so our custom top bar never clips off-screen.
+            if unsafe { IsZoomed(hwnd).as_bool() } {
+                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                let pad_x = unsafe {
+                    GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                };
+                let pad_y = unsafe {
+                    GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                };
+                params.rgrc[0].left += pad_x;
+                params.rgrc[0].right -= pad_x;
+                params.rgrc[0].top += pad_y;
+                params.rgrc[0].bottom -= pad_y;
+            }
+            return LRESULT(0);
+        }
+        return LRESULT(0);
+    }
+
+    if msg == WM_GETMINMAXINFO {
+        let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let (min_w, min_h) = min_window_track_size(dpi);
+        mmi.ptMinTrackSize.x = min_w;
+        mmi.ptMinTrackSize.y = min_h;
+        return LRESULT(0);
+    }
+
     let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowState };
     if state_ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -639,16 +808,157 @@ unsafe extern "system" fn wnd_proc(
             // Direct2D paints the entire client area on WM_PAINT; skipping GDI erase removes flicker.
             LRESULT(1)
         }
+        WM_NCACTIVATE => {
+            // Passing `-1` as lParam tells Windows not to repaint the legacy native caption bar
+            // when the window gains or loses focus, avoiding white-bar flashes.
+            if unsafe { IsIconic(hwnd).as_bool() } {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(-1)) }
+            }
+        }
+        WM_NCHITTEST => {
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut pt_px = POINT { x: sx, y: sy };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt_px);
+            }
+            let scale = (state.dpi as f32 / 96.0).max(0.5);
+            let pt = Point::new(pt_px.x as f32 / scale, pt_px.y as f32 / scale);
+            let maximized = unsafe { IsZoomed(hwnd).as_bool() };
+            state.maximized = maximized;
+
+            let zone = if let Some(fl) = &state.last_frame_layout {
+                classify_nc_hit(fl, state.client_dip, pt, maximized, RESIZE_BORDER_DIP)
+            } else {
+                let fl = layout_frame(
+                    &FrameInput {
+                        active_tab: state.active_tab,
+                        dark_theme: state.is_dark(),
+                        effects: state.effects_mode,
+                        lang: state.settings.language,
+                        paused: state.paused,
+                        maximized,
+                        status: snapshot_to_status(&state.last_snapshot, state.disconnected),
+                        hover: None,
+                    },
+                    state.client_dip,
+                );
+                classify_nc_hit(&fl, state.client_dip, pt, maximized, RESIZE_BORDER_DIP)
+            };
+            let ht = match zone {
+                NcHitZone::Client => HTCLIENT,
+                NcHitZone::Caption => HTCAPTION,
+                NcHitZone::MaxButton => HTMAXBUTTON,
+                NcHitZone::Left => HTLEFT,
+                NcHitZone::Right => HTRIGHT,
+                NcHitZone::Top => HTTOP,
+                NcHitZone::Bottom => HTBOTTOM,
+                NcHitZone::TopLeft => HTTOPLEFT,
+                NcHitZone::TopRight => HTTOPRIGHT,
+                NcHitZone::BottomLeft => HTBOTTOMLEFT,
+                NcHitZone::BottomRight => HTBOTTOMRIGHT,
+            };
+            LRESULT(ht as isize)
+        }
+        WM_NCMOUSEMOVE => {
+            let hit = wparam.0 as u32;
+            if hit == HTMAXBUTTON {
+                if !state.tracking_nc_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    if unsafe { TrackMouseEvent(&mut tme) }.is_ok() {
+                        state.tracking_nc_mouse = true;
+                    }
+                }
+                let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+                let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut pt_px = POINT { x: sx, y: sy };
+                unsafe {
+                    let _ = ScreenToClient(hwnd, &mut pt_px);
+                }
+                let scale = (state.dpi as f32 / 96.0).max(0.5);
+                let pt = Point::new(pt_px.x as f32 / scale, pt_px.y as f32 / scale);
+                handle_mouse_move(hwnd, state, pt);
+            } else if state.hover_pos.take().is_some() {
+                state.hovered_clickable = false;
+                state.last_frame_hit = None;
+                let instant = state.animations_instant();
+                state.anim.set_active_hover(None, instant);
+                sync_anim_timer(hwnd, state);
+                request_repaint(hwnd);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCMOUSELEAVE => {
+            state.tracking_nc_mouse = false;
+            state.nc_max_pressed = false;
+            if state.last_frame_hit == Some(FrameHit::WinMaximize) {
+                state.hover_pos = None;
+                state.hovered_clickable = false;
+                state.last_frame_hit = None;
+                let instant = state.animations_instant();
+                state.anim.set_active_hover(None, instant);
+                sync_anim_timer(hwnd, state);
+                request_repaint(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_NCLBUTTONDOWN => {
+            if wparam.0 as u32 == HTMAXBUTTON {
+                // Swallow `WM_NCLBUTTONDOWN` on `HTMAXBUTTON` so Windows never draws a ghost
+                // native caption button while still keeping Windows 11 Snap Layouts active.
+                state.nc_max_pressed = true;
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCLBUTTONUP => {
+            if wparam.0 as u32 == HTMAXBUTTON {
+                state.nc_max_pressed = false;
+                toggle_window_maximize(hwnd, state);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_SHOWWINDOW => {
+            state.is_hidden = wparam.0 == 0;
+            if state.is_hidden {
+                state.anim.finish_all();
+            }
+            sync_anim_timer(hwnd, state);
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_SIZE => {
             let width = (lparam.0 & 0xFFFF) as u32;
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
-            if width > 0 && height > 0 {
+            let minimized = wparam.0 == SIZE_MINIMIZED as usize;
+            state.maximized = unsafe { IsZoomed(hwnd).as_bool() };
+            if !minimized && width > 0 && height > 0 {
                 if let Some(d2d) = state.renderer.as_mut() {
                     let _ = d2d.resize(width, height);
                 }
                 update_client_dip(hwnd, state);
                 sync_native_controls_geometry(hwnd, state);
+                state.snap_tab_indicator_to_current();
+                sync_anim_timer(hwnd, state);
                 request_repaint(hwnd);
+            } else {
+                // Keep `client_dip` accurate when minimized/zeroed, pause any animation timer,
+                // and hide the search child so minimized windows burn zero CPU.
+                state.client_dip = (0.0, 0.0);
+                state.anim.finish_all();
+                sync_anim_timer(hwnd, state);
+                if !state.hwnd_search.0.is_null() {
+                    unsafe {
+                        let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -673,10 +983,15 @@ unsafe extern "system" fn wnd_proc(
             }
             update_client_dip(hwnd, state);
             sync_native_controls_geometry(hwnd, state);
+            state.snap_tab_indicator_to_current();
             request_repaint(hwnd);
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
+            // Re-read Windows "Animation effects" preference (SPI_GETCLIENTAREAANIMATION).
+            state.system_animations = system_animations_enabled();
+            state.refresh_animation_policy();
+            sync_anim_timer(hwnd, state);
             if state.theme_mode == ThemeMode::System && lparam.0 != 0 {
                 let name = unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default();
                 if name == "ImmersiveColorSet" {
@@ -693,6 +1008,7 @@ unsafe extern "system" fn wnd_proc(
                 state.hw_d2d_ok = d2d.is_hardware_accelerated();
             }
             if state.recompute_effects() {
+                sync_anim_timer(hwnd, state);
                 request_repaint(hwnd);
             }
             LRESULT(0)
@@ -727,6 +1043,9 @@ unsafe extern "system" fn wnd_proc(
                 state.last_log_hit = None;
                 state.last_settings_hit = None;
                 state.last_overview_hover = OverviewHoverSig::default();
+                let instant = state.animations_instant();
+                state.anim.set_active_hover(None, instant);
+                sync_anim_timer(hwnd, state);
                 request_repaint(hwnd);
             }
             LRESULT(0)
@@ -757,13 +1076,22 @@ unsafe extern "system" fn wnd_proc(
                 let _ = SetFocus(Some(hwnd));
             }
             if state.active_tab == Tab::Settings {
-                if let Some(SettingsHit::Slider(kind)) = state
+                if let Some(hit) = state
                     .last_settings_layout
                     .as_ref()
                     .and_then(|sl| hit_test_settings(sl, pt))
                 {
-                    state.settings_state.dragging_slider = Some(kind);
-                    apply_slider_drag(hwnd, state, kind, pt.x);
+                    match hit {
+                        SettingsHit::Slider(kind) => {
+                            state.settings_state.dragging_slider = Some(kind);
+                            apply_slider_drag(hwnd, state, kind, pt.x);
+                        }
+                        SettingsHit::Scrollbar => {
+                            state.dragging_settings_scrollbar = true;
+                            apply_settings_scrollbar_drag(hwnd, state, pt.y);
+                        }
+                        _ => {}
+                    }
                 }
             } else if state.active_tab == Tab::Connections {
                 if let Some(ConnectionsHit::TableScrollbar) = state
@@ -778,6 +1106,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            state.nc_max_pressed = false;
             let mx = (lparam.0 & 0xFFFF) as i16 as f32;
             let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let scale = state.dpi as f32 / 96.0;
@@ -785,6 +1114,11 @@ unsafe extern "system" fn wnd_proc(
             if state.dragging_conn_scrollbar {
                 state.dragging_conn_scrollbar = false;
                 apply_conn_scrollbar_drag(hwnd, state, pt.y);
+                return LRESULT(0);
+            }
+            if state.dragging_settings_scrollbar {
+                state.dragging_settings_scrollbar = false;
+                apply_settings_scrollbar_drag(hwnd, state, pt.y);
                 return LRESULT(0);
             }
             if let Some(kind) = state.settings_state.dragging_slider.take() {
@@ -819,6 +1153,8 @@ unsafe extern "system" fn wnd_proc(
         WM_KEYDOWN => {
             if state.active_tab == Tab::Connections {
                 handle_connections_keydown(hwnd, state, wparam.0 as u16);
+            } else if state.active_tab == Tab::Settings {
+                handle_settings_keydown(hwnd, state, wparam.0 as u16);
             }
             LRESULT(0)
         }
@@ -857,6 +1193,16 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER => {
             if wparam.0 == IDT_IPC_POLL {
                 poll_source(hwnd, state);
+            } else if wparam.0 == IDT_ANIM_TICK {
+                let now = Instant::now();
+                let dt_ms = (now.saturating_duration_since(state.last_anim_tick).as_secs_f32()
+                    * 1000.0)
+                    .clamp(1.0, 50.0);
+                state.last_anim_tick = now;
+                if state.anim.tick(dt_ms) {
+                    request_repaint(hwnd);
+                }
+                sync_anim_timer(hwnd, state);
             }
             LRESULT(0)
         }
@@ -921,8 +1267,10 @@ unsafe extern "system" fn wnd_proc(
         WM_CLOSE => {
             // Exiting the UI process releases 100% of Direct2D/GPU memory back to Windows.
             let _ = state.source.send(UiToCore::Bye);
+            state.anim_timer_active = false;
             unsafe {
                 let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
+                let _ = KillTimer(Some(hwnd), IDT_ANIM_TICK);
                 let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
@@ -932,9 +1280,11 @@ unsafe extern "system" fn wnd_proc(
                 unregister_wts_session_notification(hwnd);
                 state.wts_registered = false;
             }
+            state.anim_timer_active = false;
             state.renderer.take();
             unsafe {
                 let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
+                let _ = KillTimer(Some(hwnd), IDT_ANIM_TICK);
                 PostQuitMessage(0);
             }
             LRESULT(0)
@@ -943,10 +1293,127 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+fn toggle_window_maximize(hwnd: HWND, state: &mut WindowState) {
+    let is_max = unsafe { IsZoomed(hwnd).as_bool() };
+    unsafe {
+        let _ = ShowWindow(hwnd, if is_max { SW_RESTORE } else { SW_MAXIMIZE });
+    }
+    state.maximized = !is_max;
+    request_repaint(hwnd);
+}
+
 fn request_repaint(hwnd: HWND) {
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
+}
+
+/// Start the ~60 fps animation timer ONLY while at least one tween is active and the window is
+/// visible and animations are enabled; kill it immediately once settled so idle CPU stays ~0%.
+fn sync_anim_timer(hwnd: HWND, state: &mut WindowState) {
+    let visible = !state.is_hidden
+        && unsafe { !IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() };
+    let should_run = state.anim.is_animating() && !state.animations_instant() && visible;
+    if should_run && !state.anim_timer_active {
+        state.last_anim_tick = Instant::now();
+        unsafe {
+            SetTimer(Some(hwnd), IDT_ANIM_TICK, ANIM_TICK_MS, None);
+        }
+        state.anim_timer_active = true;
+    } else if !should_run && state.anim_timer_active {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), IDT_ANIM_TICK);
+        }
+        state.anim_timer_active = false;
+    }
+}
+
+fn trigger_tab_switch(hwnd: HWND, state: &mut WindowState, next_tab: Tab) {
+    if state.active_tab == next_tab {
+        return;
+    }
+    let instant = state.animations_instant();
+    if let Some(fl) = &state.last_frame_layout {
+        let old_rect = fl
+            .tab_rects
+            .iter()
+            .find(|(t, _)| *t == state.active_tab)
+            .map(|(_, r)| *r);
+        let new_rect = fl
+            .tab_rects
+            .iter()
+            .find(|(t, _)| *t == next_tab)
+            .map(|(_, r)| *r);
+        match (old_rect, new_rect) {
+            (Some(old_r), Some(new_r)) => {
+                state
+                    .anim
+                    .animate_to(AnimKey::TabIndicatorX, old_r.x, new_r.x, DUR_TAB_SLIDE_MS, instant);
+                state
+                    .anim
+                    .animate_to(AnimKey::TabIndicatorW, old_r.w, new_r.w, DUR_TAB_SLIDE_MS, instant);
+            }
+            (None, Some(new_r)) => {
+                state
+                    .anim
+                    .restart(AnimKey::TabIndicatorX, new_r.x, new_r.x, 0.0, true);
+                state
+                    .anim
+                    .restart(AnimKey::TabIndicatorW, new_r.w, new_r.w, 0.0, true);
+            }
+            _ => {}
+        }
+    }
+    state
+        .anim
+        .restart(AnimKey::TabFade, 0.0, 1.0, DUR_TAB_FADE_MS, instant);
+    state.active_tab = next_tab;
+    state.last_overview_hover = OverviewHoverSig::default();
+    sync_anim_timer(hwnd, state);
+}
+
+fn trigger_detail_fade(hwnd: HWND, state: &mut WindowState) {
+    let instant = state.animations_instant();
+    state
+        .anim
+        .restart(AnimKey::DetailFade, 0.0, 1.0, DUR_DETAIL_FADE_MS, instant);
+    sync_anim_timer(hwnd, state);
+}
+
+fn trigger_toggle_anim(
+    hwnd: HWND,
+    state: &mut WindowState,
+    toggle_id: u32,
+    old_on: bool,
+    new_on: bool,
+) {
+    let instant = state.animations_instant();
+    state.anim.animate_to(
+        AnimKey::Toggle(toggle_id),
+        if old_on { 1.0 } else { 0.0 },
+        if new_on { 1.0 } else { 0.0 },
+        DUR_TOGGLE_MS,
+        instant,
+    );
+    sync_anim_timer(hwnd, state);
+}
+
+fn trigger_segment_anim(
+    hwnd: HWND,
+    state: &mut WindowState,
+    seg_id: u32,
+    old_idx: usize,
+    new_idx: usize,
+) {
+    let instant = state.animations_instant();
+    state.anim.animate_to(
+        AnimKey::Segmented(seg_id),
+        old_idx as f32,
+        new_idx as f32,
+        DUR_SEGMENT_MS,
+        instant,
+    );
+    sync_anim_timer(hwnd, state);
 }
 
 fn update_client_dip(hwnd: HWND, state: &mut WindowState) {
@@ -962,6 +1429,21 @@ fn update_client_dip(hwnd: HWND, state: &mut WindowState) {
 }
 
 fn paint_frame(hwnd: HWND, state: &mut WindowState) {
+    // Skip all scene building and Direct2D rendering while hidden, minimized, or zero-sized.
+    if state.is_hidden {
+        return;
+    }
+    let mut rc = RECT::default();
+    unsafe {
+        if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let _ = GetClientRect(hwnd, &mut rc);
+    }
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+
     let dark = state.is_dark();
     let render_dip = state
         .renderer
@@ -983,8 +1465,10 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         dark_theme: dark,
         effects: state.effects_mode,
         paused: state.paused,
+        maximized: state.maximized,
         disconnected: state.disconnected,
         hover: state.hover_pos,
+        selected_overview_beam: state.selected_overview_beam,
         conn_filter: &state.conn_filter,
         conn_counts: state.conn_counts,
         conn_filtered_indices: Some(&state.filtered_conn_indices),
@@ -1001,7 +1485,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         settings_state: &state.settings_state,
         draw_offscreen_table: false,
     };
-    let scene = build_dashboard_scene(&scene_input, render_dip);
+    let scene = build_dashboard_scene_animated(&scene_input, render_dip, Some(&state.anim));
     state.hovered_clickable = scene.hovered_clickable;
     state.last_frame_hit = scene.frame.hovered;
     state.last_conn_hit = scene.conn_layout.as_ref().and_then(|c| c.hovered);
@@ -1010,6 +1494,8 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
     state.last_log_hit = scene.log_layout.as_ref().and_then(|l| l.hovered);
     state.last_settings_hit = scene.settings_layout.as_ref().and_then(|s| s.hovered);
     state.last_overview_hover = scene.overview_hover;
+    state.last_beam_hits = scene.beam_hits;
+    state.last_beams_origin = scene.beams_canvas_origin;
     state.last_frame_layout = Some(scene.frame);
     state.last_conn_layout = scene.conn_layout;
     state.last_procs_layout = scene.procs_layout;
@@ -1034,7 +1520,22 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
 }
 
 fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
-    let step = -(wheel_delta as f32 / 120.0) * 36.0;
+    let step = -(wheel_delta as f32 / 120.0) * 42.0;
+    // Settings has a single scrollable body, so allow wheel scrolling anywhere in the window
+    // even before the pointer moves over the cards.
+    if state.active_tab == Tab::Settings {
+        if let Some(layout) = &state.last_settings_layout {
+            if layout.body_max_scroll > 0.5 {
+                let next = (state.settings_state.body_scroll + step)
+                    .clamp(0.0, layout.body_max_scroll.max(0.0));
+                if (next - state.settings_state.body_scroll).abs() > 0.1 {
+                    state.settings_state.body_scroll = next;
+                    request_repaint(hwnd);
+                }
+            }
+        }
+        return;
+    }
     let Some(pt) = state.hover_pos else {
         return;
     };
@@ -1043,14 +1544,14 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
             if let Some(layout) = &state.last_conn_layout {
                 if layout.table_panel_rect.contains(pt) {
                     let next = (state.conn_table_scroll + step * 1.5)
-                        .clamp(0.0, layout.table_max_scroll);
+                        .clamp(0.0, layout.table_max_scroll.max(0.0));
                     if (next - state.conn_table_scroll).abs() > 0.1 {
                         state.conn_table_scroll = next;
                         request_repaint(hwnd);
                     }
                 } else if layout.detail_panel_rect.contains(pt) {
-                    let next =
-                        (state.conn_detail_scroll + step).clamp(0.0, layout.detail_max_scroll);
+                    let next = (state.conn_detail_scroll + step)
+                        .clamp(0.0, layout.detail_max_scroll.max(0.0));
                     if (next - state.conn_detail_scroll).abs() > 0.1 {
                         state.conn_detail_scroll = next;
                         request_repaint(hwnd);
@@ -1062,21 +1563,21 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
             if let Some(layout) = &state.last_procs_layout {
                 if layout.list_panel_rect.contains(pt) {
                     let next = (state.procs_state.list_scroll + step)
-                        .clamp(0.0, layout.list_max_scroll);
+                        .clamp(0.0, layout.list_max_scroll.max(0.0));
                     if (next - state.procs_state.list_scroll).abs() > 0.1 {
                         state.procs_state.list_scroll = next;
                         request_repaint(hwnd);
                     }
                 } else if layout.dest_panel_rect.contains(pt) {
                     let next = (state.procs_state.dest_scroll + step)
-                        .clamp(0.0, layout.dest_max_scroll);
+                        .clamp(0.0, layout.dest_max_scroll.max(0.0));
                     if (next - state.procs_state.dest_scroll).abs() > 0.1 {
                         state.procs_state.dest_scroll = next;
                         request_repaint(hwnd);
                     }
                 } else if layout.listen_panel_rect.contains(pt) {
                     let next = (state.procs_state.listen_scroll + step)
-                        .clamp(0.0, layout.listen_max_scroll);
+                        .clamp(0.0, layout.listen_max_scroll.max(0.0));
                     if (next - state.procs_state.listen_scroll).abs() > 0.1 {
                         state.procs_state.listen_scroll = next;
                         request_repaint(hwnd);
@@ -1087,15 +1588,15 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
         Tab::Log => {
             if let Some(layout) = &state.last_log_layout {
                 if layout.list_panel_rect.contains(pt) {
-                    let next =
-                        (state.log_state.list_scroll + step).clamp(0.0, layout.list_max_scroll);
+                    let next = (state.log_state.list_scroll + step)
+                        .clamp(0.0, layout.list_max_scroll.max(0.0));
                     if (next - state.log_state.list_scroll).abs() > 0.1 {
                         state.log_state.list_scroll = next;
                         request_repaint(hwnd);
                     }
                 } else if layout.detail_panel_rect.contains(pt) {
                     let next = (state.log_state.detail_scroll + step)
-                        .clamp(0.0, layout.detail_max_scroll);
+                        .clamp(0.0, layout.detail_max_scroll.max(0.0));
                     if (next - state.log_state.detail_scroll).abs() > 0.1 {
                         state.log_state.detail_scroll = next;
                         request_repaint(hwnd);
@@ -1107,7 +1608,7 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
             if let Some(layout) = &state.last_settings_layout {
                 if layout.body_viewport_rect.contains(pt) {
                     let next = (state.settings_state.body_scroll + step)
-                        .clamp(0.0, layout.body_max_scroll);
+                        .clamp(0.0, layout.body_max_scroll.max(0.0));
                     if (next - state.settings_state.body_scroll).abs() > 0.1 {
                         state.settings_state.body_scroll = next;
                         request_repaint(hwnd);
@@ -1129,11 +1630,12 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
         .and_then(|fl| hit_test_frame(fl, pt));
     let mut needs_repaint = new_frame_hit != state.last_frame_hit;
     let mut clickable = new_frame_hit.is_some();
+    let mut active_hover_id: Option<u64> = new_frame_hit.map(frame_hit_hover_id);
 
     match state.active_tab {
         Tab::Overview => {
             if let Some(fl) = &state.last_frame_layout {
-                let ov = layout_overview_tab(
+                let ov = layout_overview_tab_with_selection(
                     &state.flow_data,
                     &state.beams_data,
                     &state.events_data,
@@ -1141,10 +1643,14 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                     fl.eye_rect,
                     state.client_dip,
                     Some(pt),
+                    state.selected_overview_beam,
                     state.is_dark(),
                     state.effects_mode,
                     state.settings.language,
                 );
+                if ov.beams_layout.hovered_beam.is_some() {
+                    clickable = true;
+                }
                 if ov.hover_sig != state.last_overview_hover
                     || ov.beams_layout.hovered_strand.is_some()
                 {
@@ -1164,6 +1670,9 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 if new_conn_hit.is_some() {
                     clickable = true;
                 }
+                if active_hover_id.is_none() {
+                    active_hover_id = new_conn_hit.and_then(conn_hit_hover_id);
+                }
                 if new_conn_hit != state.last_conn_hit {
                     needs_repaint = true;
                 }
@@ -1174,6 +1683,9 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 let new_hit = hit_test_processes(pl, pt);
                 if new_hit.is_some() {
                     clickable = true;
+                }
+                if active_hover_id.is_none() {
+                    active_hover_id = new_hit.as_ref().map(procs_hit_hover_id);
                 }
                 if new_hit != state.last_procs_hit {
                     needs_repaint = true;
@@ -1189,13 +1701,19 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 if new_hit.is_some() {
                     clickable = true;
                 }
+                if active_hover_id.is_none() {
+                    active_hover_id = new_hit.map(log_hit_hover_id);
+                }
                 if new_hit != state.last_log_hit {
                     needs_repaint = true;
                 }
             }
         }
         Tab::Settings => {
-            if let Some(kind) = state.settings_state.dragging_slider {
+            if state.dragging_settings_scrollbar {
+                apply_settings_scrollbar_drag(hwnd, state, pt.y);
+                clickable = true;
+            } else if let Some(kind) = state.settings_state.dragging_slider {
                 apply_slider_drag(hwnd, state, kind, pt.x);
                 clickable = true;
             } else if let Some(sl) = &state.last_settings_layout {
@@ -1203,12 +1721,21 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 if new_hit.is_some() {
                     clickable = true;
                 }
+                if active_hover_id.is_none() {
+                    active_hover_id = new_hit.and_then(settings_hit_hover_id);
+                }
                 if new_hit != state.last_settings_hit {
                     needs_repaint = true;
                 }
             }
         }
     }
+
+    let instant = state.animations_instant();
+    if state.anim.set_active_hover(active_hover_id, instant) {
+        needs_repaint = true;
+    }
+    sync_anim_timer(hwnd, state);
 
     state.hovered_clickable = clickable;
     if needs_repaint {
@@ -1225,8 +1752,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
         match hit {
             FrameHit::Tab(tab) => {
                 if state.active_tab != tab {
-                    state.active_tab = tab;
-                    state.last_overview_hover = OverviewHoverSig::default();
+                    trigger_tab_switch(hwnd, state, tab);
                     if tab == Tab::Log && !state.log_state.loaded {
                         request_log_reload(hwnd, state);
                     }
@@ -1235,11 +1761,12 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 }
             }
             FrameHit::Settings => {
-                state.active_tab = if state.active_tab == Tab::Settings {
+                let next_tab = if state.active_tab == Tab::Settings {
                     Tab::Overview
                 } else {
                     Tab::Settings
                 };
+                trigger_tab_switch(hwnd, state, next_tab);
                 sync_native_controls_geometry(hwnd, state);
                 request_repaint(hwnd);
             }
@@ -1250,6 +1777,11 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 request_repaint(hwnd);
             }
             FrameHit::Theme => {
+                let old_theme_idx = match state.settings.theme {
+                    ThemeSetting::System => 0,
+                    ThemeSetting::Light => 1,
+                    ThemeSetting::Dark => 2,
+                };
                 let next_dark = !state.is_dark();
                 state.theme_mode = if next_dark {
                     ThemeMode::Dark
@@ -1261,10 +1793,36 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 } else {
                     ThemeSetting::Light
                 };
+                let new_theme_idx = if next_dark { 2 } else { 1 };
+                trigger_segment_anim(hwnd, state, SEG_SET_THEME, old_theme_idx, new_theme_idx);
                 apply_theme(hwnd, state);
                 send_command(hwnd, state, UiToCore::SetSettings(state.settings.clone()));
                 request_repaint(hwnd);
             }
+            FrameHit::WinMinimize => unsafe {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            },
+            FrameHit::WinMaximize => {
+                toggle_window_maximize(hwnd, state);
+            }
+            FrameHit::WinClose => unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+        }
+        return;
+    }
+
+    if state.active_tab == Tab::Overview {
+        let local = Point::new(pt.x - state.last_beams_origin.x, pt.y - state.last_beams_origin.y);
+        let hit = hit_test_beam(&state.last_beam_hits, local, BEAM_HIT_RADIUS_X);
+        let next_sel = match hit {
+            Some(id) if state.selected_overview_beam == Some(id) => None,
+            Some(id) => Some(id),
+            None => None,
+        };
+        if next_sel != state.selected_overview_beam {
+            state.selected_overview_beam = next_sel;
+            request_repaint(hwnd);
         }
         return;
     }
@@ -1288,6 +1846,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                     if state.conn_filter.history_mode {
                         state.conn_filter.history_mode = false;
                         state.conn_table_scroll = 0.0;
+                        trigger_segment_anim(hwnd, state, SEG_CONN_MODE, 1, 0);
                         rebuild_filtered_connections(state);
                         request_repaint(hwnd);
                     }
@@ -1296,30 +1855,37 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                     if !state.conn_filter.history_mode {
                         state.conn_filter.history_mode = true;
                         state.conn_table_scroll = 0.0;
+                        trigger_segment_anim(hwnd, state, SEG_CONN_MODE, 0, 1);
                         rebuild_filtered_connections(state);
                         request_repaint(hwnd);
                     }
                 }
                 ConnectionsHit::DirAll => {
                     if state.conn_filter.direction != DirectionFilter::All {
+                        let old = dir_filter_idx(state.conn_filter.direction);
                         state.conn_filter.direction = DirectionFilter::All;
                         state.conn_table_scroll = 0.0;
+                        trigger_segment_anim(hwnd, state, SEG_CONN_DIR, old, 0);
                         rebuild_filtered_connections(state);
                         request_repaint(hwnd);
                     }
                 }
                 ConnectionsHit::DirIn => {
                     if state.conn_filter.direction != DirectionFilter::Inbound {
+                        let old = dir_filter_idx(state.conn_filter.direction);
                         state.conn_filter.direction = DirectionFilter::Inbound;
                         state.conn_table_scroll = 0.0;
+                        trigger_segment_anim(hwnd, state, SEG_CONN_DIR, old, 1);
                         rebuild_filtered_connections(state);
                         request_repaint(hwnd);
                     }
                 }
                 ConnectionsHit::DirOut => {
                     if state.conn_filter.direction != DirectionFilter::Outbound {
+                        let old = dir_filter_idx(state.conn_filter.direction);
                         state.conn_filter.direction = DirectionFilter::Outbound;
                         state.conn_table_scroll = 0.0;
+                        trigger_segment_anim(hwnd, state, SEG_CONN_DIR, old, 2);
                         rebuild_filtered_connections(state);
                         request_repaint(hwnd);
                     }
@@ -1335,6 +1901,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                         if state.selected_conn_key.as_ref() != Some(&conn.key) {
                             state.selected_conn_key = Some(conn.key.clone());
                             state.conn_detail_scroll = 0.0;
+                            trigger_detail_fade(hwnd, state);
                             request_repaint(hwnd);
                         }
                     }
@@ -1379,7 +1946,8 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                         state.procs_state.selected_name = Some(c.process_name.clone());
                         state.procs_state.dest_scroll = 0.0;
                         state.procs_state.listen_scroll = 0.0;
-                        state.active_tab = Tab::Processes;
+                        trigger_tab_switch(hwnd, state, Tab::Processes);
+                        trigger_detail_fade(hwnd, state);
                         sync_native_controls_geometry(hwnd, state);
                         request_repaint(hwnd);
                     }
@@ -1395,8 +1963,11 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
             match hit {
                 ProcessesHit::Sort(sort) => {
                     if state.procs_state.sort != sort {
+                        let old = procs_sort_idx(state.procs_state.sort);
+                        let new = procs_sort_idx(sort);
                         state.procs_state.sort = sort;
                         state.procs_state.list_scroll = 0.0;
+                        trigger_segment_anim(hwnd, state, SEG_PROCS_SORT, old, new);
                         request_repaint(hwnd);
                     }
                 }
@@ -1405,6 +1976,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                         state.procs_state.selected_name = Some(name);
                         state.procs_state.dest_scroll = 0.0;
                         state.procs_state.listen_scroll = 0.0;
+                        trigger_detail_fade(hwnd, state);
                         request_repaint(hwnd);
                     }
                 }
@@ -1465,8 +2037,11 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 }
                 LogHit::Range(rng) => {
                     if state.log_state.range != rng {
+                        let old = log_range_idx(state.log_state.range);
+                        let new = log_range_idx(rng);
                         state.log_state.range = rng;
                         state.log_state.list_scroll = 0.0;
+                        trigger_segment_anim(hwnd, state, SEG_LOG_RANGE, old, new);
                         request_log_reload(hwnd, state);
                         request_repaint(hwnd);
                     }
@@ -1475,6 +2050,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                     if state.log_state.selected_idx != Some(idx) {
                         state.log_state.selected_idx = Some(idx);
                         state.log_state.detail_scroll = 0.0;
+                        trigger_detail_fade(hwnd, state);
                         request_repaint(hwnd);
                     }
                 }
@@ -1609,11 +2185,56 @@ fn push_settings_to_core(hwnd: HWND, state: &mut WindowState) {
     send_command(hwnd, state, UiToCore::SetSettings(state.settings.clone()));
 }
 
+fn dir_filter_idx(d: DirectionFilter) -> usize {
+    match d {
+        DirectionFilter::All => 0,
+        DirectionFilter::Inbound => 1,
+        DirectionFilter::Outbound => 2,
+    }
+}
+
+fn procs_sort_idx(s: ProcessSort) -> usize {
+    match s {
+        ProcessSort::Risk => 0,
+        ProcessSort::Traffic => 1,
+        ProcessSort::Name => 2,
+    }
+}
+
+fn log_range_idx(r: LogRange) -> usize {
+    match r {
+        LogRange::Today => 0,
+        LogRange::Days7 => 1,
+        LogRange::Days30 => 2,
+    }
+}
+
+fn keep_log_idx(days: u64) -> usize {
+    if days <= 7 {
+        0
+    } else if days <= 30 {
+        1
+    } else {
+        2
+    }
+}
+
+fn effects_setting_idx(e: DashboardEffects) -> usize {
+    match e {
+        DashboardEffects::Auto => 0,
+        DashboardEffects::Full => 1,
+        DashboardEffects::Simple => 2,
+    }
+}
+
 fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, pt: Point) {
     match hit {
         SettingsHit::Language(lang) => {
             if state.settings.language != lang {
+                let old = usize::from(state.settings.language == LanguageSetting::Id);
+                let new = usize::from(lang == LanguageSetting::Id);
                 state.settings.language = lang;
+                trigger_segment_anim(hwnd, state, SEG_SET_LANG, old, new);
                 rebuild_overview_data(state);
                 sync_native_controls_geometry(hwnd, state);
                 push_settings_to_core(hwnd, state);
@@ -1622,19 +2243,32 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
         }
         SettingsHit::Theme(th) => {
             if state.settings.theme != th {
+                let old = match state.settings.theme {
+                    ThemeSetting::System => 0,
+                    ThemeSetting::Light => 1,
+                    ThemeSetting::Dark => 2,
+                };
+                let new = match th {
+                    ThemeSetting::System => 0,
+                    ThemeSetting::Light => 1,
+                    ThemeSetting::Dark => 2,
+                };
                 state.settings.theme = th;
                 state.theme_mode = match th {
                     ThemeSetting::System => ThemeMode::System,
                     ThemeSetting::Light => ThemeMode::Light,
                     ThemeSetting::Dark => ThemeMode::Dark,
                 };
+                trigger_segment_anim(hwnd, state, SEG_SET_THEME, old, new);
                 apply_theme(hwnd, state);
                 push_settings_to_core(hwnd, state);
                 request_repaint(hwnd);
             }
         }
         SettingsHit::ToggleStartWithWindows => {
-            state.settings.start_with_windows = !state.settings.start_with_windows;
+            let old = state.settings.start_with_windows;
+            state.settings.start_with_windows = !old;
+            trigger_toggle_anim(hwnd, state, TOGGLE_START_WITH_WINDOWS, old, !old);
             push_settings_to_core(hwnd, state);
             request_repaint(hwnd);
         }
@@ -1643,7 +2277,9 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
             push_settings_to_core(hwnd, state);
         }
         SettingsHit::ToggleFlagNewDest => {
-            state.settings.flag_new_destination = !state.settings.flag_new_destination;
+            let old = state.settings.flag_new_destination;
+            state.settings.flag_new_destination = !old;
+            trigger_toggle_anim(hwnd, state, TOGGLE_FLAG_NEW_DEST, old, !old);
             push_settings_to_core(hwnd, state);
             request_repaint(hwnd);
         }
@@ -1653,7 +2289,10 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
         }
         SettingsHit::TrustedTab(tab) => {
             if state.settings_state.trusted_tab != tab {
+                let old = usize::from(state.settings_state.trusted_tab == TrustedSubTab::Destinations);
+                let new = usize::from(tab == TrustedSubTab::Destinations);
                 state.settings_state.trusted_tab = tab;
+                trigger_segment_anim(hwnd, state, SEG_SET_TRUSTED, old, new);
                 request_repaint(hwnd);
             }
         }
@@ -1682,32 +2321,38 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
             }
         }
         SettingsHit::ToggleWfpAudit => {
-            let next = !state.last_snapshot.wfp_active;
+            let old = state.last_snapshot.wfp_active;
+            let next = !old;
             state.last_snapshot.wfp_active = next;
+            trigger_toggle_anim(hwnd, state, TOGGLE_WFP_AUDIT, old, next);
             send_command(hwnd, state, UiToCore::SetWfpAudit(next));
             request_repaint(hwnd);
         }
         SettingsHit::ToggleNotifySuspicious => {
-            state.settings.notifications.notify_suspicious =
-                !state.settings.notifications.notify_suspicious;
+            let old = state.settings.notifications.notify_suspicious;
+            state.settings.notifications.notify_suspicious = !old;
+            trigger_toggle_anim(hwnd, state, TOGGLE_NOTIFY_SUS, old, !old);
             push_settings_to_core(hwnd, state);
             request_repaint(hwnd);
         }
         SettingsHit::ToggleNotifyUnusual => {
-            state.settings.notifications.notify_unusual =
-                !state.settings.notifications.notify_unusual;
+            let old = state.settings.notifications.notify_unusual;
+            state.settings.notifications.notify_unusual = !old;
+            trigger_toggle_anim(hwnd, state, TOGGLE_NOTIFY_UNUSUAL, old, !old);
             push_settings_to_core(hwnd, state);
             request_repaint(hwnd);
         }
         SettingsHit::ToggleNotifyEventsLost => {
-            state.settings.notifications.notify_events_lost =
-                !state.settings.notifications.notify_events_lost;
+            let old = state.settings.notifications.notify_events_lost;
+            state.settings.notifications.notify_events_lost = !old;
+            trigger_toggle_anim(hwnd, state, TOGGLE_NOTIFY_LOST, old, !old);
             push_settings_to_core(hwnd, state);
             request_repaint(hwnd);
         }
         SettingsHit::ToggleQuietHours => {
-            state.settings.notifications.quiet_hours_enabled =
-                !state.settings.notifications.quiet_hours_enabled;
+            let old = state.settings.notifications.quiet_hours_enabled;
+            state.settings.notifications.quiet_hours_enabled = !old;
+            trigger_toggle_anim(hwnd, state, TOGGLE_QUIET_HOURS, old, !old);
             push_settings_to_core(hwnd, state);
             request_repaint(hwnd);
         }
@@ -1725,15 +2370,22 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
         }
         SettingsHit::KeepLogDays(days) => {
             if state.settings.log_retention_days != days {
+                let old = keep_log_idx(state.settings.log_retention_days);
+                let new = keep_log_idx(days);
                 state.settings.log_retention_days = days;
+                trigger_segment_anim(hwnd, state, SEG_SET_KEEP_LOG, old, new);
                 push_settings_to_core(hwnd, state);
                 request_repaint(hwnd);
             }
         }
         SettingsHit::Effects(eff) => {
             if state.settings.dashboard_effects != eff {
+                let old = effects_setting_idx(state.settings.dashboard_effects);
+                let new = effects_setting_idx(eff);
                 state.settings.dashboard_effects = eff;
                 state.recompute_effects();
+                trigger_segment_anim(hwnd, state, SEG_SET_EFFECTS, old, new);
+                sync_anim_timer(hwnd, state);
                 push_settings_to_core(hwnd, state);
                 request_repaint(hwnd);
             }
@@ -1752,6 +2404,9 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
             if ok {
                 send_command(hwnd, state, UiToCore::ResetLearnedState);
             }
+        }
+        SettingsHit::Scrollbar => {
+            apply_settings_scrollbar_drag(hwnd, state, pt.y);
         }
     }
 }
@@ -1804,7 +2459,8 @@ fn jump_log_entry_to_connections(
     }
     state.conn_table_scroll = 0.0;
     state.conn_detail_scroll = 0.0;
-    state.active_tab = Tab::Connections;
+    trigger_tab_switch(hwnd, state, Tab::Connections);
+    trigger_detail_fade(hwnd, state);
     rebuild_filtered_connections(state);
     // Scroll the jumped-to connection into view when found.
     if let Some((row_idx, _)) = state.selected_connection() {
@@ -1824,6 +2480,50 @@ fn apply_conn_scrollbar_drag(hwnd: HWND, state: &mut WindowState, y_dip: f32) {
     let next = table_scroll_from_y(track, y_dip, layout.table_max_scroll);
     if (next - state.conn_table_scroll).abs() > 0.1 {
         state.conn_table_scroll = next;
+        request_repaint(hwnd);
+    }
+}
+
+fn apply_settings_scrollbar_drag(hwnd: HWND, state: &mut WindowState, y_dip: f32) {
+    let Some(layout) = &state.last_settings_layout else {
+        return;
+    };
+    let Some(track) = layout.body_scrollbar_track else {
+        return;
+    };
+    let next = table_scroll_from_y(track, y_dip, layout.body_max_scroll);
+    if (next - state.settings_state.body_scroll).abs() > 0.1 {
+        state.settings_state.body_scroll = next;
+        request_repaint(hwnd);
+    }
+}
+
+fn handle_settings_keydown(hwnd: HWND, state: &mut WindowState, vkey: u16) {
+    let Some(layout) = &state.last_settings_layout else {
+        return;
+    };
+    if layout.body_max_scroll <= 0.5 {
+        return;
+    }
+    let page = (layout.body_viewport_rect.h * 0.85).max(80.0);
+    let next = if vkey == VK_UP.0 {
+        state.settings_state.body_scroll - 48.0
+    } else if vkey == VK_DOWN.0 {
+        state.settings_state.body_scroll + 48.0
+    } else if vkey == VK_PRIOR.0 {
+        state.settings_state.body_scroll - page
+    } else if vkey == VK_NEXT.0 {
+        state.settings_state.body_scroll + page
+    } else if vkey == VK_HOME.0 {
+        0.0
+    } else if vkey == VK_END.0 {
+        layout.body_max_scroll
+    } else {
+        return;
+    }
+    .clamp(0.0, layout.body_max_scroll);
+    if (next - state.settings_state.body_scroll).abs() > 0.1 {
+        state.settings_state.body_scroll = next;
         request_repaint(hwnd);
     }
 }
@@ -1857,8 +2557,12 @@ fn handle_connections_keydown(hwnd: HWND, state: &mut WindowState, vkey: u16) {
     };
 
     if let Some(conn) = state.filtered_connection(next_idx) {
+        let changed = state.selected_conn_key.as_ref() != Some(&conn.key);
         state.selected_conn_key = Some(conn.key.clone());
         state.conn_detail_scroll = 0.0;
+        if changed {
+            trigger_detail_fade(hwnd, state);
+        }
         if let Some(layout) = &state.last_conn_layout {
             let row_top = next_idx as f32 * CONN_TABLE_ROW_H;
             let row_bot = row_top + CONN_TABLE_ROW_H;
@@ -1933,8 +2637,10 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
     }
 
     if shutdown_now {
+        state.anim_timer_active = false;
         unsafe {
             let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
+            let _ = KillTimer(Some(hwnd), IDT_ANIM_TICK);
             let _ = DestroyWindow(hwnd);
         }
         return;
@@ -2019,8 +2725,7 @@ fn rebuild_overview_data(state: &mut WindowState) {
 
 /// Open the Connections tab and select `target` (called when clicking a tray notification).
 fn focus_connections_tab(hwnd: HWND, state: &mut WindowState, target: Option<ConnectionKey>) {
-    state.active_tab = Tab::Connections;
-    state.last_overview_hover = OverviewHoverSig::default();
+    trigger_tab_switch(hwnd, state, Tab::Connections);
     if let Some(key) = target {
         state.conn_filter.verdict = crate::ui::tabs::connections::VerdictFilter::All;
         state.conn_filter.direction = DirectionFilter::All;
@@ -2130,11 +2835,19 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
             effects: state.effects_mode,
             lang,
             paused: state.paused,
+            maximized: state.maximized,
             status: snapshot_to_status(&state.last_snapshot, state.disconnected),
             hover: None,
         },
         state.client_dip,
     );
+
+    if frame.content_rect.w < 1.0 || frame.content_rect.h < 1.0 {
+        unsafe {
+            let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+        }
+        return;
+    }
 
     match state.active_tab {
         Tab::Connections => {
@@ -2382,7 +3095,27 @@ pub fn fmt_bytes(b: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_bytes;
+    use std::collections::HashMap;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use chrono::NaiveDate;
+
+    use super::{DashboardSceneInput, build_dashboard_scene, fmt_bytes};
+    use crate::config::{SettingsConfig, WhitelistedDestination, WhitelistedProcess};
+    use crate::ipc::protocol::{ConnectionDto, SnapshotDto, WhitelistDto};
+    use crate::logger::{LogEntry, LogEventType};
+    use crate::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
+    use crate::processes::aggregate_processes;
+    use crate::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
+    use crate::strings::{Reason, ReasonKey};
+    use crate::ui::effects::EffectsMode;
+    use crate::ui::layout::frame::{FrameInput, StatusBarData, Tab, layout_frame};
+    use crate::ui::overview::{snapshot_to_beams, snapshot_to_events, snapshot_to_flow};
+    use crate::ui::shapes::{Point, all_shapes_finite};
+    use crate::ui::tabs::connections::{ConnectionsFilterState, count_verdicts};
+    use crate::ui::tabs::log::LogTabState;
+    use crate::ui::tabs::processes::ProcessesTabState;
+    use crate::ui::tabs::settings::SettingsTabState;
 
     #[test]
     fn fmt_bytes_units() {
@@ -2391,5 +3124,335 @@ mod tests {
         assert_eq!(fmt_bytes(1024), "1.0 KB");
         assert_eq!(fmt_bytes(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(fmt_bytes(3 * 1024 * 1024 * 1024), "3.00 GB");
+    }
+
+    fn demo_snapshot_for_stress_test() -> SnapshotDto {
+        let mut connections = Vec::new();
+        for i in 0..30u16 {
+            connections.push(ConnectionDto {
+                key: ConnectionKey {
+                    pid: 1000 + i as u32,
+                    proto: if i % 3 == 0 { Proto::Udp } else { Proto::Tcp },
+                    local_addr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+                    local_port: 50000 + i,
+                    remote_addr: IpAddr::V4(Ipv4Addr::new(203, 0, 113, (i % 250) as u8 + 1)),
+                    remote_port: if i == 0 { 4444 } else { 443 },
+                },
+                process_name: if i == 0 {
+                    "updater_x.exe".into()
+                } else if i % 2 == 0 {
+                    "firefox.exe".into()
+                } else {
+                    "svchost.exe".into()
+                },
+                process_path: Some(r"C:\Users\user\AppData\Local\Temp\updater_x.exe".into()),
+                parent_name: Some("cmd.exe".into()),
+                service_name: (i % 2 == 1).then(|| "Dnscache".into()),
+                signer: if i == 0 {
+                    String::new()
+                } else {
+                    "Microsoft Windows".into()
+                },
+                domain: Some("example.org".into()),
+                direction: if i == 1 {
+                    Direction::Inbound
+                } else {
+                    Direction::Outbound
+                },
+                source: ConnSource::Etw,
+                bytes_sent: 12_000 + i as u64 * 100,
+                bytes_recv: 48_000 + i as u64 * 200,
+                packets_sent: 10,
+                packets_recv: 20,
+                first_seen_unix_ms: 1_797_231_731_000 - (i as u64) * 60_000,
+                first_seen_ms: 1000,
+                last_seen_ms: 2000,
+                closed: false,
+                is_new_destination: i == 2,
+                verdict: if i == 0 {
+                    Verdict::Suspicious
+                } else if i == 1 {
+                    Verdict::Unusual
+                } else {
+                    Verdict::App
+                },
+                score: if i == 0 {
+                    87
+                } else if i == 1 {
+                    45
+                } else {
+                    0
+                },
+                reasons: if i == 0 {
+                    vec![
+                        (Reason::simple(ReasonKey::UnsignedRiskyDir), 40),
+                        (Reason::with_arg(ReasonKey::SuspiciousPort, "4444"), 30),
+                    ]
+                } else {
+                    vec![]
+                },
+            });
+        }
+        let mut by_kind = HashMap::new();
+        by_kind.insert(
+            EventKind::Udp,
+            vec![
+                SecondRateStats {
+                    total: 25,
+                    avg_per_sec: 25.0,
+                    min_per_sec: 15,
+                    max_per_sec: 35,
+                };
+                60
+            ],
+        );
+        let mut process_bytes = HashMap::new();
+        process_bytes.insert(
+            "updater_x.exe".to_string(),
+            ProcessByteSnapshot {
+                minutes: vec![(10_000, 20_000); 60],
+                total_sent: 600_000,
+                total_recv: 1_200_000,
+            },
+        );
+        let origin = std::time::Instant::now();
+        let raw_conns: Vec<_> = connections.iter().map(|c| c.to_connection(origin)).collect();
+        let processes = aggregate_processes(&raw_conns);
+        SnapshotDto {
+            connections,
+            processes,
+            event_rates: EventRateSnapshot {
+                by_kind,
+                lost_per_sec: vec![0; 60],
+            },
+            process_bytes,
+            wfp_active: true,
+            core_ram_bytes: 14_200_000,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn every_tab_and_frame_handles_tiny_sizes_without_panic() {
+        let snap = demo_snapshot_for_stress_test();
+        let flow = snapshot_to_flow(&snap);
+        let beams = snapshot_to_beams(&snap);
+        let events = snapshot_to_events(&snap);
+        let conn_filter = ConnectionsFilterState::default();
+        let conn_counts = count_verdicts(&snap.connections, false, true);
+        let procs_state = ProcessesTabState::default();
+        let log_state = LogTabState {
+            entries: vec![LogEntry {
+                ts: "2026-12-14T14:02:11+07:00".into(),
+                entry_type: LogEventType::Alert,
+                event: "new".into(),
+                verdict: Some("SUS".into()),
+                score: Some(87),
+                direction: Some("OUT".into()),
+                proto: Some("TCP".into()),
+                pid: Some(1000),
+                process: Some("updater_x.exe".into()),
+                path: None,
+                service: None,
+                signer: None,
+                local: None,
+                remote: Some("203.0.113.1:4444".into()),
+                domain: None,
+                source: Some("etw".into()),
+                reasons: vec!["Unsigned in risky folder".into()],
+                message: None,
+            }],
+            truncated: true,
+            loaded: true,
+            ..Default::default()
+        };
+        let settings = SettingsConfig::default();
+        let whitelist = WhitelistDto {
+            processes: vec![WhitelistedProcess {
+                path: r"C:\Apps\Discord.exe".into(),
+                signer: "Discord Inc.".into(),
+            }],
+            destinations: vec![WhitelistedDestination {
+                host: "api.example.org".into(),
+                port: Some(443),
+            }],
+        };
+        let settings_state = SettingsTabState::default();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+
+        let sizes = [
+            (0.0_f32, 0.0_f32),
+            (1.0, 1.0),
+            (50.0, 30.0),
+            (160.0, 120.0),
+            (200.0, 150.0),
+            (300.0, 226.0),
+            (400.0, 230.0),
+            (640.0, 400.0),
+        ];
+
+        for &size in &sizes {
+            let direct_rect = crate::ui::shapes::Rect::new(0.0, 0.0, size.0, size.1);
+            let direct_hover = Some(Point::new(size.0 * 0.5, size.1 * 0.5));
+            let row_refs: Vec<&ConnectionDto> = snap.connections.iter().collect();
+
+            // Direct calls to every tab layout (even when bypassing `layout_frame`) must never panic.
+            let ov_direct = crate::ui::overview::layout_overview_tab(
+                &flow,
+                &beams,
+                &events,
+                direct_rect,
+                direct_rect,
+                size,
+                direct_hover,
+                true,
+                EffectsMode::Full,
+                settings.language,
+            );
+            assert!(all_shapes_finite(&ov_direct.shapes));
+
+            let conn_direct = crate::ui::tabs::connections::layout_connections_tab(
+                &crate::ui::tabs::connections::ConnectionsLayoutInput {
+                    filter: &conn_filter,
+                    counts: conn_counts,
+                    rows: &row_refs,
+                    selected_row_idx: Some(0),
+                    table_scroll: 0.0,
+                    selected: snap.connections.first(),
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    lang: settings.language,
+                    hover: direct_hover,
+                    detail_scroll: 0.0,
+                    draw_search_text: true,
+                },
+                direct_rect,
+                direct_rect,
+                size,
+            );
+            assert!(all_shapes_finite(&conn_direct.shapes));
+
+            let procs_direct = crate::ui::tabs::processes::layout_processes_tab(
+                &crate::ui::tabs::processes::ProcessesLayoutInput {
+                    processes: &snap.processes,
+                    process_bytes: &snap.process_bytes,
+                    state: &procs_state,
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    lang: settings.language,
+                    hover: direct_hover,
+                    draw_search_text: true,
+                },
+                direct_rect,
+                direct_rect,
+                size,
+            );
+            assert!(all_shapes_finite(&procs_direct.shapes));
+
+            let log_direct = crate::ui::tabs::log::layout_log_tab(
+                &crate::ui::tabs::log::LogLayoutInput {
+                    state: &log_state,
+                    retention_days: 30,
+                    today,
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    lang: settings.language,
+                    hover: direct_hover,
+                    draw_search_text: true,
+                },
+                direct_rect,
+                direct_rect,
+                size,
+            );
+            assert!(all_shapes_finite(&log_direct.shapes));
+
+            let settings_direct = crate::ui::tabs::settings::layout_settings_tab(
+                &crate::ui::tabs::settings::SettingsLayoutInput {
+                    settings: &settings,
+                    whitelist: &whitelist,
+                    wfp_active: true,
+                    state: &settings_state,
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    hover: direct_hover,
+                },
+                direct_rect,
+                direct_rect,
+                size,
+            );
+            assert!(all_shapes_finite(&settings_direct.shapes));
+
+            for tab in [
+                Tab::Overview,
+                Tab::Connections,
+                Tab::Processes,
+                Tab::Log,
+                Tab::Settings,
+            ] {
+                let frame = layout_frame(
+                    &FrameInput {
+                        active_tab: tab,
+                        dark_theme: true,
+                        effects: EffectsMode::Full,
+                        lang: settings.language,
+                        paused: false,
+                        maximized: false,
+                        status: StatusBarData::default(),
+                        hover: direct_hover,
+                    },
+                    size,
+                );
+                assert!(
+                    all_shapes_finite(&frame.shapes),
+                    "frame emitted non-finite shape at {size:?} for {tab:?}"
+                );
+
+                let scene = build_dashboard_scene(
+                    &DashboardSceneInput {
+                        snapshot: &snap,
+                        flow: &flow,
+                        beams: &beams,
+                        events: &events,
+                        active_tab: tab,
+                        dark_theme: true,
+                        effects: EffectsMode::Full,
+                        paused: false,
+                        maximized: false,
+                        disconnected: false,
+                        hover: direct_hover,
+                        selected_overview_beam: None,
+                        conn_filter: &conn_filter,
+                        conn_counts,
+                        conn_filtered_indices: None,
+                        selected_conn: snap.connections.first(),
+                        selected_conn_row_idx: Some(0),
+                        conn_table_scroll: 0.0,
+                        conn_detail_scroll: 0.0,
+                        procs_state: &procs_state,
+                        log_state: &log_state,
+                        log_retention_days: 30,
+                        today,
+                        settings: &settings,
+                        whitelist: &whitelist,
+                        settings_state: &settings_state,
+                        draw_offscreen_table: true,
+                    },
+                    size,
+                );
+                assert!(
+                    all_shapes_finite(&scene.shapes),
+                    "scene emitted non-finite shape at {size:?} for {tab:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn min_window_track_size_scales_with_dpi() {
+        assert_eq!(super::min_window_track_size(96), (960, 600));
+        assert_eq!(super::min_window_track_size(144), (1440, 900));
+        assert_eq!(super::min_window_track_size(192), (1920, 1200));
+        // Below 96 DPI clamps cleanly to 96 DPI baseline.
+        assert_eq!(super::min_window_track_size(0), (960, 600));
     }
 }

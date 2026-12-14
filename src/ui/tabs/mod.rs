@@ -15,6 +15,7 @@ use chrono::{DateTime, Local};
 use crate::config::LanguageSetting;
 use crate::model::Verdict;
 use crate::strings::{StrKey, t};
+use crate::ui::anim::{lerp, lerp_color};
 use crate::ui::layout::frame::FrameColors;
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
@@ -178,26 +179,54 @@ pub fn push_scrollbar(
     viewport_h: f32,
     dark_theme: bool,
 ) -> Option<Rect> {
-    if max_scroll <= 0.5 || track.h <= 12.0 || track.w <= 2.0 {
+    if !track.is_finite()
+        || !scroll.is_finite()
+        || !max_scroll.is_finite()
+        || !viewport_h.is_finite()
+        || viewport_h <= 0.0
+        || max_scroll <= 0.5
+        || track.h <= 8.0
+        || track.w <= 2.0
+    {
         return None;
     }
     let total_h = viewport_h + max_scroll;
-    let thumb_h = ((viewport_h / total_h) * track.h).clamp(24.0, track.h);
+    if total_h <= 0.0 || !total_h.is_finite() {
+        return None;
+    }
+    let min_thumb = 24.0_f32.min(track.h);
+    let thumb_h = ((viewport_h / total_h) * track.h).clamp(min_thumb, track.h);
     let frac = (scroll / max_scroll).clamp(0.0, 1.0);
     let thumb_y = track.y + frac * (track.h - thumb_h);
     let thumb = Rect::new(track.x, thumb_y, track.w, thumb_h);
-    let fill = if dark_theme {
-        Color::rgba8(160, 190, 220, 0.22)
+    let track_fill = if dark_theme {
+        Color::rgba8(160, 190, 220, 0.08)
     } else {
-        Color::rgba8(40, 62, 86, 0.24)
+        Color::rgba8(40, 62, 86, 0.09)
     };
+    let thumb_fill = if dark_theme {
+        Color::rgba8(160, 190, 220, 0.34)
+    } else {
+        Color::rgba8(40, 62, 86, 0.34)
+    };
+    let radius = (track.w * 0.5).min(4.0);
+    shapes.push(Shape::RoundRect {
+        x: track.x,
+        y: track.y,
+        w: track.w,
+        h: track.h,
+        radius,
+        fill: Some(Brush::Solid(track_fill)),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
     shapes.push(Shape::RoundRect {
         x: thumb.x,
         y: thumb.y,
         w: thumb.w,
         h: thumb.h,
-        radius: (thumb.w * 0.5).min(4.0),
-        fill: Some(Brush::Solid(fill)),
+        radius,
+        fill: Some(Brush::Solid(thumb_fill)),
         stroke: None,
         blend: BlendMode::Normal,
     });
@@ -333,19 +362,40 @@ pub fn push_chip(
     hovered: bool,
     c: &FrameColors,
 ) {
+    push_chip_anim(
+        shapes,
+        r,
+        label,
+        dot_color,
+        count,
+        active,
+        if hovered { 1.0 } else { 0.0 },
+        c,
+    );
+}
+
+/// Animated variant of [`push_chip`] accepting continuous `hover_t` in `0.0..=1.0`.
+#[allow(clippy::too_many_arguments)]
+pub fn push_chip_anim(
+    shapes: &mut Vec<Shape>,
+    r: Rect,
+    label: &str,
+    dot_color: Option<Color>,
+    count: Option<(usize, Color)>,
+    active: bool,
+    hover_t: f32,
+    c: &FrameColors,
+) {
+    let ht = hover_t.clamp(0.0, 1.0);
     let fill = if active {
         c.glass_hi
-    } else if hovered {
-        c.glass_hover
     } else {
-        c.glass
+        lerp_color(c.glass, c.glass_hover, ht)
     };
     let border = if active {
         Color::rgba8(160, 190, 220, 0.35)
-    } else if hovered {
-        c.blue.with_alpha(0.35)
     } else {
-        c.border
+        lerp_color(c.border, c.blue.with_alpha(0.35), ht)
     };
     shapes.push(Shape::RoundRect {
         x: r.x,
@@ -372,13 +422,18 @@ pub fn push_chip(
         left_x += 11.0;
     }
 
+    let label_col = if active {
+        c.text
+    } else {
+        lerp_color(c.muted, c.text, ht)
+    };
     if let Some((cnt, cnt_col)) = count {
         shapes.push(Shape::Text {
             pos: Point::new(left_x, base_y),
             text: label.to_string(),
             size: 11.0,
             weight: FontWeight::Normal,
-            color: if active || hovered { c.text } else { c.muted },
+            color: label_col,
             align: TextAlign::Left,
         });
         shapes.push(Shape::Text {
@@ -395,7 +450,7 @@ pub fn push_chip(
             text: label.to_string(),
             size: 11.0,
             weight: FontWeight::Normal,
-            color: if active || hovered { c.text } else { c.muted },
+            color: label_col,
             align: TextAlign::Center,
         });
     }
@@ -410,6 +465,33 @@ pub fn push_segmented_control(
     widths: &[f32],
     active_idx: usize,
     hovered_idx: Option<usize>,
+    c: &FrameColors,
+) -> Vec<Rect> {
+    push_segmented_control_anim(
+        shapes,
+        outer,
+        labels,
+        widths,
+        active_idx,
+        active_idx as f32,
+        hovered_idx,
+        if hovered_idx.is_some() { 1.0 } else { 0.0 },
+        c,
+    )
+}
+
+/// Animated variant of [`push_segmented_control`] where `active_pos` slides smoothly between
+/// adjacent segment indices (`0.0..=N-1`) and `hover_t` eases the hover highlight.
+#[allow(clippy::too_many_arguments)]
+pub fn push_segmented_control_anim(
+    shapes: &mut Vec<Shape>,
+    outer: Rect,
+    labels: &[&str],
+    widths: &[f32],
+    active_idx: usize,
+    active_pos: f32,
+    hovered_idx: Option<usize>,
+    hover_t: f32,
     c: &FrameColors,
 ) -> Vec<Rect> {
     shapes.push(Shape::RoundRect {
@@ -428,25 +510,66 @@ pub fn push_segmented_control(
     let inner_y = outer.y + pad;
     let mut x = outer.x + pad;
     let mut seg_rects = Vec::with_capacity(labels.len());
+    for &w in widths.iter().take(labels.len()) {
+        seg_rects.push(Rect::new(x, inner_y, w, inner_h));
+        x += w;
+    }
 
-    for (i, (&label, &w)) in labels.iter().zip(widths.iter()).enumerate() {
-        let sr = Rect::new(x, inner_y, w, inner_h);
-        seg_rects.push(sr);
-        let is_on = i == active_idx;
-        let is_hov = hovered_idx == Some(i);
-
-        if is_on || is_hov {
-            shapes.push(Shape::RoundRect {
-                x: sr.x,
-                y: sr.y,
-                w: sr.w,
-                h: sr.h,
-                radius: 6.0,
-                fill: Some(Brush::Solid(if is_on { c.glass_hi } else { c.glass_hover })),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
+    // Optional eased hover backing on a non-active segment.
+    let ht = hover_t.clamp(0.0, 1.0);
+    if let Some(hi) = hovered_idx {
+        if hi != active_idx && ht > 0.01 {
+            if let Some(&sr) = seg_rects.get(hi) {
+                shapes.push(Shape::RoundRect {
+                    x: sr.x,
+                    y: sr.y,
+                    w: sr.w,
+                    h: sr.h,
+                    radius: 6.0,
+                    fill: Some(Brush::Solid(c.glass_hover.mul_alpha(ht))),
+                    stroke: None,
+                    blend: BlendMode::Normal,
+                });
+            }
         }
+    }
+
+    // Sliding active selection pill interpolated across adjacent segments.
+    if !seg_rects.is_empty() {
+        let max_i = (seg_rects.len() - 1) as f32;
+        let clamped_pos = if active_pos.is_finite() {
+            active_pos.clamp(0.0, max_i)
+        } else {
+            (active_idx as f32).clamp(0.0, max_i)
+        };
+        let lo = clamped_pos.floor() as usize;
+        let hi = clamped_pos.ceil() as usize;
+        let frac = clamped_pos - lo as f32;
+        let r_lo = seg_rects[lo];
+        let r_hi = seg_rects[hi];
+        let pill_x = lerp(r_lo.x, r_hi.x, frac);
+        let pill_w = lerp(r_lo.w, r_hi.w, frac);
+        shapes.push(Shape::RoundRect {
+            x: pill_x,
+            y: inner_y,
+            w: pill_w,
+            h: inner_h,
+            radius: 6.0,
+            fill: Some(Brush::Solid(c.glass_hi)),
+            stroke: None,
+            blend: BlendMode::Normal,
+        });
+    }
+
+    // Crisp labels rendered on top of the sliding pill.
+    for (i, (&label, &sr)) in labels.iter().zip(seg_rects.iter()).enumerate() {
+        let is_on = i == active_idx;
+        let seg_ht = if hovered_idx == Some(i) { ht } else { 0.0 };
+        let col = if is_on {
+            c.text
+        } else {
+            lerp_color(c.muted, c.text, seg_ht)
+        };
         shapes.push(Shape::Text {
             pos: Point::new(sr.x + sr.w * 0.5, sr.y + sr.h * 0.5 + 3.8),
             text: label.to_string(),
@@ -456,10 +579,9 @@ pub fn push_segmented_control(
             } else {
                 FontWeight::Normal
             },
-            color: if is_on || is_hov { c.text } else { c.muted },
+            color: col,
             align: TextAlign::Center,
         });
-        x += w;
     }
 
     seg_rects
@@ -522,27 +644,42 @@ pub fn push_button(
     disabled: bool,
     c: &FrameColors,
 ) {
+    push_button_anim(
+        shapes,
+        r,
+        label,
+        primary,
+        if hovered { 1.0 } else { 0.0 },
+        disabled,
+        c,
+    );
+}
+
+/// Animated variant of [`push_button`] accepting continuous `hover_t` in `0.0..=1.0`.
+#[allow(clippy::too_many_arguments)]
+pub fn push_button_anim(
+    shapes: &mut Vec<Shape>,
+    r: Rect,
+    label: &str,
+    primary: bool,
+    hover_t: f32,
+    disabled: bool,
+    c: &FrameColors,
+) {
+    let ht = if disabled { 0.0 } else { hover_t.clamp(0.0, 1.0) };
     let fill = if disabled {
         c.glass.mul_alpha(0.45)
     } else if primary {
-        if hovered {
-            c.blue.with_alpha(0.26)
-        } else {
-            c.blue.with_alpha(0.16)
-        }
-    } else if hovered {
-        c.glass_hover
+        lerp_color(c.blue.with_alpha(0.16), c.blue.with_alpha(0.28), ht)
     } else {
-        c.glass_hi
+        lerp_color(c.glass_hi, c.glass_hover, ht)
     };
     let border = if disabled {
         c.border.mul_alpha(0.5)
     } else if primary {
-        c.blue.with_alpha(0.45)
-    } else if hovered {
-        c.blue.with_alpha(0.45)
+        lerp_color(c.blue.with_alpha(0.42), c.blue.with_alpha(0.68), ht)
     } else {
-        c.border
+        lerp_color(c.border, c.blue.with_alpha(0.45), ht)
     };
     shapes.push(Shape::RoundRect {
         x: r.x,
@@ -700,11 +837,29 @@ pub fn push_toggle_switch(
     hovered: bool,
     c: &FrameColors,
 ) {
-    let track = if on {
-        c.blue.with_alpha(if hovered { 0.72 } else { 0.55 })
-    } else {
-        Color::rgba8(255, 255, 255, if hovered { 0.22 } else { 0.13 })
-    };
+    push_toggle_switch_anim(
+        shapes,
+        r,
+        if on { 1.0 } else { 0.0 },
+        if hovered { 1.0 } else { 0.0 },
+        c,
+    );
+}
+
+/// Animated variant of [`push_toggle_switch`] with continuous knob position `on_t` (`0.0..=1.0`)
+/// and hover highlight `hover_t` (`0.0..=1.0`).
+pub fn push_toggle_switch_anim(
+    shapes: &mut Vec<Shape>,
+    r: Rect,
+    on_t: f32,
+    hover_t: f32,
+    c: &FrameColors,
+) {
+    let ot = on_t.clamp(0.0, 1.0);
+    let ht = hover_t.clamp(0.0, 1.0);
+    let off_track = Color::rgba8(255, 255, 255, lerp(0.13, 0.22, ht));
+    let on_track = c.blue.with_alpha(lerp(0.55, 0.72, ht));
+    let track = lerp_color(off_track, on_track, ot);
     shapes.push(Shape::RoundRect {
         x: r.x,
         y: r.y,
@@ -715,21 +870,16 @@ pub fn push_toggle_switch(
         stroke: Some(Stroke::solid(c.border, 1.0)),
         blend: BlendMode::Normal,
     });
-    let knob_r = (r.h - 6.0) * 0.5;
-    let cx = if on {
-        r.x + r.w - 3.0 - knob_r
-    } else {
-        r.x + 3.0 + knob_r
-    };
+    let knob_r = ((r.h - 6.0) * 0.5).max(1.0);
+    let cx_off = r.x + 3.0 + knob_r;
+    let cx_on = r.x + r.w - 3.0 - knob_r;
+    let cx = lerp(cx_off, cx_on, ot);
     let cy = r.y + r.h * 0.5;
+    let knob_col = lerp_color(Color::rgb8(201, 214, 226), Color::rgb8(255, 255, 255), ot);
     shapes.push(Shape::Circle {
         center: Point::new(cx, cy),
         radius: knob_r,
-        fill: Some(Brush::Solid(if on {
-            Color::rgb8(255, 255, 255)
-        } else {
-            Color::rgb8(201, 214, 226)
-        })),
+        fill: Some(Brush::Solid(knob_col)),
         stroke: None,
         blend: BlendMode::Normal,
     });

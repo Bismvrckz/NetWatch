@@ -16,7 +16,7 @@ use crate::strings::{StrKey, t, tf1, tf2};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::beams::{
     AlertBeam, BeamVerdict, BeamsData, BeamsLayout, ProcessStrand, StrandHoverInfo,
-    layout_beam_hover_card_lang, layout_beams_with_options,
+    layout_beam_hover_card_lang, layout_beams_with_selection,
 };
 use crate::ui::layout::events::{
     ChartMark, EventsData, EventsHoverInfo, layout_events_with_options,
@@ -619,6 +619,58 @@ pub fn layout_overview_tab(
     effects: EffectsMode,
     lang: LanguageSetting,
 ) -> OverviewRenderResult {
+    layout_overview_tab_with_selection(
+        flow_data,
+        beams_data,
+        events_data,
+        content_rect,
+        eye_rect,
+        window_size,
+        hover,
+        None,
+        dark_theme,
+        effects,
+        lang,
+    )
+}
+
+/// Same as [`layout_overview_tab`] with an optional pinned/selected beam ID whose label stays visible.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_overview_tab_with_selection(
+    flow_data: &FlowData,
+    beams_data: &BeamsData,
+    events_data: &EventsData,
+    content_rect: Rect,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    hover: Option<Point>,
+    selected_beam: Option<u64>,
+    dark_theme: bool,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+) -> OverviewRenderResult {
+    if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
+        return OverviewRenderResult {
+            shapes: Vec::new(),
+            panels: OverviewPanels {
+                flow_panel: zero,
+                beams_panel: zero,
+                events_panel: zero,
+            },
+            hover_sig: OverviewHoverSig::default(),
+            beams_layout: BeamsLayout {
+                shapes: Vec::new(),
+                ruler_top_y: 0.0,
+                ruler_bottom_y: 0.0,
+                beam_hits: Vec::new(),
+                hovered_beam: None,
+                hover_card: None,
+                hovered_strand: None,
+            },
+            beams_canvas_origin: Point::new(0.0, 0.0),
+        };
+    }
     let panels = overview_panels(content_rect);
     let c = frame_colors(dark_theme);
     let mut shapes = Vec::with_capacity(512);
@@ -678,10 +730,11 @@ pub fn layout_overview_tab(
         (panels.beams_panel.h - 46.0).max(40.0),
     );
     let beams_hover = hover.and_then(|p| local_point(p, beams_inner));
-    let beams_layout = layout_beams_with_options(
+    let beams_layout = layout_beams_with_selection(
         beams_data,
         (beams_inner.w, beams_inner.h),
         beams_hover,
+        selected_beam,
         effects,
         lang,
     );
@@ -1264,6 +1317,7 @@ mod tests {
                     effects: EffectsMode::Full,
                     lang: LanguageSetting::En,
                     paused: false,
+                    maximized: false,
                     status: snapshot_to_status(&snap, false),
                     hover: None,
                 },
@@ -1300,6 +1354,7 @@ mod tests {
                 effects: EffectsMode::Full,
                 lang: LanguageSetting::En,
                 paused: false,
+                maximized: false,
                 status: snapshot_to_status(&snap, false),
                 hover: None,
             },
@@ -1325,6 +1380,7 @@ mod tests {
                 effects: EffectsMode::Simple,
                 lang: LanguageSetting::En,
                 paused: false,
+                maximized: false,
                 status: snapshot_to_status(&snap, false),
                 hover: None,
             },

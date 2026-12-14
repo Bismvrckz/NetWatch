@@ -16,6 +16,7 @@ use std::f32::consts::TAU;
 
 use crate::config::LanguageSetting;
 use crate::strings::{StrKey, t, tf1};
+use crate::ui::anim::{AnimBank, HOVER_DOMAIN_FRAME, hover_id, lerp_color};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
@@ -64,7 +65,29 @@ pub enum FrameHit {
     Pause,
     Theme,
     Settings,
+    WinMinimize,
+    WinMaximize,
+    WinClose,
 }
+
+/// Non-client hit-test classification for `WM_NCHITTEST` (pure Rust, unit-testable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NcHitZone {
+    Client,
+    Caption,
+    MaxButton,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// Width of the invisible resize border around the custom window frame (in DIP).
+pub const RESIZE_BORDER_DIP: f32 = 6.0;
 
 /// Snapshot metrics shown in the bottom status bar.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -86,8 +109,27 @@ pub struct FrameInput {
     pub effects: EffectsMode,
     pub lang: LanguageSetting,
     pub paused: bool,
+    pub maximized: bool,
     pub status: StatusBarData,
     pub hover: Option<Point>,
+}
+
+/// Stable hover animation ID for any [`FrameHit`] control.
+pub const fn frame_hit_hover_id(hit: FrameHit) -> u64 {
+    let code = match hit {
+        FrameHit::Tab(Tab::Overview) => 1,
+        FrameHit::Tab(Tab::Connections) => 2,
+        FrameHit::Tab(Tab::Processes) => 3,
+        FrameHit::Tab(Tab::Log) => 4,
+        FrameHit::Tab(Tab::Settings) => 5,
+        FrameHit::Pause => 10,
+        FrameHit::Theme => 11,
+        FrameHit::Settings => 12,
+        FrameHit::WinMinimize => 20,
+        FrameHit::WinMaximize => 21,
+        FrameHit::WinClose => 22,
+    };
+    hover_id(HOVER_DOMAIN_FRAME, code)
 }
 
 /// Output of [`layout_frame`]: chrome shapes, content rect, background-eye rect, and hit boxes.
@@ -98,6 +140,12 @@ pub struct FrameLayout {
     pub content_rect: Rect,
     /// Placement of the ambient background eye in window DIP coordinates (passed to [`push_glass_panel`]).
     pub eye_rect: Rect,
+    /// Bounds of the custom title bar strip (empty regions act as `HTCAPTION` for dragging).
+    pub title_bar_rect: Rect,
+    /// Bounds of the 4 centered pill tabs (used to target the sliding active-tab indicator).
+    pub tab_rects: Vec<(Tab, Rect)>,
+    /// Bounds of `[Minimize, Maximize/Restore, Close]` window caption buttons.
+    pub caption_buttons: [Rect; 3],
     pub hit_targets: Vec<(FrameHit, Rect)>,
     pub hovered: Option<FrameHit>,
 }
@@ -159,13 +207,27 @@ pub const GLASS_BLUR_SIGMA: f32 = 15.0;
 
 /// Compute window chrome shapes, content rect, and hit-test rects for `size` (in DIP).
 pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
+    layout_frame_animated(input, size, None)
+}
+
+/// Animated variant of [`layout_frame`] driving eased hover highlights and the sliding active-tab
+/// indicator from `anim` (when `None`, renders settled resting states).
+pub fn layout_frame_animated(
+    input: &FrameInput,
+    size: (f32, f32),
+    anim: Option<&AnimBank>,
+) -> FrameLayout {
     let w = sanitize_f32(size.0).max(0.0);
     let h = sanitize_f32(size.1).max(0.0);
     if w < 160.0 || h < 120.0 {
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
         return FrameLayout {
             shapes: Vec::new(),
-            content_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
-            eye_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            content_rect: zero,
+            eye_rect: zero,
+            title_bar_rect: zero,
+            tab_rects: Vec::new(),
+            caption_buttons: [zero; 3],
             hit_targets: Vec::new(),
             hovered: None,
         };
@@ -191,16 +253,21 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
     let content_y = pad_top + top_h + top_gap;
     let content_h = (h - content_y - status_h - pad_bottom - 6.0).max(40.0);
     let content_rect = Rect::new(pad_x, content_y, (w - pad_x * 2.0).max(40.0), content_h);
+    let title_bar_rect = Rect::new(0.0, 0.0, w, content_y);
 
     // Precompute hit targets so hover highlighting can be baked straight into the shapes.
-    let (pill_rect, tab_rects, icon_rects) = compute_top_bar_rects(w, pad_x, pad_top, top_h);
-    let mut hit_targets = Vec::with_capacity(7);
+    let (pill_rect, tab_rects, icon_rects, divider_x, caption_buttons) =
+        compute_top_bar_rects(w, pad_x, pad_top, top_h);
+    let mut hit_targets = Vec::with_capacity(10);
     for (tab, rect) in &tab_rects {
         hit_targets.push((FrameHit::Tab(*tab), *rect));
     }
     hit_targets.push((FrameHit::Pause, icon_rects[0]));
     hit_targets.push((FrameHit::Theme, icon_rects[1]));
     hit_targets.push((FrameHit::Settings, icon_rects[2]));
+    hit_targets.push((FrameHit::WinMinimize, caption_buttons[0]));
+    hit_targets.push((FrameHit::WinMaximize, caption_buttons[1]));
+    hit_targets.push((FrameHit::WinClose, caption_buttons[2]));
 
     let hovered = input
         .hover
@@ -212,7 +279,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
                 .map(|(hit, _)| *hit)
         });
 
-    let mut shapes = Vec::with_capacity(140);
+    let mut shapes = Vec::with_capacity(160);
 
     // 1. Ambient window backdrop + unblurred glowing eye behind everything (skipped in Simple mode).
     push_backdrop(&mut shapes, w, h, input.dark_theme, input.effects);
@@ -220,7 +287,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         push_eye_background(&mut shapes, eye_rect, input.dark_theme, 0.0);
     }
 
-    // 2. Top bar: logo + NETWATCH wordmark, centered tab pill, right icon buttons.
+    // 2. Top bar (acts as the custom window title bar): logo, tab pill, app buttons, caption controls.
     push_brand(&mut shapes, pad_x, pad_top, top_h, input.dark_theme, input.effects, &c);
     push_tab_pill(
         &mut shapes,
@@ -228,6 +295,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         &tab_rects,
         input.active_tab,
         hovered,
+        anim,
         eye_rect,
         (w, h),
         input.dark_theme,
@@ -240,8 +308,21 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         &icon_rects,
         input,
         hovered,
+        anim,
         eye_rect,
         (w, h),
+        &c,
+    );
+    push_caption_buttons(
+        &mut shapes,
+        divider_x,
+        pad_top,
+        top_h,
+        &caption_buttons,
+        input.maximized,
+        hovered,
+        anim,
+        input.dark_theme,
         &c,
     );
 
@@ -259,6 +340,9 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         shapes,
         content_rect,
         eye_rect,
+        title_bar_rect,
+        tab_rects,
+        caption_buttons,
         hit_targets,
         hovered,
     }
@@ -274,6 +358,60 @@ pub fn hit_test_frame(layout: &FrameLayout, point: Point) -> Option<FrameHit> {
         .iter()
         .find(|(_, r)| r.contains(point))
         .map(|(hit, _)| *hit)
+}
+
+/// Classify a client-relative point (in DIP) for `WM_NCHITTEST` on the custom borderless frame.
+///
+/// - When not maximized, the outer `resize_border` (~6 DIP) returns edge/corner resize zones.
+/// - Hovering our Maximize/Restore button returns [`NcHitZone::MaxButton`] (`HTMAXBUTTON`) so
+///   Windows 11 Snap Layouts still appear automatically.
+/// - Other top-bar controls (tabs, Pause/Theme/Settings, Minimize, Close) return `Client` so
+///   normal clicks and hover states work.
+/// - Empty areas of the top bar (including logo/wordmark and gaps around the tab pill) return
+///   [`NcHitZone::Caption`] (`HTCAPTION`) for window drag, Aero Snap, and double-click maximize.
+pub fn classify_nc_hit(
+    layout: &FrameLayout,
+    client_size: (f32, f32),
+    point: Point,
+    maximized: bool,
+    resize_border: f32,
+) -> NcHitZone {
+    let (w, h) = client_size;
+    if !point.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return NcHitZone::Client;
+    }
+
+    if !maximized && resize_border > 0.0 {
+        let b = resize_border.min(w * 0.25).min(h * 0.25);
+        let left = point.x < b;
+        let right = point.x >= w - b;
+        let top = point.y < b;
+        let bottom = point.y >= h - b;
+        match (left, right, top, bottom) {
+            (true, _, true, _) => return NcHitZone::TopLeft,
+            (_, true, true, _) => return NcHitZone::TopRight,
+            (true, _, _, true) => return NcHitZone::BottomLeft,
+            (_, true, _, true) => return NcHitZone::BottomRight,
+            (true, _, _, _) => return NcHitZone::Left,
+            (_, true, _, _) => return NcHitZone::Right,
+            (_, _, true, _) => return NcHitZone::Top,
+            (_, _, _, true) => return NcHitZone::Bottom,
+            _ => {}
+        }
+    }
+
+    if let Some(hit) = hit_test_frame(layout, point) {
+        return match hit {
+            FrameHit::WinMaximize => NcHitZone::MaxButton,
+            _ => NcHitZone::Client,
+        };
+    }
+
+    if layout.title_bar_rect.contains(point) {
+        NcHitZone::Caption
+    } else {
+        NcHitZone::Client
+    }
 }
 
 /// Draw a frosted glass rounded panel (matching CSS `.panel { backdrop-filter: blur(22px) }`):
@@ -522,13 +660,24 @@ fn compute_top_bar_rects(
     pad_x: f32,
     pad_top: f32,
     top_h: f32,
-) -> (Rect, Vec<(Tab, Rect)>, [Rect; 3]) {
-    // Right icon buttons: 3 × 38×38 with 8px gap.
+) -> (Rect, Vec<(Tab, Rect)>, [Rect; 3], f32, [Rect; 3]) {
+    // Far-right window caption controls: Minimize / Maximize-Restore / Close (3 × 34×34, 4px gap).
+    let cap_size = 34.0;
+    let cap_gap = 4.0;
+    let cap_y = pad_top + (top_h - cap_size) * 0.5;
+    let right_edge = w - pad_x;
+    let r_close = Rect::new(right_edge - cap_size, cap_y, cap_size, cap_size);
+    let r_max = Rect::new(r_close.x - cap_gap - cap_size, cap_y, cap_size, cap_size);
+    let r_min = Rect::new(r_max.x - cap_gap - cap_size, cap_y, cap_size, cap_size);
+
+    // Subtle vertical divider separating app buttons (Pause/Theme/Settings) from window controls.
+    let divider_x = r_min.x - 10.0;
+
+    // App icon buttons: 3 × 38×38 with 8px gap, immediately left of the divider.
     let ic_size = 38.0;
     let ic_gap = 8.0;
     let ic_y = pad_top + (top_h - ic_size) * 0.5;
-    let right_edge = w - pad_x;
-    let r_settings = Rect::new(right_edge - ic_size, ic_y, ic_size, ic_size);
+    let r_settings = Rect::new(divider_x - 10.0 - ic_size, ic_y, ic_size, ic_size);
     let r_theme = Rect::new(r_settings.x - ic_gap - ic_size, ic_y, ic_size, ic_size);
     let r_pause = Rect::new(r_theme.x - ic_gap - ic_size, ic_y, ic_size, ic_size);
 
@@ -560,7 +709,13 @@ fn compute_top_bar_rects(
         cur_x += tw + tab_gap * scale;
     }
 
-    (pill_rect, tab_rects, [r_pause, r_theme, r_settings])
+    (
+        pill_rect,
+        tab_rects,
+        [r_pause, r_theme, r_settings],
+        divider_x,
+        [r_min, r_max, r_close],
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -649,6 +804,7 @@ fn push_tab_pill(
     tab_rects: &[(Tab, Rect)],
     active_tab: Tab,
     hovered: Option<FrameHit>,
+    anim: Option<&AnimBank>,
     eye_rect: Rect,
     window_size: (f32, f32),
     dark_theme: bool,
@@ -659,68 +815,95 @@ fn push_tab_pill(
     // Frosted pill container (flat in Simple mode).
     push_glass_panel(shapes, pill_rect, 10.0, eye_rect, window_size, dark_theme, effects);
 
+    // 1. Eased hover highlights on non-active tabs.
     for &(tab, r) in tab_rects {
         let is_active = tab == active_tab;
-        let is_hover = hovered == Some(FrameHit::Tab(tab));
-
         if is_active {
+            continue;
+        }
+        let is_hover = hovered == Some(FrameHit::Tab(tab));
+        let ht = anim.map_or(if is_hover { 1.0 } else { 0.0 }, |a| {
+            a.hover_t(frame_hit_hover_id(FrameHit::Tab(tab)), is_hover)
+        });
+        if ht > 0.01 {
             shapes.push(Shape::RoundRect {
                 x: r.x,
                 y: r.y,
                 w: r.w,
                 h: r.h,
                 radius: 7.0,
-                fill: Some(Brush::Solid(c.glass_hi)),
-                stroke: Some(Stroke::solid(c.border, 1.0)),
-                blend: BlendMode::Normal,
-            });
-
-            // Glowing green 6×6 dot to the left of the active tab label (mockup line 23).
-            let dot_center = Point::new(r.x + 15.0, r.y + r.h * 0.5);
-            if !effects.is_simple() {
-                shapes.push(Shape::Circle {
-                    center: dot_center,
-                    radius: 7.5,
-                    fill: Some(Brush::RadialGradient {
-                        center: dot_center,
-                        radius: 7.5,
-                        stops: vec![
-                            GradientStop::new(0.0, c.green.with_alpha(0.65)),
-                            GradientStop::new(1.0, c.green.with_alpha(0.0)),
-                        ],
-                    }),
-                    stroke: None,
-                    blend: if dark_theme {
-                        BlendMode::Additive
-                    } else {
-                        BlendMode::Normal
-                    },
-                });
-            }
-            shapes.push(Shape::Circle {
-                center: dot_center,
-                radius: 3.0,
-                fill: Some(Brush::Solid(c.green)),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-        } else if is_hover {
-            shapes.push(Shape::RoundRect {
-                x: r.x,
-                y: r.y,
-                w: r.w,
-                h: r.h,
-                radius: 7.0,
-                fill: Some(Brush::Solid(c.glass_hover)),
+                fill: Some(Brush::Solid(c.glass_hover.mul_alpha(ht))),
                 stroke: None,
                 blend: BlendMode::Normal,
             });
         }
+    }
 
+    // 2. Sliding active tab pill + glowing green dot (tracks `AnimKey::TabIndicatorX/W`).
+    if let Some((_, active_r)) = tab_rects.iter().find(|&&(t, _)| t == active_tab) {
+        let (ind_x, ind_w) = anim
+            .and_then(|a| a.tab_indicator())
+            .filter(|&(x, w)| x >= pill_rect.x - 4.0 && x + w <= pill_rect.x + pill_rect.w + 4.0)
+            .unwrap_or((active_r.x, active_r.w));
+
+        shapes.push(Shape::RoundRect {
+            x: ind_x,
+            y: active_r.y,
+            w: ind_w,
+            h: active_r.h,
+            radius: 7.0,
+            fill: Some(Brush::Solid(c.glass_hi)),
+            stroke: Some(Stroke::solid(c.border, 1.0)),
+            blend: BlendMode::Normal,
+        });
+
+        // Glowing green 6×6 dot sliding along with the active tab pill.
+        let dot_center = Point::new(ind_x + 15.0, active_r.y + active_r.h * 0.5);
+        if !effects.is_simple() {
+            shapes.push(Shape::Circle {
+                center: dot_center,
+                radius: 7.5,
+                fill: Some(Brush::RadialGradient {
+                    center: dot_center,
+                    radius: 7.5,
+                    stops: vec![
+                        GradientStop::new(0.0, c.green.with_alpha(0.65)),
+                        GradientStop::new(1.0, c.green.with_alpha(0.0)),
+                    ],
+                }),
+                stroke: None,
+                blend: if dark_theme {
+                    BlendMode::Additive
+                } else {
+                    BlendMode::Normal
+                },
+            });
+        }
+        shapes.push(Shape::Circle {
+            center: dot_center,
+            radius: 3.0,
+            fill: Some(Brush::Solid(c.green)),
+            stroke: None,
+            blend: BlendMode::Normal,
+        });
+    }
+
+    // 3. Tab labels on top of the sliding indicator.
+    for &(tab, r) in tab_rects {
+        let is_active = tab == active_tab;
+        let is_hover = hovered == Some(FrameHit::Tab(tab));
+        let ht = anim.map_or(if is_hover { 1.0 } else { 0.0 }, |a| {
+            a.hover_t(frame_hit_hover_id(FrameHit::Tab(tab)), is_hover)
+        });
         let label_x = if is_active {
             r.x + r.w * 0.5 + 5.0
         } else {
             r.x + r.w * 0.5
+        };
+        let col = if is_active {
+            c.text
+        } else {
+            lerp_color(c.muted, c.text, ht)
         };
         shapes.push(Shape::Text {
             pos: Point::new(label_x, r.y + r.h * 0.5 + 4.2),
@@ -731,17 +914,19 @@ fn push_tab_pill(
             } else {
                 FontWeight::Normal
             },
-            color: if is_active || is_hover { c.text } else { c.muted },
+            color: col,
             align: TextAlign::Center,
         });
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_icon_buttons(
     shapes: &mut Vec<Shape>,
     rects: &[Rect; 3],
     input: &FrameInput,
     hovered: Option<FrameHit>,
+    anim: Option<&AnimBank>,
     eye_rect: Rect,
     window_size: (f32, f32),
     c: &FrameColors,
@@ -754,15 +939,22 @@ fn push_icon_buttons(
 
     for (hit, r, is_on) in items {
         let is_hover = hovered == Some(hit);
+        let ht = anim.map_or(if is_hover { 1.0 } else { 0.0 }, |a| {
+            a.hover_t(frame_hit_hover_id(hit), is_hover)
+        });
         push_glass_panel(shapes, r, 9.0, eye_rect, window_size, input.dark_theme, input.effects);
-        if is_on || is_hover {
-            let fill = if is_on { c.glass_hi } else { c.glass_hover };
+        if is_on || ht > 0.01 {
+            let fill = if is_on {
+                lerp_color(c.glass_hi, c.glass_hover, ht * 0.35)
+            } else {
+                c.glass_hover.mul_alpha(ht)
+            };
             let border = if is_on && hit == FrameHit::Pause {
                 c.amber.with_alpha(0.55)
             } else if is_on {
                 c.blue.with_alpha(0.45)
             } else {
-                c.border
+                lerp_color(c.border, c.blue.with_alpha(0.35), ht)
             };
             shapes.push(Shape::RoundRect {
                 x: r.x,
@@ -778,10 +970,10 @@ fn push_icon_buttons(
 
         let icon_col = if is_on && hit == FrameHit::Pause {
             c.amber
-        } else if is_on || is_hover {
+        } else if is_on {
             c.text
         } else {
-            c.muted
+            lerp_color(c.muted, c.text, ht)
         };
         let ctr = r.center();
 
@@ -892,7 +1084,156 @@ fn push_icon_buttons(
                     });
                 }
             }
-            FrameHit::Tab(_) => {}
+            FrameHit::Tab(_)
+            | FrameHit::WinMinimize
+            | FrameHit::WinMaximize
+            | FrameHit::WinClose => {}
+        }
+    }
+}
+
+/// Draw the custom Minimize / Maximize-Restore / Close buttons at the top right, styled to
+/// match the app theme (Close turns crisp Windows red on hover in both dark and light themes).
+#[allow(clippy::too_many_arguments)]
+fn push_caption_buttons(
+    shapes: &mut Vec<Shape>,
+    divider_x: f32,
+    pad_top: f32,
+    top_h: f32,
+    rects: &[Rect; 3],
+    maximized: bool,
+    hovered: Option<FrameHit>,
+    anim: Option<&AnimBank>,
+    dark_theme: bool,
+    c: &FrameColors,
+) {
+    // Subtle vertical divider between app controls and window controls.
+    let div_y0 = pad_top + (top_h - 20.0) * 0.5;
+    shapes.push(Shape::Line {
+        from: Point::new(divider_x, div_y0),
+        to: Point::new(divider_x, div_y0 + 20.0),
+        color: c.border,
+        width: 1.0,
+        dash: DashKind::Solid,
+        blend: BlendMode::Normal,
+    });
+
+    let items = [
+        (FrameHit::WinMinimize, rects[0]),
+        (FrameHit::WinMaximize, rects[1]),
+        (FrameHit::WinClose, rects[2]),
+    ];
+
+    let rest_fill = if dark_theme {
+        Color::rgba8(30, 40, 52, 0.28)
+    } else {
+        Color::rgba8(255, 255, 255, 0.45)
+    };
+    let rest_border = c.border.mul_alpha(0.75);
+
+    for (hit, r) in items {
+        let is_hover = hovered == Some(hit);
+        let is_close = hit == FrameHit::WinClose;
+        let ht = anim.map_or(if is_hover { 1.0 } else { 0.0 }, |a| {
+            a.hover_t(frame_hit_hover_id(hit), is_hover)
+        });
+
+        let (target_fill, target_border) = if is_close {
+            (Color::rgb8(232, 47, 56), Color::rgba8(255, 110, 116, 0.55))
+        } else {
+            (c.glass_hover, c.border)
+        };
+        let fill = lerp_color(rest_fill, target_fill, ht);
+        let border = lerp_color(rest_border, target_border, ht);
+        shapes.push(Shape::RoundRect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            radius: 8.0,
+            fill: Some(Brush::Solid(fill)),
+            stroke: Some(Stroke::solid(border, 1.0)),
+            blend: BlendMode::Normal,
+        });
+
+        let target_glyph = if is_close {
+            Color::rgb8(255, 255, 255)
+        } else {
+            c.text
+        };
+        let glyph_col = lerp_color(c.muted, target_glyph, ht);
+        let ctr = r.center();
+
+        match hit {
+            FrameHit::WinMinimize => {
+                shapes.push(Shape::Line {
+                    from: Point::new(ctr.x - 5.0, ctr.y + 0.5),
+                    to: Point::new(ctr.x + 5.0, ctr.y + 0.5),
+                    color: glyph_col,
+                    width: 1.3,
+                    dash: DashKind::Solid,
+                    blend: BlendMode::Normal,
+                });
+            }
+            FrameHit::WinMaximize => {
+                if maximized {
+                    // Restore glyph: front 8×8 square + offset back corner.
+                    let fx = ctr.x - 5.0;
+                    let fy = ctr.y - 3.0;
+                    shapes.push(Shape::RoundRect {
+                        x: fx,
+                        y: fy,
+                        w: 8.0,
+                        h: 8.0,
+                        radius: 1.2,
+                        fill: None,
+                        stroke: Some(Stroke::solid(glyph_col, 1.2)),
+                        blend: BlendMode::Normal,
+                    });
+                    shapes.push(Shape::Path {
+                        start: Point::new(fx + 2.2, fy - 2.2),
+                        segments: vec![
+                            PathSegment::LineTo(Point::new(fx + 10.2, fy - 2.2)),
+                            PathSegment::LineTo(Point::new(fx + 10.2, fy + 5.8)),
+                        ],
+                        closed: false,
+                        fill: None,
+                        stroke: Some(Stroke::solid(glyph_col, 1.2)),
+                        blend: BlendMode::Normal,
+                    });
+                } else {
+                    shapes.push(Shape::RoundRect {
+                        x: ctr.x - 5.0,
+                        y: ctr.y - 5.0,
+                        w: 10.0,
+                        h: 10.0,
+                        radius: 1.5,
+                        fill: None,
+                        stroke: Some(Stroke::solid(glyph_col, 1.25)),
+                        blend: BlendMode::Normal,
+                    });
+                }
+            }
+            FrameHit::WinClose => {
+                let d = 4.6;
+                shapes.push(Shape::Line {
+                    from: Point::new(ctr.x - d, ctr.y - d),
+                    to: Point::new(ctr.x + d, ctr.y + d),
+                    color: glyph_col,
+                    width: 1.35,
+                    dash: DashKind::Solid,
+                    blend: BlendMode::Normal,
+                });
+                shapes.push(Shape::Line {
+                    from: Point::new(ctr.x + d, ctr.y - d),
+                    to: Point::new(ctr.x - d, ctr.y + d),
+                    color: glyph_col,
+                    width: 1.35,
+                    dash: DashKind::Solid,
+                    blend: BlendMode::Normal,
+                });
+            }
+            _ => {}
         }
     }
 }
@@ -1037,6 +1378,7 @@ mod tests {
             effects: EffectsMode::Full,
             lang: LanguageSetting::En,
             paused: false,
+            maximized: false,
             status: StatusBarData {
                 events_lost_60s: 12,
                 wfp_active: true,
@@ -1053,7 +1395,7 @@ mod tests {
     fn frame_hit_tests_all_tabs_and_icon_buttons() {
         let layout = layout_frame(&sample_input(Tab::Overview, true), (1440.0, 900.0));
         assert!(all_shapes_finite(&layout.shapes));
-        assert_eq!(layout.hit_targets.len(), 7);
+        assert_eq!(layout.hit_targets.len(), 10);
 
         // Every hit target's center must hit back to itself.
         for &(expected_hit, rect) in &layout.hit_targets {
@@ -1061,6 +1403,52 @@ mod tests {
         }
         // Clicking inside content area must not hit any top-bar control.
         assert_eq!(hit_test_frame(&layout, layout.content_rect.center()), None);
+
+        // Verify WM_NCHITTEST classification: resize borders, HTMAXBUTTON, HTCAPTION, HTCLIENT.
+        assert_eq!(
+            classify_nc_hit(&layout, (1440.0, 900.0), Point::new(2.0, 2.0), false, RESIZE_BORDER_DIP),
+            NcHitZone::TopLeft
+        );
+        assert_eq!(
+            classify_nc_hit(&layout, (1440.0, 900.0), Point::new(700.0, 2.0), false, RESIZE_BORDER_DIP),
+            NcHitZone::Top
+        );
+        // Maximized windows disable outer resize borders.
+        assert_eq!(
+            classify_nc_hit(&layout, (1440.0, 900.0), Point::new(2.0, 2.0), true, RESIZE_BORDER_DIP),
+            NcHitZone::Caption
+        );
+        // Maximize button reports HTMAXBUTTON so Windows 11 Snap Layouts appear.
+        assert_eq!(
+            classify_nc_hit(
+                &layout,
+                (1440.0, 900.0),
+                layout.caption_buttons[1].center(),
+                false,
+                RESIZE_BORDER_DIP
+            ),
+            NcHitZone::MaxButton
+        );
+        // Empty title bar space between brand and tab pill reports HTCAPTION.
+        assert_eq!(
+            classify_nc_hit(&layout, (1440.0, 900.0), Point::new(300.0, 34.0), false, RESIZE_BORDER_DIP),
+            NcHitZone::Caption
+        );
+        // Content area and interactive buttons report HTCLIENT.
+        assert_eq!(
+            classify_nc_hit(&layout, (1440.0, 900.0), layout.content_rect.center(), false, RESIZE_BORDER_DIP),
+            NcHitZone::Client
+        );
+        assert_eq!(
+            classify_nc_hit(
+                &layout,
+                (1440.0, 900.0),
+                layout.caption_buttons[2].center(),
+                false,
+                RESIZE_BORDER_DIP
+            ),
+            NcHitZone::Client
+        );
     }
 
     #[test]

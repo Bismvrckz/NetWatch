@@ -26,11 +26,16 @@ use netwatch::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
 use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
 use netwatch::strings::{Reason, ReasonKey};
+use netwatch::ui::anim::{
+    AnimBank, AnimKey, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS, DUR_TOGGLE_MS, TOGGLE_WFP_AUDIT,
+};
 use netwatch::ui::d2d::D2dRenderer;
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
 use netwatch::ui::effects::EffectsMode;
 use netwatch::ui::layout::beams::layout_beams;
-use netwatch::ui::layout::frame::{FrameInput, Tab, frame_colors, layout_frame};
+use netwatch::ui::layout::frame::{
+    FrameHit, FrameInput, Tab, frame_colors, frame_hit_hover_id, layout_frame,
+};
 use netwatch::ui::overview::{
     overview_panels, snapshot_to_beams, snapshot_to_events, snapshot_to_flow, snapshot_to_status,
 };
@@ -40,14 +45,16 @@ use netwatch::ui::tabs::log::LogTabState;
 use netwatch::ui::tabs::processes::ProcessesTabState;
 use netwatch::ui::tabs::settings::SettingsTabState;
 use netwatch::ui::window::{
-    DashboardSceneInput, build_dashboard_scene, count_connections_by_verdict,
-    run_ui_window_with_source,
+    DashboardSceneInput, build_dashboard_scene, build_dashboard_scene_animated,
+    count_connections_by_verdict, run_ui_window_with_source,
 };
 
 const PREVIEW_W: u32 = 1440;
 const PREVIEW_H: u32 = 900;
 const WIDE_PREVIEW_W: u32 = 2000;
 const WIDE_PREVIEW_H: u32 = 1000;
+const SMALL_SETTINGS_W: u32 = 1000;
+const SMALL_SETTINGS_H: u32 = 620;
 
 /// Deterministic Park-Miller LCG matching `design/mockup/index.html`.
 struct MockRng(u64);
@@ -1534,8 +1541,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: true,
             effects: EffectsMode::Full,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: None,
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1571,6 +1580,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             effects: EffectsMode::Full,
             lang: LanguageSetting::En,
             paused: false,
+            maximized: false,
             status: snapshot_to_status(&snap, false),
             hover: None,
         },
@@ -1606,8 +1616,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: true,
             effects: EffectsMode::Full,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: Some(hover_pt),
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1649,8 +1661,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: true,
             effects: EffectsMode::Full,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: None,
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1688,8 +1702,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: true,
             effects: EffectsMode::Full,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: None,
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1727,8 +1743,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: true,
             effects: EffectsMode::Full,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: None,
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1766,8 +1784,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: true,
             effects: EffectsMode::Full,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: None,
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1805,8 +1825,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: true,
             effects: EffectsMode::Full,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: None,
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1833,6 +1855,47 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("settings.png"),
     )?;
 
+    // 6b. Settings tab on a small window (1000x620: 1-column layout + visible thin scrollbar)
+    let settings_small_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Settings,
+            dark_theme: true,
+            effects: EffectsMode::Full,
+            paused: false,
+            maximized: false,
+            disconnected: false,
+            hover: None,
+            selected_overview_beam: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_indices: None,
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
+            draw_offscreen_table: true,
+        },
+        (SMALL_SETTINGS_W as f32, SMALL_SETTINGS_H as f32),
+    );
+    assert!(all_shapes_finite(&settings_small_scene.shapes));
+    renderer.render_to_png(
+        &settings_small_scene.shapes,
+        (SMALL_SETTINGS_W, SMALL_SETTINGS_H),
+        96.0,
+        &out_dir.join("settings-small.png"),
+    )?;
+
     // 7. Light theme Overview (visual verification that light theme is readable)
     let light_scene = build_dashboard_scene(
         &DashboardSceneInput {
@@ -1844,8 +1907,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: false,
             effects: EffectsMode::Full,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: None,
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1884,8 +1949,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             dark_theme: true,
             effects: EffectsMode::Simple,
             paused: false,
+            maximized: false,
             disconnected: false,
             hover: None,
+            selected_overview_beam: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
             conn_filtered_indices: None,
@@ -1914,7 +1981,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     )?;
 
     println!(
-        "Generated 9 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H} + {WIDE_PREVIEW_W}x{WIDE_PREVIEW_H}) in {}:",
+        "Generated 10 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}, {WIDE_PREVIEW_W}x{WIDE_PREVIEW_H}, {SMALL_SETTINGS_W}x{SMALL_SETTINGS_H}) in {}:",
         out_dir.display()
     );
     println!("  overview.png         ({} shapes)", ov_scene.shapes.len());
@@ -1933,6 +2000,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         "  settings.png         ({} shapes)",
         settings_scene.shapes.len()
     );
+    println!(
+        "  settings-small.png   ({} shapes)",
+        settings_small_scene.shapes.len()
+    );
     println!("  overview-light.png   ({} shapes)", light_scene.shapes.len());
     println!(
         "  overview-simple.png  ({} shapes)",
@@ -1941,8 +2012,299 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn read_process_cpu_ms() -> Result<(f64, f64)> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )?;
+    }
+    let to_ms = |ft: FILETIME| -> f64 {
+        let raw = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+        raw as f64 / 10_000.0
+    };
+    Ok((to_ms(user), to_ms(kernel)))
+}
+
+/// Measure CPU usage of the full 1440x900 Direct2D dashboard while idle (1 redraw/s),
+/// during realistic hover bursts (60 fps for 140 ms then back to idle), and during continuous
+/// 60 fps transitions. Uses a temporary non-activating preview window (no admin, no netwatch.exe).
+fn run_animation_cpu_bench() -> Result<()> {
+    use std::time::Duration;
+    use windows::core::w;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
+        PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WNDCLASSW,
+        WS_OVERLAPPEDWINDOW,
+    };
+
+    unsafe extern "system" fn bench_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    let snap = demo_snapshot();
+    let flow = snapshot_to_flow(&snap);
+    let beams = snapshot_to_beams(&snap);
+    let events = snapshot_to_events(&snap);
+    let conn_filter = ConnectionsFilterState::default();
+    let counts = count_connections_by_verdict(&snap.connections, false, false);
+    let procs_state = ProcessesTabState::default();
+    let log_state = LogTabState::default();
+    let demo_wl = demo_whitelist();
+    let demo_settings = SettingsConfig::default();
+    let settings_state = SettingsTabState::default();
+    let demo_today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    let size_dip = (PREVIEW_W as f32, PREVIEW_H as f32);
+
+    let hwnd = unsafe {
+        let hinstance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(bench_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: w!("NetWatchUiPreviewBench"),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            w!("NetWatchUiPreviewBench"),
+            w!("NetWatch UI Bench"),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            PREVIEW_W as i32,
+            PREVIEW_H as i32,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )?;
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        hwnd
+    };
+
+    let pump = || unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    };
+    pump();
+
+    let mut renderer = D2dRenderer::new()?;
+    renderer.set_dpi(96.0);
+    renderer.set_clear_color(frame_colors(true).bg);
+    renderer.attach(hwnd)?;
+    let hw = renderer.is_hardware_accelerated();
+
+    let base_input = |tab: Tab, hover: Option<Point>| DashboardSceneInput {
+        snapshot: &snap,
+        flow: &flow,
+        beams: &beams,
+        events: &events,
+        active_tab: tab,
+        dark_theme: true,
+        effects: EffectsMode::Full,
+        paused: false,
+        maximized: false,
+        disconnected: false,
+        hover,
+        selected_overview_beam: None,
+        conn_filter: &conn_filter,
+        conn_counts: counts,
+        conn_filtered_indices: None,
+        selected_conn: snap.connections.first(),
+        selected_conn_row_idx: Some(0),
+        conn_table_scroll: 0.0,
+        conn_detail_scroll: 0.0,
+        procs_state: &procs_state,
+        log_state: &log_state,
+        log_retention_days: 30,
+        today: demo_today,
+        settings: &demo_settings,
+        whitelist: &demo_wl,
+        settings_state: &settings_state,
+        draw_offscreen_table: false,
+    };
+
+    // Warm up D2D caches / blur graph before timing.
+    let mut anim = AnimBank::new();
+    for _ in 0..5 {
+        let sc = build_dashboard_scene_animated(&base_input(Tab::Overview, None), size_dip, Some(&anim));
+        renderer.draw(&sc.shapes)?;
+        pump();
+    }
+
+    // 1. Idle (5 s @ 1 snapshot/sec, zero active animations)
+    let idle_dur = Duration::from_secs(5);
+    let (u0, k0) = read_process_cpu_ms()?;
+    let t0 = Instant::now();
+    let mut idle_frames = 0u32;
+    let mut next_snap = t0;
+    while t0.elapsed() < idle_dur {
+        if Instant::now() >= next_snap {
+            let sc = build_dashboard_scene_animated(
+                &base_input(Tab::Overview, None),
+                size_dip,
+                Some(&anim),
+            );
+            renderer.draw(&sc.shapes)?;
+            idle_frames += 1;
+            next_snap += Duration::from_secs(1);
+        }
+        pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let idle_wall = t0.elapsed();
+    let (u1, k1) = read_process_cpu_ms()?;
+    let idle_cpu_ms = (u1 - u0) + (k1 - k0);
+    let idle_pct = idle_cpu_ms / (idle_wall.as_secs_f64() * 1000.0) * 100.0;
+
+    // 2. Realistic hover bursts (5 s: 2 hover target changes/sec, 60 fps ONLY while tweening)
+    let burst_dur = Duration::from_secs(5);
+    let hover_targets = [
+        Some(frame_hit_hover_id(FrameHit::Tab(Tab::Overview))),
+        Some(frame_hit_hover_id(FrameHit::Tab(Tab::Connections))),
+        Some(frame_hit_hover_id(FrameHit::Pause)),
+        None,
+    ];
+    let (u2, k2) = read_process_cpu_ms()?;
+    let t1 = Instant::now();
+    let mut burst_frames = 0u32;
+    let mut gesture_idx = 0usize;
+    let mut next_gesture = t1;
+    let mut last_tick = t1;
+    while t1.elapsed() < burst_dur {
+        let now = Instant::now();
+        if now >= next_gesture {
+            anim.set_active_hover(hover_targets[gesture_idx % hover_targets.len()], false);
+            gesture_idx += 1;
+            next_gesture += Duration::from_millis(500);
+            last_tick = now;
+        }
+        if anim.is_animating() {
+            let dt = (now.saturating_duration_since(last_tick).as_secs_f32() * 1000.0)
+                .clamp(1.0, 50.0);
+            last_tick = now;
+            anim.tick(dt);
+            let sc = build_dashboard_scene_animated(
+                &base_input(Tab::Connections, Some(Point::new(560.0, 36.0))),
+                size_dip,
+                Some(&anim),
+            );
+            renderer.draw(&sc.shapes)?;
+            burst_frames += 1;
+            pump();
+            std::thread::sleep(Duration::from_millis(16));
+        } else {
+            pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let burst_wall = t1.elapsed();
+    let (u3, k3) = read_process_cpu_ms()?;
+    let burst_cpu_ms = (u3 - u2) + (k3 - k2);
+    let burst_pct = burst_cpu_ms / (burst_wall.as_secs_f64() * 1000.0) * 100.0;
+
+    // 3. Peak continuous 60 fps animation (2 s: sliding tab + fade + toggle)
+    let peak_dur = Duration::from_secs(2);
+    let (u4, k4) = read_process_cpu_ms()?;
+    let t2 = Instant::now();
+    let mut peak_frames = 0u32;
+    let mut flip = false;
+    while t2.elapsed() < peak_dur {
+        if !anim.is_animating() {
+            flip = !flip;
+            let (from_x, to_x) = if flip { (520.0, 620.0) } else { (620.0, 520.0) };
+            anim.restart(AnimKey::TabIndicatorX, from_x, to_x, DUR_TAB_SLIDE_MS, false);
+            anim.restart(AnimKey::TabIndicatorW, 92.0, 108.0, DUR_TAB_SLIDE_MS, false);
+            anim.restart(AnimKey::TabFade, 0.0, 1.0, DUR_TAB_FADE_MS, false);
+            anim.restart(
+                AnimKey::Toggle(TOGGLE_WFP_AUDIT),
+                if flip { 0.0 } else { 1.0 },
+                if flip { 1.0 } else { 0.0 },
+                DUR_TOGGLE_MS,
+                false,
+            );
+        }
+        anim.tick(16.0);
+        let sc = build_dashboard_scene_animated(
+            &base_input(Tab::Settings, Some(Point::new(600.0, 36.0))),
+            size_dip,
+            Some(&anim),
+        );
+        renderer.draw(&sc.shapes)?;
+        peak_frames += 1;
+        pump();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    let peak_wall = t2.elapsed();
+    let (u5, k5) = read_process_cpu_ms()?;
+    let peak_cpu_ms = (u5 - u4) + (k5 - k4);
+    let peak_pct = peak_cpu_ms / (peak_wall.as_secs_f64() * 1000.0) * 100.0;
+
+    drop(renderer);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+    pump();
+
+    println!("=== NetWatch U1e Dashboard Animation CPU Bench ({PREVIEW_W}x{PREVIEW_H}, hw_d2d={hw}) ===");
+    println!(
+        "{:<34} | {:>6} | {:>6} | {:>9} | {:>7}",
+        "Scenario", "Frames", "Wall", "CPU ms", "CPU %"
+    );
+    println!("{}", "-".repeat(74));
+    println!(
+        "{:<34} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
+        "Idle (1 snapshot/s, 0 anims)",
+        idle_frames,
+        idle_wall.as_secs_f64(),
+        idle_cpu_ms,
+        idle_pct
+    );
+    println!(
+        "{:<34} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
+        "Hover bursts (2/s, 60fps->idle)",
+        burst_frames,
+        burst_wall.as_secs_f64(),
+        burst_cpu_ms,
+        burst_pct
+    );
+    println!(
+        "{:<34} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
+        "Continuous 60fps transition",
+        peak_frames,
+        peak_wall.as_secs_f64(),
+        peak_cpu_ms,
+        peak_pct
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--bench") {
+        return run_animation_cpu_bench();
+    }
     if let Some(pos) = args.iter().position(|a| a == "--png") {
         let dir = args
             .get(pos + 1)
@@ -1971,6 +2333,7 @@ mod tests {
             ("processes.png", (PREVIEW_W, PREVIEW_H)),
             ("log.png", (PREVIEW_W, PREVIEW_H)),
             ("settings.png", (PREVIEW_W, PREVIEW_H)),
+            ("settings-small.png", (SMALL_SETTINGS_W, SMALL_SETTINGS_H)),
             ("overview-light.png", (PREVIEW_W, PREVIEW_H)),
             ("overview-simple.png", (PREVIEW_W, PREVIEW_H)),
         ] {

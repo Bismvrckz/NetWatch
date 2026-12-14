@@ -1,3 +1,4 @@
+pub mod anim;
 pub mod app;
 pub mod d2d;
 pub mod data_source;

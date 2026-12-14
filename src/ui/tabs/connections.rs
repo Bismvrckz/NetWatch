@@ -19,16 +19,21 @@ use crate::config::LanguageSetting;
 use crate::ipc::protocol::ConnectionDto;
 use crate::model::{ConnSource, Direction, Proto, Verdict};
 use crate::strings::{Reason, StrKey, t, tf1, tf2};
+use crate::ui::anim::{
+    AnimBank, HOVER_DOMAIN_CONN, HOVER_DOMAIN_CONN_ROW, SEG_CONN_DIR, SEG_CONN_MODE, hover_id,
+    lerp_color,
+};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, Point, Rect, Shape, TextAlign,
+    multiply_shapes_alpha,
 };
 use crate::ui::tabs::{
     approx_text_w, char_width_dip, derive_process_tags_lang, fmt_bytes_short, fmt_unix_hms,
-    measure_text_w, push_button, push_chip, push_kv_row, push_scrollbar, push_search_box_frame,
-    push_section_header, push_segmented_control, push_tag_pill, push_tracked_text,
-    push_verdict_pill, truncate_text, truncate_text_to_width,
+    measure_text_w, push_button_anim, push_chip_anim, push_kv_row, push_scrollbar,
+    push_search_box_frame, push_section_header, push_segmented_control_anim, push_tag_pill,
+    push_tracked_text, push_verdict_pill, truncate_text, truncate_text_to_width,
 };
 
 /// Number of columns in the polished Connections table.
@@ -684,6 +689,40 @@ pub fn format_connection_details_lang(conn: &ConnectionDto, lang: LanguageSettin
     out
 }
 
+/// Map a [`ConnectionsHit`] to a stable hover animation ID in [`AnimBank`].
+pub fn conn_hit_hover_id(hit: ConnectionsHit) -> Option<u64> {
+    match hit {
+        ConnectionsHit::Filter(vf) => {
+            let idx = VerdictFilter::ALL_CHIPS
+                .iter()
+                .position(|&c| c == vf)
+                .unwrap_or(0) as u32;
+            Some(hover_id(HOVER_DOMAIN_CONN, 1 + idx))
+        }
+        ConnectionsHit::ModeLive => Some(hover_id(HOVER_DOMAIN_CONN, 10)),
+        ConnectionsHit::ModeHistory => Some(hover_id(HOVER_DOMAIN_CONN, 11)),
+        ConnectionsHit::DirAll => Some(hover_id(HOVER_DOMAIN_CONN, 12)),
+        ConnectionsHit::DirIn => Some(hover_id(HOVER_DOMAIN_CONN, 13)),
+        ConnectionsHit::DirOut => Some(hover_id(HOVER_DOMAIN_CONN, 14)),
+        ConnectionsHit::ToggleLoopback => Some(hover_id(HOVER_DOMAIN_CONN, 15)),
+        ConnectionsHit::TrustProcess => Some(hover_id(HOVER_DOMAIN_CONN, 20)),
+        ConnectionsHit::TrustDestination => Some(hover_id(HOVER_DOMAIN_CONN, 21)),
+        ConnectionsHit::OpenFileLocation => Some(hover_id(HOVER_DOMAIN_CONN, 22)),
+        ConnectionsHit::CopyDetails => Some(hover_id(HOVER_DOMAIN_CONN, 23)),
+        ConnectionsHit::ShowProcess => Some(hover_id(HOVER_DOMAIN_CONN, 24)),
+        ConnectionsHit::SelectRow(idx) => Some(hover_id(HOVER_DOMAIN_CONN_ROW, idx as u32)),
+        ConnectionsHit::TableScrollbar => None,
+    }
+}
+
+#[inline]
+fn conn_hover_t(anim: Option<&AnimBank>, hit: ConnectionsHit, fallback_hov: bool) -> f32 {
+    match (anim, conn_hit_hover_id(hit)) {
+        (Some(a), Some(id)) => a.hover_t(id, fallback_hov),
+        _ => if fallback_hov { 1.0 } else { 0.0 },
+    }
+}
+
 /// Lay out the full Connections tab (toolbar + frosted glass virtualized table + 340 px detail
 /// panel + footer).
 pub fn layout_connections_tab(
@@ -692,6 +731,35 @@ pub fn layout_connections_tab(
     eye_rect: Rect,
     window_size: (f32, f32),
 ) -> ConnectionsLayout {
+    layout_connections_tab_animated(input, content_rect, eye_rect, window_size, None)
+}
+
+/// Animated variant of [`layout_connections_tab`] driving eased hover highlights, sliding
+/// segmented controls, and detail-panel fade-in from `anim`.
+pub fn layout_connections_tab_animated(
+    input: &ConnectionsLayoutInput<'_>,
+    content_rect: Rect,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    anim: Option<&AnimBank>,
+) -> ConnectionsLayout {
+    if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
+        return ConnectionsLayout {
+            shapes: Vec::new(),
+            table_panel_rect: zero,
+            table_body_rect: zero,
+            table_scrollbar_track: None,
+            table_max_scroll: 0.0,
+            col_widths: [0.0; CONN_COL_COUNT],
+            search_rect: zero,
+            detail_panel_rect: zero,
+            hit_targets: Vec::new(),
+            hovered: None,
+            detail_max_scroll: 0.0,
+            footer_baseline_y: 0.0,
+        };
+    }
     let lang = input.lang;
     let c = frame_colors(input.dark_theme);
     let toolbar_h = 32.0;
@@ -700,30 +768,12 @@ pub fn layout_connections_tab(
     let footer_gap = 8.0;
     let split_gap = 14.0;
 
-    // 340 DIP right detail panel matching `grid-template-columns: 1fr 340px; gap: 14px`.
-    let detail_w = if content_rect.w >= 860.0 {
-        340.0
-    } else {
-        (content_rect.w * 0.36).clamp(240.0, 340.0)
-    };
-    let table_w = (content_rect.w - detail_w - split_gap).max(200.0);
-    let main_y = content_rect.y + toolbar_h + toolbar_gap;
-    // Reserve footer height strictly inside `content_rect` so "N rows" is never pushed off-screen.
-    let main_h = (content_rect.h - toolbar_h - toolbar_gap - footer_h - footer_gap).max(40.0);
-
-    let table_panel_rect = Rect::new(content_rect.x, main_y, table_w, main_h);
-    let detail_panel_rect = Rect::new(
-        table_panel_rect.x + table_w + split_gap,
-        main_y,
-        detail_w,
-        main_h,
-    );
-
     let mut hit_targets = Vec::with_capacity(64);
     let mut shapes = Vec::with_capacity(512);
 
     // ------------------------------------------------------------------------
     // 1. Toolbar: verdict chips | Live/History | All/In/Out | Search | Hide loopback
+    //    Wraps Search + Hide loopback onto a second row on narrow windows so nothing overlaps.
     // ------------------------------------------------------------------------
     let ty = content_rect.y;
     let mut x = content_rect.x;
@@ -783,16 +833,39 @@ pub fn layout_connections_tab(
     // Right-anchored "Hide loopback" chip; search box fills the space in between.
     let hide_loop_label = t(lang, StrKey::HideLoopback);
     let loop_w = (approx_text_w(hide_loop_label, 11.0) + 24.0).max(104.0);
-    let loop_rect = Rect::new(
-        (content_rect.x + content_rect.w - loop_w).max(x + 80.0),
-        ty,
-        loop_w,
-        toolbar_h,
-    );
+    let right_edge = content_rect.x + content_rect.w;
+    let single_row_search_w = right_edge - loop_w - 8.0 - x;
+    let wrap_toolbar = single_row_search_w < 140.0;
+    let (search_rect, loop_rect, total_toolbar_h) = if wrap_toolbar {
+        let row2_y = ty + toolbar_h + 8.0;
+        let lr = Rect::new((right_edge - loop_w).max(content_rect.x + 80.0), row2_y, loop_w, toolbar_h);
+        let sw = (lr.x - 8.0 - content_rect.x).max(60.0);
+        (Rect::new(content_rect.x, row2_y, sw, toolbar_h), lr, toolbar_h * 2.0 + 8.0)
+    } else {
+        let lr = Rect::new(right_edge - loop_w, ty, loop_w, toolbar_h);
+        let sw = single_row_search_w.max(60.0);
+        (Rect::new(x, ty, sw, toolbar_h), lr, toolbar_h)
+    };
     hit_targets.push((ConnectionsHit::ToggleLoopback, loop_rect));
 
-    let search_w = (loop_rect.x - 8.0 - x).max(60.0);
-    let search_rect = Rect::new(x, ty, search_w, toolbar_h);
+    // 340 DIP right detail panel matching `grid-template-columns: 1fr 340px; gap: 14px`.
+    let detail_w = if content_rect.w >= 980.0 {
+        340.0
+    } else {
+        (content_rect.w * 0.34).clamp(240.0, 340.0)
+    };
+    let table_w = (content_rect.w - detail_w - split_gap).max(200.0);
+    let main_y = content_rect.y + total_toolbar_h + toolbar_gap;
+    // Reserve footer height strictly inside `content_rect` so "N rows" is never pushed off-screen.
+    let main_h = (content_rect.h - total_toolbar_h - toolbar_gap - footer_h - footer_gap).max(40.0);
+
+    let table_panel_rect = Rect::new(content_rect.x, main_y, table_w, main_h);
+    let detail_panel_rect = Rect::new(
+        table_panel_rect.x + table_w + split_gap,
+        main_y,
+        detail_w,
+        main_h,
+    );
 
     // Pre-check hover for toolbar elements.
     let hovered_toolbar = input
@@ -808,30 +881,36 @@ pub fn layout_connections_tab(
             VerdictFilter::New => c.blue,
             _ => c.text,
         };
-        push_chip(
+        let hit = ConnectionsHit::Filter(vf);
+        let ht = conn_hover_t(anim, hit, hovered_toolbar == Some(hit));
+        push_chip_anim(
             &mut shapes,
             r,
             vf.label_lang(lang),
             None,
             Some((input.counts[idx], count_col)),
             input.filter.verdict == vf,
-            hovered_toolbar == Some(ConnectionsHit::Filter(vf)),
+            ht,
             &c,
         );
     }
 
-    let mode_hovered = match hovered_toolbar {
-        Some(ConnectionsHit::ModeLive) => Some(0),
-        Some(ConnectionsHit::ModeHistory) => Some(1),
-        _ => None,
+    let mode_active = usize::from(input.filter.history_mode);
+    let (mode_hovered, mode_ht) = match hovered_toolbar {
+        Some(h @ ConnectionsHit::ModeLive) => (Some(0), conn_hover_t(anim, h, true)),
+        Some(h @ ConnectionsHit::ModeHistory) => (Some(1), conn_hover_t(anim, h, true)),
+        _ => (None, 0.0),
     };
-    push_segmented_control(
+    let mode_pos = anim.map_or(mode_active as f32, |a| a.segment_pos(SEG_CONN_MODE, mode_active));
+    push_segmented_control_anim(
         &mut shapes,
         mode_outer,
         &mode_labels,
         &mode_seg_widths,
-        usize::from(input.filter.history_mode),
+        mode_active,
+        mode_pos,
         mode_hovered,
+        mode_ht,
         &c,
     );
 
@@ -840,19 +919,22 @@ pub fn layout_connections_tab(
         DirectionFilter::Inbound => 1,
         DirectionFilter::Outbound => 2,
     };
-    let dir_hovered = match hovered_toolbar {
-        Some(ConnectionsHit::DirAll) => Some(0),
-        Some(ConnectionsHit::DirIn) => Some(1),
-        Some(ConnectionsHit::DirOut) => Some(2),
-        _ => None,
+    let (dir_hovered, dir_ht) = match hovered_toolbar {
+        Some(h @ ConnectionsHit::DirAll) => (Some(0), conn_hover_t(anim, h, true)),
+        Some(h @ ConnectionsHit::DirIn) => (Some(1), conn_hover_t(anim, h, true)),
+        Some(h @ ConnectionsHit::DirOut) => (Some(2), conn_hover_t(anim, h, true)),
+        _ => (None, 0.0),
     };
-    push_segmented_control(
+    let dir_pos = anim.map_or(dir_active as f32, |a| a.segment_pos(SEG_CONN_DIR, dir_active));
+    push_segmented_control_anim(
         &mut shapes,
         dir_outer,
         &dir_labels,
         &dir_seg_widths,
         dir_active,
+        dir_pos,
         dir_hovered,
+        dir_ht,
         &c,
     );
 
@@ -866,14 +948,19 @@ pub fn layout_connections_tab(
         &c,
     );
 
-    push_chip(
+    let loop_ht = conn_hover_t(
+        anim,
+        ConnectionsHit::ToggleLoopback,
+        hovered_toolbar == Some(ConnectionsHit::ToggleLoopback),
+    );
+    push_chip_anim(
         &mut shapes,
         loop_rect,
         hide_loop_label,
         None,
         None,
         input.filter.hide_loopback,
-        hovered_toolbar == Some(ConnectionsHit::ToggleLoopback),
+        loop_ht,
         &c,
     );
 
@@ -910,6 +997,7 @@ pub fn layout_connections_tab(
         input.selected_row_idx,
         input.table_scroll,
         input.hover,
+        anim,
         input.dark_theme,
         lang,
         &c,
@@ -925,6 +1013,7 @@ pub fn layout_connections_tab(
         input.selected,
         input.detail_scroll,
         input.hover,
+        anim,
         input.dark_theme,
         lang,
         &c,
@@ -1003,6 +1092,7 @@ fn push_connections_table(
     selected_idx: Option<usize>,
     scroll_y: f32,
     hover: Option<Point>,
+    anim: Option<&AnimBank>,
     dark_theme: bool,
     lang: LanguageSetting,
     c: &FrameColors,
@@ -1119,13 +1209,17 @@ fn push_connections_table(
         };
     }
 
-    let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
-    let scrollbar_track = if max_scroll > 0.5 {
+    let scrollbar_w = if max_scroll > 0.5 && body_rect.h > 16.0 {
+        6.0
+    } else {
+        0.0
+    };
+    let scrollbar_track = if max_scroll > 0.5 && body_rect.h > 16.0 {
         Some(Rect::new(
             body_rect.x + body_rect.w - scrollbar_w - 3.0,
             body_rect.y + 4.0,
             scrollbar_w,
-            (body_rect.h - 8.0).max(16.0),
+            (body_rect.h - 8.0).max(8.0),
         ))
     } else {
         None
@@ -1201,6 +1295,7 @@ fn push_connections_table(
             Verdict::Local => (None, None, local_text_col),
         };
 
+        let row_ht = conn_hover_t(anim, ConnectionsHit::SelectRow(idx), is_hov);
         let row_bg = if is_sel {
             let sel_alpha = if matches!(conn.verdict, Verdict::Suspicious | Verdict::Unusual) {
                 if dark_theme { 0.10 } else { 0.16 }
@@ -1210,12 +1305,14 @@ fn push_connections_table(
                 0.14
             };
             Some(c.blue.with_alpha(sel_alpha))
-        } else if is_hov {
-            Some(if dark_theme {
-                Color::rgba8(255, 255, 255, 0.03)
+        } else if row_ht > 0.01 {
+            let hov_col = if dark_theme {
+                Color::rgba8(255, 255, 255, 0.04)
             } else {
-                Color::rgba8(20, 40, 60, 0.04)
-            })
+                Color::rgba8(20, 40, 60, 0.05)
+            };
+            let rest = base_bg.unwrap_or(hov_col.with_alpha(0.0));
+            Some(lerp_color(rest, hov_col, row_ht))
         } else {
             base_bg
         };
@@ -1475,6 +1572,7 @@ fn push_detail_panel(
     selected: Option<&ConnectionDto>,
     scroll_y: f32,
     hover: Option<Point>,
+    anim: Option<&AnimBank>,
     dark_theme: bool,
     lang: LanguageSetting,
     c: &FrameColors,
@@ -1487,6 +1585,7 @@ fn push_detail_panel(
         rect: panel,
         radius: 14.0,
     });
+    let detail_content_start = shapes.len();
 
     let Some(conn) = selected else {
         push_section_header(shapes, inner_x, panel.y + 26.0, t(lang, StrKey::ConnDetailTitle), c);
@@ -1779,7 +1878,12 @@ fn push_detail_panel(
         let br = Rect::new(bx, y, bw, btn_h);
         let visible_in_panel = br.y + br.h > panel.y && br.y < panel.y + panel.h;
         let is_hov = !disabled && visible_in_panel && hover.is_some_and(|pt| br.contains(pt));
-        push_button(shapes, br, label, primary, is_hov, disabled, c);
+        let btn_ht = if disabled {
+            0.0
+        } else {
+            conn_hover_t(anim, hit, is_hov)
+        };
+        push_button_anim(shapes, br, label, primary, btn_ht, disabled, c);
         if !disabled && visible_in_panel {
             hit_targets.push((hit, br));
         }
@@ -1787,10 +1891,35 @@ fn push_detail_panel(
     }
     y += btn_h + 16.0;
 
+    let total_content_h = (y + scroll) - panel.y;
+    let detail_max_scroll = (total_content_h - panel.h).max(0.0);
+    if detail_max_scroll > 0.5 && panel.h > 24.0 {
+        let track = Rect::new(
+            panel.x + panel.w - 8.0,
+            panel.y + 8.0,
+            5.0,
+            (panel.h - 16.0).max(8.0),
+        );
+        push_scrollbar(
+            shapes,
+            track,
+            scroll.min(detail_max_scroll),
+            detail_max_scroll,
+            panel.h,
+            dark_theme,
+        );
+    }
+
+    if let Some(a) = anim {
+        let fade = a.detail_fade();
+        if fade < 0.999 {
+            multiply_shapes_alpha(&mut shapes[detail_content_start..], fade);
+        }
+    }
+
     shapes.push(Shape::PopClip);
 
-    let total_content_h = (y + scroll) - panel.y;
-    (total_content_h - panel.h).max(0.0)
+    detail_max_scroll
 }
 
 fn wrap_two_lines(text: &str, max_chars: usize) -> Vec<String> {
@@ -2115,6 +2244,7 @@ mod tests {
                     effects: EffectsMode::Full,
                     lang: LanguageSetting::En,
                     paused: false,
+                    maximized: false,
                     status: StatusBarData::default(),
                     hover: None,
                 },
@@ -2169,6 +2299,7 @@ mod tests {
                 effects: EffectsMode::Full,
                 lang: LanguageSetting::En,
                 paused: false,
+                maximized: false,
                 status: StatusBarData::default(),
                 hover: None,
             },
