@@ -1,6 +1,7 @@
 pub mod app;
 pub mod d2d;
 pub mod data_source;
+pub mod effects;
 pub mod layout;
 pub mod overview;
 pub mod panels;

@@ -25,6 +25,7 @@ use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
 use netwatch::ui::d2d::D2dRenderer;
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
+use netwatch::ui::effects::EffectsMode;
 use netwatch::ui::layout::beams::layout_beams;
 use netwatch::ui::layout::frame::{FrameInput, Tab, frame_colors, layout_frame};
 use netwatch::ui::overview::{
@@ -1517,6 +1518,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             events: &events,
             active_tab: Tab::Overview,
             dark_theme: true,
+            effects: EffectsMode::Full,
             paused: false,
             disconnected: false,
             hover: None,
@@ -1551,6 +1553,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &FrameInput {
             active_tab: Tab::Overview,
             dark_theme: true,
+            effects: EffectsMode::Full,
             paused: false,
             status: snapshot_to_status(&snap, false),
             hover: None,
@@ -1585,6 +1588,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             events: &events,
             active_tab: Tab::Overview,
             dark_theme: true,
+            effects: EffectsMode::Full,
             paused: false,
             disconnected: false,
             hover: Some(hover_pt),
@@ -1626,6 +1630,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             events: &events,
             active_tab: Tab::Connections,
             dark_theme: true,
+            effects: EffectsMode::Full,
             paused: false,
             disconnected: false,
             hover: None,
@@ -1663,6 +1668,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             events: &events,
             active_tab: Tab::Processes,
             dark_theme: true,
+            effects: EffectsMode::Full,
             paused: false,
             disconnected: false,
             hover: None,
@@ -1700,6 +1706,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             events: &events,
             active_tab: Tab::Log,
             dark_theme: true,
+            effects: EffectsMode::Full,
             paused: false,
             disconnected: false,
             hover: None,
@@ -1737,6 +1744,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             events: &events,
             active_tab: Tab::Settings,
             dark_theme: true,
+            effects: EffectsMode::Full,
             paused: false,
             disconnected: false,
             hover: None,
@@ -1774,6 +1782,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             events: &events,
             active_tab: Tab::Overview,
             dark_theme: false,
+            effects: EffectsMode::Full,
             paused: false,
             disconnected: false,
             hover: None,
@@ -1803,8 +1812,47 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("overview-light.png"),
     )?;
 
+    // 8. Overview Simple mode (V6: no blur, no additive glow, no background eye, fewer fibres)
+    let simple_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Overview,
+            dark_theme: true,
+            effects: EffectsMode::Simple,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&simple_scene.shapes));
+    renderer.set_clear_color(frame_colors(true).bg);
+    renderer.render_to_png(
+        &simple_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("overview-simple.png"),
+    )?;
+
     println!(
-        "Generated 7 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
+        "Generated 8 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
         out_dir.display()
     );
     println!("  overview.png        ({} shapes)", ov_scene.shapes.len());
@@ -1820,6 +1868,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         settings_scene.shapes.len()
     );
     println!("  overview-light.png  ({} shapes)", light_scene.shapes.len());
+    println!(
+        "  overview-simple.png ({} shapes)",
+        simple_scene.shapes.len()
+    );
     Ok(())
 }
 
@@ -1853,6 +1905,7 @@ mod tests {
             "log.png",
             "settings.png",
             "overview-light.png",
+            "overview-simple.png",
         ] {
             let bytes = fs::read(tmp.join(name)).expect("PNG should exist");
             assert!(bytes.len() > 500, "{name} unexpectedly small");

@@ -44,7 +44,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_PRESENT_OPTIONS_NONE, D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
     D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_RENDER_TARGET_TYPE_HARDWARE, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
     ID2D1Bitmap, ID2D1Brush, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory, ID2D1Factory1,
     ID2D1Geometry, ID2D1HwndRenderTarget, ID2D1LinearGradientBrush, ID2D1PathGeometry,
@@ -524,6 +525,9 @@ struct HwndTarget {
     hwnd: HWND,
     hwnd_rt: ID2D1HwndRenderTarget,
     resources: TargetResources,
+    /// `true` if `CreateHwndRenderTarget` succeeded with hardware GPU acceleration;
+    /// `false` if running on software WARP fallback.
+    hardware_accelerated: bool,
 }
 
 /// Reusable scratch buffers kept across frames to avoid per-frame heap churn.
@@ -606,6 +610,13 @@ impl D2dRenderer {
         self.target
             .as_ref()
             .is_some_and(|t| t.resources.dc.is_some())
+    }
+
+    /// Returns `true` if the currently attached HWND target is hardware-accelerated (not WARP).
+    pub fn is_hardware_accelerated(&self) -> bool {
+        self.target
+            .as_ref()
+            .is_some_and(|t| t.hardware_accelerated)
     }
 
     /// Current client size of the attached target in device-independent pixels (DIP).
@@ -829,12 +840,16 @@ fn create_hwnd_target(
             height: (rc.bottom - rc.top).max(1) as u32,
         };
 
-        let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: if force_software {
-                D2D1_RENDER_TARGET_TYPE_SOFTWARE
-            } else {
-                D2D1_RENDER_TARGET_TYPE_DEFAULT
-            },
+        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+            hwnd,
+            pixelSize: pixel_size,
+            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+        };
+
+        // Try explicit hardware acceleration first so Auto effects mode can distinguish a real
+        // GPU render target from a WARP software fallback without loading DXGI/D3D11 directly.
+        let make_rt_props = |rt_type| D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: rt_type,
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 alphaMode: D2D1_ALPHA_MODE_IGNORE,
@@ -844,15 +859,26 @@ fn create_hwnd_target(
             usage: D2D1_RENDER_TARGET_USAGE_NONE,
             minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
-        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd,
-            pixelSize: pixel_size,
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-        };
 
-        let hwnd_rt = factory
-            .CreateHwndRenderTarget(&rt_props, &hwnd_props)
-            .context("CreateHwndRenderTarget failed")?;
+        let (hwnd_rt, hardware_accelerated) = if force_software {
+            let rt_props = make_rt_props(D2D1_RENDER_TARGET_TYPE_SOFTWARE);
+            let rt = factory
+                .CreateHwndRenderTarget(&rt_props, &hwnd_props)
+                .context("CreateHwndRenderTarget(SOFTWARE) failed")?;
+            (rt, false)
+        } else {
+            let hw_props = make_rt_props(D2D1_RENDER_TARGET_TYPE_HARDWARE);
+            match factory.CreateHwndRenderTarget(&hw_props, &hwnd_props) {
+                Ok(rt) => (rt, true),
+                Err(_) => {
+                    let sw_props = make_rt_props(D2D1_RENDER_TARGET_TYPE_SOFTWARE);
+                    let rt = factory
+                        .CreateHwndRenderTarget(&sw_props, &hwnd_props)
+                        .context("CreateHwndRenderTarget(SOFTWARE fallback) failed")?;
+                    (rt, false)
+                }
+            }
+        };
         let base_rt: ID2D1RenderTarget = hwnd_rt.cast()?;
         let resources = TargetResources::new(base_rt)?;
 
@@ -860,6 +886,7 @@ fn create_hwnd_target(
             hwnd,
             hwnd_rt,
             resources,
+            hardware_accelerated,
         })
     }
 }

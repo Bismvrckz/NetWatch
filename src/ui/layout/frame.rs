@@ -14,6 +14,7 @@
 
 use std::f32::consts::TAU;
 
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, ImageAsset, PathSegment, Point,
@@ -76,6 +77,7 @@ pub struct StatusBarData {
 pub struct FrameInput {
     pub active_tab: Tab,
     pub dark_theme: bool,
+    pub effects: EffectsMode,
     pub paused: bool,
     pub status: StatusBarData,
     pub hover: Option<Point>,
@@ -205,12 +207,14 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
 
     let mut shapes = Vec::with_capacity(140);
 
-    // 1. Ambient window backdrop + unblurred glowing eye behind everything.
-    push_backdrop(&mut shapes, w, h, input.dark_theme);
-    push_eye_background(&mut shapes, eye_rect, input.dark_theme, 0.0);
+    // 1. Ambient window backdrop + unblurred glowing eye behind everything (skipped in Simple mode).
+    push_backdrop(&mut shapes, w, h, input.dark_theme, input.effects);
+    if !input.effects.is_simple() {
+        push_eye_background(&mut shapes, eye_rect, input.dark_theme, 0.0);
+    }
 
     // 2. Top bar: logo + NETWATCH wordmark, centered tab pill, right icon buttons.
-    push_brand(&mut shapes, pad_x, pad_top, top_h, input.dark_theme, &c);
+    push_brand(&mut shapes, pad_x, pad_top, top_h, input.dark_theme, input.effects, &c);
     push_tab_pill(
         &mut shapes,
         pill_rect,
@@ -220,6 +224,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         eye_rect,
         (w, h),
         input.dark_theme,
+        input.effects,
         &c,
     );
     push_icon_buttons(
@@ -263,8 +268,10 @@ pub fn hit_test_frame(layout: &FrameLayout, point: Point) -> Option<FrameHit> {
 }
 
 /// Draw a frosted glass rounded panel (matching CSS `.panel { backdrop-filter: blur(22px) }`):
-/// clips a `CLSID_D2D1GaussianBlur`-processed background eye inside the panel, overlays the
-/// translucent glass tint, and finishes with a crisp 1 px border and subtle top edge highlight.
+/// in [`EffectsMode::Full`], clips a `CLSID_D2D1GaussianBlur`-processed background eye inside the
+/// panel, overlays the translucent glass tint, and finishes with a crisp 1 px border and subtle top
+/// edge highlight. In [`EffectsMode::Simple`], draws a clean flat surface with no blur or eye bitmap.
+#[allow(clippy::too_many_arguments)]
 pub fn push_glass_panel(
     shapes: &mut Vec<Shape>,
     panel: Rect,
@@ -272,11 +279,32 @@ pub fn push_glass_panel(
     eye_rect: Rect,
     window_size: (f32, f32),
     dark_theme: bool,
+    effects: EffectsMode,
 ) {
     if panel.w <= 0.0 || panel.h <= 0.0 {
         return;
     }
     let c = frame_colors(dark_theme);
+
+    if effects.is_simple() {
+        let flat_surface = if dark_theme {
+            Color::rgb8(21, 29, 39) // #151d27: crisp solid dark surface without backdrop blur
+        } else {
+            Color::rgb8(249, 251, 254)
+        };
+        shapes.push(Shape::RoundRect {
+            x: panel.x,
+            y: panel.y,
+            w: panel.w,
+            h: panel.h,
+            radius,
+            fill: Some(Brush::Solid(flat_surface)),
+            stroke: Some(Stroke::solid(c.border, 1.0)),
+            blend: BlendMode::Normal,
+        });
+        return;
+    }
+
     let (w, h) = window_size;
 
     // Clip to the rounded panel so the blurred eye never bleeds outside panel edges.
@@ -286,7 +314,7 @@ pub fn push_glass_panel(
     });
     // Repaint the smooth backdrop gradients inside the panel clip so the unblurred eye underneath
     // does not double-expose behind the Gaussian-blurred eye.
-    push_backdrop(shapes, w, h, dark_theme);
+    push_backdrop(shapes, w, h, dark_theme, effects);
     push_eye_background(shapes, eye_rect, dark_theme, GLASS_BLUR_SIGMA);
     shapes.push(Shape::PopClip);
 
@@ -334,7 +362,15 @@ pub fn layout_placeholder_tab(
         return shapes;
     }
     let c = frame_colors(dark_theme);
-    push_glass_panel(shapes.as_mut(), content_rect, 14.0, eye_rect, window_size, dark_theme);
+    push_glass_panel(
+        shapes.as_mut(),
+        content_rect,
+        14.0,
+        eye_rect,
+        window_size,
+        dark_theme,
+        EffectsMode::Full,
+    );
 
     shapes.push(Shape::Text {
         pos: Point::new(content_rect.x + 18.0, content_rect.y + 26.0),
@@ -371,7 +407,13 @@ pub fn layout_placeholder_tab(
 // Internal top-bar, backdrop, icon, and status-bar builders
 // ============================================================================
 
-fn push_backdrop(shapes: &mut Vec<Shape>, w: f32, h: f32, dark_theme: bool) {
+fn push_backdrop(
+    shapes: &mut Vec<Shape>,
+    w: f32,
+    h: f32,
+    dark_theme: bool,
+    effects: EffectsMode,
+) {
     let c = frame_colors(dark_theme);
     shapes.push(Shape::Rect {
         x: 0.0,
@@ -382,6 +424,10 @@ fn push_backdrop(shapes: &mut Vec<Shape>, w: f32, h: f32, dark_theme: bool) {
         stroke: None,
         blend: BlendMode::Normal,
     });
+
+    if effects.is_simple() {
+        return;
+    }
 
     // Two ambient radial glows matching CSS `.app` background in `design/mockup/index.html`.
     let glow1_center = Point::new(w * 0.48, h * 0.42);
@@ -508,12 +554,14 @@ fn compute_top_bar_rects(
     (pill_rect, tab_rects, [r_pause, r_theme, r_settings])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_brand(
     shapes: &mut Vec<Shape>,
     pad_x: f32,
     pad_top: f32,
     top_h: f32,
     dark_theme: bool,
+    effects: EffectsMode,
     c: &FrameColors,
 ) {
     let logo_size = 28.0;
@@ -521,7 +569,7 @@ fn push_brand(
     let logo_y = pad_top + (top_h - logo_size) * 0.5;
 
     // Subtle cyan glow behind the eye logo in dark mode (matches CSS `drop-shadow(0 0 6px rgba(92,200,255,.6))`).
-    if dark_theme {
+    if dark_theme && !effects.is_simple() {
         let lc = Point::new(logo_x + logo_size * 0.5, logo_y + logo_size * 0.5);
         shapes.push(Shape::Circle {
             center: lc,
@@ -595,10 +643,11 @@ fn push_tab_pill(
     eye_rect: Rect,
     window_size: (f32, f32),
     dark_theme: bool,
+    effects: EffectsMode,
     c: &FrameColors,
 ) {
-    // Frosted pill container.
-    push_glass_panel(shapes, pill_rect, 10.0, eye_rect, window_size, dark_theme);
+    // Frosted pill container (flat in Simple mode).
+    push_glass_panel(shapes, pill_rect, 10.0, eye_rect, window_size, dark_theme, effects);
 
     for &(tab, r) in tab_rects {
         let is_active = tab == active_tab;
@@ -618,24 +667,26 @@ fn push_tab_pill(
 
             // Glowing green 6×6 dot to the left of the active tab label (mockup line 23).
             let dot_center = Point::new(r.x + 15.0, r.y + r.h * 0.5);
-            shapes.push(Shape::Circle {
-                center: dot_center,
-                radius: 7.5,
-                fill: Some(Brush::RadialGradient {
+            if !effects.is_simple() {
+                shapes.push(Shape::Circle {
                     center: dot_center,
                     radius: 7.5,
-                    stops: vec![
-                        GradientStop::new(0.0, c.green.with_alpha(0.65)),
-                        GradientStop::new(1.0, c.green.with_alpha(0.0)),
-                    ],
-                }),
-                stroke: None,
-                blend: if dark_theme {
-                    BlendMode::Additive
-                } else {
-                    BlendMode::Normal
-                },
-            });
+                    fill: Some(Brush::RadialGradient {
+                        center: dot_center,
+                        radius: 7.5,
+                        stops: vec![
+                            GradientStop::new(0.0, c.green.with_alpha(0.65)),
+                            GradientStop::new(1.0, c.green.with_alpha(0.0)),
+                        ],
+                    }),
+                    stroke: None,
+                    blend: if dark_theme {
+                        BlendMode::Additive
+                    } else {
+                        BlendMode::Normal
+                    },
+                });
+            }
             shapes.push(Shape::Circle {
                 center: dot_center,
                 radius: 3.0,
@@ -693,7 +744,7 @@ fn push_icon_buttons(
 
     for (hit, r, is_on) in items {
         let is_hover = hovered == Some(hit);
-        push_glass_panel(shapes, r, 9.0, eye_rect, window_size, input.dark_theme);
+        push_glass_panel(shapes, r, 9.0, eye_rect, window_size, input.dark_theme, input.effects);
         if is_on || is_hover {
             let fill = if is_on { c.glass_hi } else { c.glass_hover };
             let border = if is_on && hit == FrameHit::Pause {
@@ -972,6 +1023,7 @@ mod tests {
         FrameInput {
             active_tab: tab,
             dark_theme: dark,
+            effects: EffectsMode::Full,
             paused: false,
             status: StatusBarData {
                 events_lost_60s: 12,
@@ -1063,6 +1115,43 @@ mod tests {
                 blur_sigma,
                 ..
             } if *blur_sigma > 0.0
+        )));
+    }
+
+    #[test]
+    fn simple_effects_omits_eye_bitmap_blur_and_additive_glow() {
+        let mut input = sample_input(Tab::Overview, true);
+        input.effects = EffectsMode::Simple;
+        let layout = layout_frame(&input, (1440.0, 900.0));
+        assert!(all_shapes_finite(&layout.shapes));
+
+        let mut shapes = layout.shapes.clone();
+        push_glass_panel(
+            &mut shapes,
+            layout.content_rect,
+            14.0,
+            layout.eye_rect,
+            (1440.0, 900.0),
+            true,
+            EffectsMode::Simple,
+        );
+
+        assert!(!shapes.iter().any(|s| matches!(
+            s,
+            Shape::Image {
+                asset: ImageAsset::EyeBg,
+                ..
+            }
+        )));
+        assert!(!shapes.iter().any(|s| matches!(
+            s,
+            Shape::Image { blur_sigma, .. } if *blur_sigma > 0.0
+        )));
+        assert!(!shapes.iter().any(|s| matches!(
+            s,
+            Shape::Circle { blend: BlendMode::Additive, .. }
+                | Shape::Path { blend: BlendMode::Additive, .. }
+                | Shape::Polyline { blend: BlendMode::Additive, .. }
         )));
     }
 }

@@ -6,6 +6,7 @@
 //! stay single thin lines so the lower range never tangles.
 
 use crate::stats::{EventKind, EventRateSnapshot};
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, Point, Rect, Shape, Stroke,
@@ -202,6 +203,16 @@ impl ChartFrame {
 
 /// Compute shapes and hover readout for the "Events per second" glow-bundle chart.
 pub fn layout_events(data: &EventsData, size: (f32, f32), hover: Option<Point>) -> EventsLayout {
+    layout_events_with_effects(data, size, hover, EffectsMode::Full)
+}
+
+/// Same as [`layout_events`], applying [`EffectsMode`] (fewer fibres, no glow halo, no additive blend in `Simple`).
+pub fn layout_events_with_effects(
+    data: &EventsData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    effects: EffectsMode,
+) -> EventsLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     if w < 24.0 || h < 24.0 {
         return EventsLayout {
@@ -224,7 +235,7 @@ pub fn layout_events(data: &EventsData, size: (f32, f32), hover: Option<Point>) 
     push_header(&mut shapes, data, &frame);
     push_axes(&mut shapes, &frame);
     push_lost_bands(&mut shapes, &data.lost_per_sec, &frame);
-    push_series(&mut shapes, &data.series, &frame);
+    push_series(&mut shapes, &data.series, &frame, effects);
     push_marks(&mut shapes, &data.marks, &frame);
     if frame.show_legend {
         push_legend(&mut shapes, &data.series, &frame);
@@ -417,7 +428,19 @@ fn push_lost_bands(shapes: &mut Vec<Shape>, lost_per_sec: &[u32], f: &ChartFrame
     }
 }
 
-fn push_series(shapes: &mut Vec<Shape>, series: &[EventSeries], f: &ChartFrame) {
+fn push_series(
+    shapes: &mut Vec<Shape>,
+    series: &[EventSeries],
+    f: &ChartFrame,
+    effects: EffectsMode,
+) {
+    let simple = effects.is_simple();
+    let blend = if simple {
+        BlendMode::Normal
+    } else {
+        BlendMode::Additive
+    };
+
     // Draw thin lines first, then glow bundles on top (matters if a backend falls back to Normal).
     let order = series
         .iter()
@@ -437,7 +460,8 @@ fn push_series(shapes: &mut Vec<Shape>, series: &[EventSeries], f: &ChartFrame) 
         let is_bundle = s.bundle_procs > 0;
 
         if is_bundle {
-            let fiber_count = s.bundle_procs * 4;
+            // In Simple mode draw just 2 light spread lines instead of 16..24 additive fibres.
+            let fiber_count = if simple { 2 } else { s.bundle_procs * 4 };
             let denom = (fiber_count - 1).max(1) as f32;
             for p in 0..fiber_count {
                 let lane = p as f32 / denom - 0.5;
@@ -459,14 +483,18 @@ fn push_series(shapes: &mut Vec<Shape>, series: &[EventSeries], f: &ChartFrame) 
                     .collect();
 
                 if let Some((start, segments)) = catmull_rom_to_path(&pts, f.y0, f.y1) {
-                    let alpha = 0.075 + if p % 4 == 0 { 0.06 } else { 0.0 };
+                    let alpha = if simple {
+                        0.22
+                    } else {
+                        0.075 + if p % 4 == 0 { 0.06 } else { 0.0 }
+                    };
                     shapes.push(Shape::Path {
                         start,
                         segments,
                         closed: false,
                         fill: None,
                         stroke: Some(Stroke::solid(s.color.with_alpha(alpha), 0.85)),
-                        blend: BlendMode::Additive,
+                        blend,
                     });
                 }
             }
@@ -481,12 +509,18 @@ fn push_series(shapes: &mut Vec<Shape>, series: &[EventSeries], f: &ChartFrame) 
             .collect();
 
         if let Some((start, segments)) = catmull_rom_to_path(&avg_pts, f.y0, f.y1) {
-            let color = s.color.with_alpha(if is_bundle { 0.68 } else { 0.36 });
+            let alpha = if simple {
+                if is_bundle { 0.86 } else { 0.55 }
+            } else if is_bundle {
+                0.68
+            } else {
+                0.36
+            };
             let stroke = Stroke {
-                brush: Brush::Solid(color),
-                width: if is_bundle { 1.25 } else { 0.95 },
+                brush: Brush::Solid(s.color.with_alpha(alpha)),
+                width: if is_bundle { 1.35 } else { 0.95 },
                 dash: DashKind::Solid,
-                glow_halo: is_bundle,
+                glow_halo: is_bundle && !simple,
             };
             shapes.push(Shape::Path {
                 start,
@@ -494,36 +528,38 @@ fn push_series(shapes: &mut Vec<Shape>, series: &[EventSeries], f: &ChartFrame) 
                 closed: false,
                 fill: None,
                 stroke: Some(stroke),
-                blend: BlendMode::Additive,
+                blend,
             });
         }
 
-        // Radial peak flare when the series spikes to >= 20/s (mockup lines 423–425).
-        if let Some((peak_sec, peak_row)) = s
-            .points
-            .iter()
-            .enumerate()
-            .max_by(|a, b| sanitize_f32(a.1.avg).total_cmp(&sanitize_f32(b.1.avg)))
-        {
-            let peak_avg = sanitize_f32(peak_row.avg);
-            if peak_avg >= 20.0 {
-                let center = Point::new(f.ex(peak_sec), f.ey(peak_avg));
-                let radius = 24.0;
-                shapes.push(Shape::Circle {
-                    center,
-                    radius,
-                    fill: Some(Brush::RadialGradient {
+        // Radial peak flare when the series spikes to >= 20/s (Full mode only).
+        if !simple {
+            if let Some((peak_sec, peak_row)) = s
+                .points
+                .iter()
+                .enumerate()
+                .max_by(|a, b| sanitize_f32(a.1.avg).total_cmp(&sanitize_f32(b.1.avg)))
+            {
+                let peak_avg = sanitize_f32(peak_row.avg);
+                if peak_avg >= 20.0 {
+                    let center = Point::new(f.ex(peak_sec), f.ey(peak_avg));
+                    let radius = 24.0;
+                    shapes.push(Shape::Circle {
                         center,
                         radius,
-                        stops: vec![
-                            GradientStop::new(0.0, Color::rgba8(220, 245, 255, 0.48)),
-                            GradientStop::new(0.45, Color::rgba8(92, 200, 255, 0.16)),
-                            GradientStop::new(1.0, Color::rgba8(92, 200, 255, 0.0)),
-                        ],
-                    }),
-                    stroke: None,
-                    blend: BlendMode::Additive,
-                });
+                        fill: Some(Brush::RadialGradient {
+                            center,
+                            radius,
+                            stops: vec![
+                                GradientStop::new(0.0, Color::rgba8(220, 245, 255, 0.48)),
+                                GradientStop::new(0.45, Color::rgba8(92, 200, 255, 0.16)),
+                                GradientStop::new(1.0, Color::rgba8(92, 200, 255, 0.0)),
+                            ],
+                        }),
+                        stroke: None,
+                        blend: BlendMode::Additive,
+                    });
+                }
             }
         }
     }

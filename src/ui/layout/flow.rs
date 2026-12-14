@@ -6,6 +6,7 @@
 //! - Middle: cubic Bezier links connecting each process card to its destinations (1 glowing line
 //!   for SUS/UNUSUAL, 4 soft strands for normal traffic).
 
+use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, PathSegment, Point, Rect, Shape, Stroke,
@@ -154,6 +155,16 @@ const BLUE: Color = Color::rgb8(92, 200, 255);
 
 /// Compute shapes and hit-test rects for the Overview "Processes → Destinations" flow panel.
 pub fn layout_flow(data: &FlowData, size: (f32, f32), hover: Option<Point>) -> FlowLayout {
+    layout_flow_with_effects(data, size, hover, EffectsMode::Full)
+}
+
+/// Same as [`layout_flow`], applying [`EffectsMode`] (1 strand per normal link and no glow in `Simple`).
+pub fn layout_flow_with_effects(
+    data: &FlowData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    effects: EffectsMode,
+) -> FlowLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     if w < 120.0 || h < 80.0 {
         return FlowLayout {
@@ -203,7 +214,7 @@ pub fn layout_flow(data: &FlowData, size: (f32, f32), hover: Option<Point>) -> F
     });
 
     // Draw curved links first so card borders sit crisply above link endpoints.
-    push_links(&mut shapes, data, &proc_anchors, &dst_anchors, hovered);
+    push_links(&mut shapes, data, &proc_anchors, &dst_anchors, hovered, effects);
 
     for (proc, (_, rect)) in data.processes.iter().zip(process_hits.iter()) {
         let is_hot = hovered == Some(FlowHover::Process(proc.id));
@@ -212,7 +223,7 @@ pub fn layout_flow(data: &FlowData, size: (f32, f32), hover: Option<Point>) -> F
 
     for (dst, (_, rect)) in data.destinations.iter().zip(dest_hits.iter()) {
         let is_hot = hovered == Some(FlowHover::Destination(dst.id));
-        push_dest_card(&mut shapes, dst, *rect, is_hot);
+        push_dest_card(&mut shapes, dst, *rect, is_hot, effects);
     }
 
     FlowLayout {
@@ -312,14 +323,16 @@ fn push_links(
     proc_anchors: &[Point],
     dst_anchors: &[Point],
     hovered: Option<FlowHover>,
+    effects: EffectsMode,
 ) {
+    let simple = effects.is_simple();
     for (j, dst) in data.destinations.iter().enumerate() {
         let Some(&p2) = dst_anchors.get(j) else {
             continue;
         };
         let is_alert = dst.severity != FlowSeverity::Normal;
         let base_col = dst.severity.link_color();
-        let strand_count = if is_alert { 1usize } else { 4usize };
+        let strand_count = if is_alert || simple { 1usize } else { 4usize };
 
         for &proc_idx in &dst.from_processes {
             let (Some(&p1), Some(proc)) = (proc_anchors.get(proc_idx), data.processes.get(proc_idx))
@@ -357,7 +370,7 @@ fn push_links(
                     brush: Brush::Solid(base_col.with_alpha(alpha)),
                     width: if is_alert { 1.6 } else { 1.0 },
                     dash: DashKind::Solid,
-                    glow_halo: is_alert && connected_to_hover,
+                    glow_halo: is_alert && connected_to_hover && !simple,
                 };
                 shapes.push(Shape::Path {
                     start,
@@ -492,12 +505,18 @@ fn push_process_card(shapes: &mut Vec<Shape>, proc: &FlowProcess, r: Rect, is_ho
     }
 }
 
-fn push_dest_card(shapes: &mut Vec<Shape>, dst: &FlowDestination, r: Rect, is_hot: bool) {
+fn push_dest_card(
+    shapes: &mut Vec<Shape>,
+    dst: &FlowDestination,
+    r: Rect,
+    is_hot: bool,
+    effects: EffectsMode,
+) {
     let is_sus = dst.severity == FlowSeverity::Sus;
     let is_un = dst.severity == FlowSeverity::Unusual;
 
-    // Subtle red outer glow on suspicious destination cards (matches CSS `.dst.sus`).
-    if is_sus {
+    // Subtle red outer glow on suspicious destination cards (Full mode only).
+    if is_sus && !effects.is_simple() {
         shapes.push(Shape::RoundRect {
             x: r.x - 1.5,
             y: r.y - 1.5,
