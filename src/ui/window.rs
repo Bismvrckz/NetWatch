@@ -39,7 +39,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    AppendMenuW, BringWindowToTop, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW,
     DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA,
     GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW,
     HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON,
@@ -74,8 +75,8 @@ use crate::ui::anim::{
     DUR_MODAL_MS, DUR_SEGMENT_MS, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS, DUR_TOGGLE_MS, FramePacing,
     SEG_CONN_DIR, SEG_CONN_MODE, SEG_LOG_RANGE, SEG_PROCS_SORT, SEG_SET_EFFECTS, SEG_SET_KEEP_LOG,
     SEG_SET_LANG, SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST, TOGGLE_NOTIFY_LOST,
-    TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_QUIET_HOURS, TOGGLE_START_WITH_WINDOWS,
-    TOGGLE_WFP_AUDIT, choose_frame_pacing,
+    TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_OPEN_DASHBOARD_ON_START, TOGGLE_QUIET_HOURS,
+    TOGGLE_START_WITH_WINDOWS, TOGGLE_WFP_AUDIT, choose_frame_pacing,
 };
 use crate::ui::d2d::{D2dRenderer, ScrollingStripParams};
 use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
@@ -741,6 +742,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_FRAMECHANGED,
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
 
         // Display-driven message loop (U2b):
         // - When nothing is animating (`FramePacing::Idle`), block inside `GetMessageW` (~0% CPU).
@@ -2756,6 +2758,13 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
             push_settings_to_core(hwnd, state);
             request_repaint(hwnd);
         }
+        SettingsHit::ToggleOpenDashboardOnStart => {
+            let old = state.settings.open_dashboard_on_start;
+            state.settings.open_dashboard_on_start = !old;
+            trigger_toggle_anim(hwnd, state, TOGGLE_OPEN_DASHBOARD_ON_START, old, !old);
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
         SettingsHit::Slider(kind) => {
             apply_slider_drag(hwnd, state, kind, pt.x);
             push_settings_to_core(hwnd, state);
@@ -3157,6 +3166,7 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
             } else {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
     }

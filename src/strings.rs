@@ -338,6 +338,7 @@ define_strings! {
     ThemeModeLightLabel => ("Theme: Light", "Tema: Terang"),
     ThemeModeDarkLabel => ("Theme: Dark", "Tema: Gelap"),
     SetStartWithWindows => ("Start with Windows", "Mulai bersama Windows"),
+    SetOpenDashboardOnStart => ("Open dashboard on start", "Buka dashboard saat mulai"),
     SetCloseBehavior => ("Close button behavior", "Perilaku tombol tutup"),
     SetCloseBehaviorVal => ("Exits UI (frees GPU RAM)", "Tutup UI (bebaskan RAM GPU)"),
     SetSusScore => ("Suspicious from score", "Mencurigakan mulai skor"),

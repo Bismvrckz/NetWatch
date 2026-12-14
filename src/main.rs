@@ -8,7 +8,7 @@ use netwatch::ui::app::run_ui_process;
 
 fn main() -> Result<()> {
     match parse_launch_mode(std::env::args()) {
-        LaunchMode::Core => run_core_process(),
+        LaunchMode::Core { autostart } => run_core_process(autostart),
         LaunchMode::Ui => run_ui_process(),
     }
 }

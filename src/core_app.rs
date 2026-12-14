@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use crossbeam_channel::unbounded;
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
 
@@ -26,32 +28,71 @@ use crate::capture::wfp::{
     enable_wfp_audit, query_wfp_audit_state, start_wfp_subscription, AuditPolState,
 };
 use crate::classify::Classifier;
+use crate::cli::should_open_dashboard_on_start;
 use crate::config::{load_rules, load_settings, load_whitelist, AppPaths};
-use crate::core_ipc::{spawn_ipc_thread, IpcThreadContext, WfpController};
+use crate::core_ipc::{spawn_ipc_thread, IpcControl, IpcThreadContext, WfpController};
 use crate::ipc::pipe::PipeServer;
 use crate::ipc::protocol::init_process_epoch;
 use crate::logger::{load_state, JsonlLogger};
 use crate::model::ConnEvent;
 use crate::strings::{StrKey, t};
-use crate::tray_host::{notify_existing_core_instance, run_tray_host, TrayHostContext};
+use crate::tray_host::{
+    existing_core_window_present, notify_existing_core_instance, run_tray_host, TrayHostContext,
+};
 
-/// Titik masuk utama untuk proses **core** NetWatch.
-pub fn run_core_process() -> Result<()> {
-    // 1. Single-instance guard memakai named mutex.
-    let mutex_handle = unsafe {
+/// Coba ambil single-instance mutex `Global\NetWatchSingleInstance`.
+///
+/// Mengembalikan:
+/// - `Ok(Some(handle))` jika belum ada proses core berjalan (proses ini menjadi core aktif).
+/// - `Ok(None)` jika core sudah berjalan; bila bukan `--autostart`, proses ini mengirim pesan
+///   terdaftar ke jendela tray core agar dashboard dibuka/difokuskan lalu keluar bersih.
+fn try_acquire_single_instance(autostart: bool) -> Result<Option<HANDLE>> {
+    match unsafe {
         CreateMutexW(
             None,
             false,
             windows::core::w!("Global\\NetWatchSingleInstance"),
-        )?
-    };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        notify_existing_core_instance();
-        unsafe {
-            let _ = CloseHandle(mutex_handle);
+        )
+    } {
+        Ok(handle) => {
+            if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+                if !autostart {
+                    notify_existing_core_instance();
+                }
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                return Ok(None);
+            }
+            Ok(Some(handle))
         }
-        return Ok(());
+        Err(err) if err.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+            // Saat proses core berjalan elevated (High integrity) dan peluncuran kedua dijalankan
+            // non-elevated (Medium integrity), `CreateMutexW` pada mutex `Global\` milik core akan
+            // gagal dengan `ERROR_ACCESS_DENIED` alih-alih `ERROR_ALREADY_EXISTS`.
+            // Cari jendela tray core lalu kirim pesan terdaftar (diizinkan lewat UIPI).
+            if autostart {
+                if existing_core_window_present() {
+                    return Ok(None);
+                }
+            } else if notify_existing_core_instance() {
+                return Ok(None);
+            }
+            Err(err.into())
+        }
+        Err(err) => Err(err.into()),
     }
+}
+
+/// Titik masuk utama untuk proses **core** NetWatch.
+///
+/// Jika `autostart` bernilai `true` (`--autostart`), core selalu mulai diam di tray tanpa
+/// membuka jendela dashboard meskipun `settings.open_dashboard_on_start` aktif.
+pub fn run_core_process(autostart: bool) -> Result<()> {
+    // 1. Single-instance guard memakai named mutex.
+    let Some(mutex_handle) = try_acquire_single_instance(autostart)? else {
+        return Ok(());
+    };
 
     let core_start = Instant::now();
     init_process_epoch(core_start);
@@ -59,6 +100,7 @@ pub fn run_core_process() -> Result<()> {
     // 2. Muat konfigurasi, aturan, whitelist, dan state tersimpan.
     let paths = AppPaths::init()?;
     let settings = load_settings(&paths.settings_path);
+    let open_dashboard_on_start = settings.open_dashboard_on_start;
     let mut rules = load_rules(&paths.rules_path);
     rules.suspicious_threshold = settings.suspicious_threshold;
     rules.unusual_threshold = settings.unusual_threshold;
@@ -200,6 +242,12 @@ pub fn run_core_process() -> Result<()> {
             core_start,
         },
     )?;
+
+    // Saat user menjalankan `netwatch.exe` manual (bukan `--autostart`) dan opsi
+    // `open_dashboard_on_start` aktif, langsung buka dashboard lewat jalur yang sama dengan "Open" tray.
+    if should_open_dashboard_on_start(autostart, open_dashboard_on_start) {
+        let _ = ipc_runtime.ctrl_tx.send(IpcControl::OpenOrFocusUi);
+    }
 
     // 10. Jalankan tray host (jendela tersembunyi) di main thread sampai user klik Keluar.
     let tray_res = run_tray_host(TrayHostContext {

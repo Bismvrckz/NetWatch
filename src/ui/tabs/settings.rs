@@ -13,8 +13,8 @@ use crate::strings::{StrKey, t};
 use crate::ui::anim::{
     AnimBank, HOVER_DOMAIN_SETTINGS, SEG_SET_EFFECTS, SEG_SET_KEEP_LOG, SEG_SET_LANG,
     SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST, TOGGLE_NOTIFY_LOST,
-    TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_QUIET_HOURS, TOGGLE_START_WITH_WINDOWS,
-    TOGGLE_WFP_AUDIT, hover_id,
+    TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_OPEN_DASHBOARD_ON_START,
+    TOGGLE_QUIET_HOURS, TOGGLE_START_WITH_WINDOWS, TOGGLE_WFP_AUDIT, hover_id,
 };
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
@@ -50,6 +50,7 @@ pub enum SettingsHit {
     Language(LanguageSetting),
     Theme(ThemeSetting),
     ToggleStartWithWindows,
+    ToggleOpenDashboardOnStart,
     Slider(SliderKind),
     ToggleFlagNewDest,
     EditRulesToml,
@@ -154,6 +155,7 @@ pub fn settings_hit_hover_id(hit: SettingsHit) -> Option<u64> {
         SettingsHit::Effects(DashboardEffects::Simple) => 25,
         SettingsHit::OpenLogFolder => 26,
         SettingsHit::ResetLearnedState => 27,
+        SettingsHit::ToggleOpenDashboardOnStart => 28,
         SettingsHit::RemoveTrustedProcess(i) => 100 + (i as u32),
         SettingsHit::RemoveTrustedDestination(i) => 200 + (i as u32),
         SettingsHit::Scrollbar => return None,
@@ -210,7 +212,7 @@ pub fn layout_settings_tab_animated(
     let is_single_column = body_viewport_rect.w < SETTINGS_SINGLE_COL_VIEWPORT_W;
 
     // Individual card heights
-    let general_h = 192.0_f32;
+    let general_h = 206.0_f32;
     let detection_h = 192.0_f32;
     let trusted_rows = match input.state.trusted_tab {
         TrustedSubTab::Processes => input.whitelist.processes.len(),
@@ -516,13 +518,13 @@ fn push_card_general(
     push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsGeneral), c);
 
     let mut y = card.y + 34.0;
-    let row_h = 34.0;
+    let row_h = 32.0;
 
     // 1. Language: English / Bahasa Indonesia (keep native language names always)
     push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetLanguage), c);
     let lang_widths = [58.0_f32, 110.0];
     let lang_w = lang_widths.iter().sum::<f32>() + 6.0;
-    let lang_outer = Rect::new(x + w - lang_w, y + 3.0, lang_w, 27.0);
+    let lang_outer = Rect::new(x + w - lang_w, y + 2.5, lang_w, 27.0);
     let lang_active = usize::from(settings.language == LanguageSetting::Id);
     let lang_hits = [
         SettingsHit::Language(LanguageSetting::En),
@@ -560,7 +562,7 @@ fn push_card_general(
         (approx_text_w(theme_labels[2], 11.0) + 18.0).max(44.0),
     ];
     let theme_w = theme_widths.iter().sum::<f32>() + 6.0;
-    let theme_outer = Rect::new(x + w - theme_w, y + 3.0, theme_w, 27.0);
+    let theme_outer = Rect::new(x + w - theme_w, y + 2.5, theme_w, 27.0);
     let theme_active = match settings.theme {
         ThemeSetting::System => 0,
         ThemeSetting::Light => 1,
@@ -616,7 +618,32 @@ fn push_card_general(
     }
     y += row_h;
 
-    // 4. Close button behavior (info only — Option C exits UI to free GPU RAM)
+    // 4. Open dashboard on start (manual launch opens UI; `--autostart` always stays in tray)
+    push_card_row_label_and_divider(
+        shapes,
+        x,
+        y,
+        w,
+        row_h,
+        t(lang, StrKey::SetOpenDashboardOnStart),
+        c,
+    );
+    let od_r = Rect::new(x + w - 34.0, y + (row_h - 19.0) * 0.5, 34.0, 19.0);
+    let od_on_t = anim.map_or(if settings.open_dashboard_on_start { 1.0 } else { 0.0 }, |a| {
+        a.toggle_t(TOGGLE_OPEN_DASHBOARD_ON_START, settings.open_dashboard_on_start)
+    });
+    let od_ht = settings_hover_t(
+        anim,
+        SettingsHit::ToggleOpenDashboardOnStart,
+        hover.is_some_and(|pt| od_r.contains(pt)),
+    );
+    push_toggle_switch_anim(shapes, od_r, od_on_t, od_ht, c);
+    if visible_in_vp(od_r, vp) {
+        hit_targets.push((SettingsHit::ToggleOpenDashboardOnStart, od_r));
+    }
+    y += row_h;
+
+    // 5. Close button behavior (info only — Option C exits UI to free GPU RAM)
     push_kv_row(
         shapes,
         x,
@@ -1370,6 +1397,13 @@ mod tests {
         assert!(layout.sus_slider_rect.w >= 90.0);
         assert!(layout.unusual_slider_rect.w >= 90.0);
 
+        assert!(
+            layout
+                .hit_targets
+                .iter()
+                .any(|(h, _)| *h == SettingsHit::ToggleOpenDashboardOnStart),
+            "General card must expose ToggleOpenDashboardOnStart hit target"
+        );
         for &(hit, rect) in &layout.hit_targets {
             assert_eq!(hit_test_settings(&layout, rect.center()), Some(hit));
         }
