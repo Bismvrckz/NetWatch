@@ -1,6 +1,9 @@
 pub mod app;
 pub mod d2d;
+pub mod data_source;
 pub mod layout;
+pub mod overview;
+pub mod panels;
 pub mod shapes;
 pub mod theme;
 pub mod tray;

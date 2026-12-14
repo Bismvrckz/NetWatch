@@ -388,17 +388,106 @@ fn resolve_hover(
     (None, None, Some(beam.alert.id), Some(card))
 }
 
+/// Estimate the bounding box of a beam's 3-line endpoint label so the hover card never covers it.
+fn beam_label_bounds(beam: &ComputedBeam<'_>, f: &BeamsFrame) -> Rect {
+    let a = beam.alert;
+    let short_proc = a.process.split(' ').next().unwrap_or(&a.process);
+    let suffix = if a.conns == 1 { "" } else { "S" };
+    let meta_len = short_proc.len() + 14 + suffix.len();
+    let label_w = ((a.dest.len() as f32) * 6.4)
+        .max((meta_len as f32) * 5.0)
+        .clamp(92.0, 215.0);
+
+    let place_left = beam.x > f.w * 0.55;
+    let lx = if place_left {
+        (beam.x - 12.0 - label_w).max(4.0)
+    } else {
+        beam.x + 12.0
+    };
+    // 3 lines span from `y_end - 18` (top of dest text) to `y_end + 20` (bottom of time label).
+    Rect::new(lx, beam.y_end - 18.0, label_w, 40.0)
+}
+
+fn rects_overlap_area(a: Rect, b: Rect) -> f32 {
+    let x_overlap = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let y_overlap = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    if x_overlap > 0.0 && y_overlap > 0.0 {
+        x_overlap * y_overlap
+    } else {
+        0.0
+    }
+}
+
 fn build_hover_card(beam: &ComputedBeam<'_>, f: &BeamsFrame) -> BeamHoverCard {
     let a = beam.alert;
-    let card_w = 262.0;
+    let card_w = 262.0_f32.min((f.w - 16.0).max(160.0));
     let card_h = 132.0 + (a.details.len() as f32) * 24.0;
-    let cx = if beam.x > f.w * 0.55 {
-        (beam.x - card_w - 22.0).max(8.0)
-    } else {
-        (beam.x + 40.0).min((f.w - card_w - 8.0).max(8.0))
-    };
-    let max_cy = (f.h - card_h - 12.0).max(40.0);
-    let cy = (beam.y_end - 120.0).clamp(40.0, max_cy);
+
+    let min_x = 8.0_f32;
+    let max_x = (f.w - card_w - 8.0).max(min_x);
+    let min_y = 36.0_f32;
+    let max_y = (f.h - card_h - 10.0).max(min_y);
+
+    let label_rect = beam_label_bounds(beam, f);
+    let tip_rect = Rect::new(beam.x - 14.0, beam.y_end - 14.0, 28.0, 28.0);
+    let gap = 12.0;
+
+    // Candidate positions in preference order: right & up first, then up, right of label,
+    // left & up, right & down, left & down. Every candidate is clamped strictly inside the panel.
+    let candidates = [
+        // 1. Right of beam, above label (preferred right/up)
+        (beam.x + 20.0, label_rect.y - card_h - gap),
+        // 2. Right of beam's label, slightly up
+        (
+            label_rect.x + label_rect.w + gap,
+            beam.y_end - card_h * 0.65,
+        ),
+        // 3. Left of beam, above label
+        (beam.x - card_w - 20.0, label_rect.y - card_h - gap),
+        // 4. Directly above label (aligned right-ish if beam is left, left-ish if beam is right)
+        (
+            if beam.x > f.w * 0.55 {
+                beam.x - card_w - 16.0
+            } else {
+                beam.x + 16.0
+            },
+            label_rect.y - card_h - gap,
+        ),
+        // 5. Left of label, slightly up
+        (label_rect.x - card_w - gap, beam.y_end - card_h * 0.65),
+        // 6. Right of beam, below label (for beams near the very top of the risk ruler)
+        (beam.x + 20.0, label_rect.y + label_rect.h + gap),
+        // 7. Left of beam, below label
+        (beam.x - card_w - 20.0, label_rect.y + label_rect.h + gap),
+    ];
+
+    let mut chosen = Rect::new(
+        (beam.x + 20.0).clamp(min_x, max_x),
+        (label_rect.y - card_h - gap).clamp(min_y, max_y),
+        card_w,
+        card_h,
+    );
+    let mut best_penalty = f32::INFINITY;
+
+    for (raw_x, raw_y) in candidates {
+        let cand = Rect::new(
+            raw_x.clamp(min_x, max_x),
+            raw_y.clamp(min_y, max_y),
+            card_w,
+            card_h,
+        );
+        let label_overlap = rects_overlap_area(cand, label_rect);
+        let tip_overlap = rects_overlap_area(cand, tip_rect);
+        let penalty = label_overlap * 10.0 + tip_overlap * 4.0;
+        if penalty == 0.0 {
+            chosen = cand;
+            break;
+        }
+        if penalty < best_penalty {
+            best_penalty = penalty;
+            chosen = cand;
+        }
+    }
 
     BeamHoverCard {
         alert_id: a.id,
@@ -410,7 +499,7 @@ fn build_hover_card(beam: &ComputedBeam<'_>, f: &BeamsFrame) -> BeamHoverCard {
         rows: a.details.clone(),
         risk: a.risk,
         high_risk: a.risk >= 60,
-        card_rect: Rect::new(cx, cy, card_w, card_h),
+        card_rect: chosen,
     }
 }
 
@@ -1046,6 +1135,134 @@ mod tests {
         assert_eq!(glows.len(), 2);
         assert!(glows[0] > 0.8, "hovered beam should stay bright");
         assert!(glows[1] < 0.4, "other beam should be dimmed");
+    }
+
+    #[test]
+    fn hover_card_never_covers_hovered_beam_label_and_clamps_inside_panel() {
+        let alerts = vec![
+            AlertBeam {
+                id: 1,
+                minute: 6.0,
+                verdict: BeamVerdict::New,
+                process: "Code.exe".into(),
+                conns: 2,
+                risk: 12,
+                dest: "marketplace.example.org".into(),
+                port: 443,
+                time_label: "13:08:40".into(),
+                inbound: false,
+                details: vec![
+                    ("Signer".into(), "Microsoft Corporation".into()),
+                    ("First seen".into(), "now".into()),
+                    ("Received".into(), "18 KB".into()),
+                ],
+            },
+            AlertBeam {
+                id: 2,
+                minute: 12.0,
+                verdict: BeamVerdict::Sus,
+                process: "updater_x.exe".into(),
+                conns: 1,
+                risk: 87,
+                dest: "203.0.113.77".into(),
+                port: 4444,
+                time_label: "13:14:11".into(),
+                inbound: false,
+                details: vec![
+                    ("Signer".into(), "none".into()),
+                    ("File location".into(), "%TEMP%".into()),
+                    ("Sent (1 min)".into(), "12.4 KB".into()),
+                ],
+            },
+            AlertBeam {
+                id: 5,
+                minute: 41.0,
+                verdict: BeamVerdict::Sus,
+                process: "svchost.exe · RemoteRegistry".into(),
+                conns: 14,
+                risk: 72,
+                dest: "198.51.100.9".into(),
+                port: 445,
+                time_label: "13:43:58".into(),
+                inbound: true,
+                details: vec![
+                    ("Direction".into(), "inbound".into()),
+                    ("Service".into(), "RemoteRegistry".into()),
+                    ("Attempts".into(), "14".into()),
+                ],
+            },
+            AlertBeam {
+                id: 6,
+                minute: 50.0,
+                verdict: BeamVerdict::Unusual,
+                process: "node.exe".into(),
+                conns: 40,
+                risk: 35,
+                dest: "198.51.100.200".into(),
+                port: 9999,
+                time_label: "13:52:40".into(),
+                inbound: false,
+                details: vec![
+                    ("Signer".into(), "OpenJS Foundation".into()),
+                    ("Protocol".into(), "UDP".into()),
+                    ("Sent".into(), "640 KB".into()),
+                ],
+            },
+            AlertBeam {
+                id: 7,
+                minute: 55.0,
+                verdict: BeamVerdict::New,
+                process: "steam.exe".into(),
+                conns: 4,
+                risk: 9,
+                dest: "cdn.example.org".into(),
+                port: 443,
+                time_label: "13:57:13".into(),
+                inbound: false,
+                details: vec![
+                    ("Signer".into(), "Valve Corp.".into()),
+                    ("First seen".into(), "now".into()),
+                    ("Received".into(), "92 KB".into()),
+                ],
+            },
+        ];
+        let data = BeamsData {
+            strands: Vec::new(),
+            alerts,
+        };
+        let (w, h) = (526.0, 756.0);
+        let frame = BeamsFrame::new(&data, w, h).expect("frame");
+        let base = layout_beams(&data, (w, h), None);
+
+        for (hit, alert) in base.beam_hits.iter().zip(data.alerts.iter()) {
+            let probe = Point::new(hit.axis_x, (hit.start_y + hit.end_y) * 0.5);
+            let hovered = layout_beams(&data, (w, h), Some(probe));
+            let card = hovered.hover_card.expect("card present");
+            let r = card.card_rect;
+
+            // Clamped strictly inside panel bounds.
+            assert!(r.x >= 0.0 && r.x + r.w <= w, "card x out of panel for id={}", alert.id);
+            assert!(r.y >= 0.0 && r.y + r.h <= h, "card y out of panel for id={}", alert.id);
+
+            // Zero overlap with the hovered beam's label bounding box.
+            let computed = ComputedBeam {
+                alert,
+                x: hit.axis_x,
+                y0: hit.start_y,
+                y_end: hit.end_y,
+                fibre_count: hit.fibre_count,
+                half_width: 10.0,
+            };
+            let label = beam_label_bounds(&computed, &frame);
+            assert_eq!(
+                rects_overlap_area(r, label),
+                0.0,
+                "hover card {:?} overlaps label {:?} for alert id={}",
+                r,
+                label,
+                alert.id
+            );
+        }
     }
 
     #[test]

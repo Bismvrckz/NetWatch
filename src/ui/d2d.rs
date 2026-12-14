@@ -18,6 +18,7 @@
 //!   recreating the device-independent factories.
 
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
@@ -27,22 +28,27 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_PRIMITIVE_BLEND_ADD,
-    D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+    D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
+    D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS_NONE,
+    D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
+    D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1Brush, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1, ID2D1HwndRenderTarget,
-    ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1Bitmap, ID2D1Brush, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory, ID2D1Factory1,
+    ID2D1Geometry, ID2D1HwndRenderTarget, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -55,7 +61,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
-    IWICBitmapFrameEncode, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapEncoderNoCache,
+    IWICBitmapFrameEncode, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone,
+    WICBitmapEncoderNoCache, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::System::Com::StructuredStorage::IPropertyBag2;
 use windows::Win32::System::Com::{
@@ -66,9 +73,28 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 use crate::ui::shapes::{
-    BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, PathSegment, Point, Shape, Stroke,
-    TextAlign,
+    BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, ImageAsset, PathSegment, Point,
+    Rect, Shape, Stroke, TextAlign,
 };
+
+/// Embedded mockup PNG assets, decoded lazily via WIC inside the UI process only.
+const LOGO_PNG_BYTES: &[u8] = include_bytes!("../../design/mockup/logo.png");
+const EYE_BG_PNG_BYTES: &[u8] = include_bytes!("../../design/mockup/eye-bg.png");
+
+/// CPU-side decoded premultiplied BGRA bitmap kept in `DeviceIndependent` so GPU target
+/// recreation (`D2DERR_RECREATE_TARGET`) can re-upload bitmaps without re-decoding PNGs.
+#[derive(Clone)]
+struct DecodedImage {
+    width: u32,
+    height: u32,
+    pbgra: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ImageKey {
+    asset: ImageAsset,
+    dark_theme: bool,
+}
 
 /// Default dark background color (`#0b1016`, matching `--bg` in `design/mockup/index.html`).
 pub const DEFAULT_CLEAR_COLOR: Color = Color::rgb8(11, 16, 22);
@@ -140,6 +166,8 @@ struct DeviceIndependent {
     stroke_solid: ID2D1StrokeStyle,
     stroke_grid: ID2D1StrokeStyle,
     stroke_mark: ID2D1StrokeStyle,
+    /// Lazily decoded & color-tinted PNG assets (decoded via WIC only if `Shape::Image` is drawn).
+    decoded_images: HashMap<ImageKey, DecodedImage>,
 }
 
 impl DeviceIndependent {
@@ -191,8 +219,22 @@ impl DeviceIndependent {
                 stroke_solid,
                 stroke_grid,
                 stroke_mark,
+                decoded_images: HashMap::new(),
             })
         }
+    }
+
+    fn decoded_image(&mut self, key: ImageKey) -> Option<&DecodedImage> {
+        if !self.decoded_images.contains_key(&key) {
+            let png = match key.asset {
+                ImageAsset::Logo => LOGO_PNG_BYTES,
+                ImageAsset::EyeBg => EYE_BG_PNG_BYTES,
+            };
+            let mut decoded = decode_png_wic(png).ok()?;
+            tint_pbgra(&mut decoded.pbgra, key.asset, key.dark_theme);
+            self.decoded_images.insert(key, decoded);
+        }
+        self.decoded_images.get(&key)
     }
 
     fn stroke_style(&self, dash: DashKind) -> &ID2D1StrokeStyle {
@@ -273,12 +315,14 @@ fn create_text_format(
 /// Resources tied to one `ID2D1RenderTarget` (either an HWND target or an offscreen WIC bitmap).
 struct TargetResources {
     rt: ID2D1RenderTarget,
-    /// `ID2D1DeviceContext` (Direct2D 1.1+) enables `D2D1_PRIMITIVE_BLEND_ADD` for additive glow.
-    /// If unavailable on an older driver, we gracefully fall back to normal alpha blending.
+    /// `ID2D1DeviceContext` (Direct2D 1.1+) enables `D2D1_PRIMITIVE_BLEND_ADD` for additive glow
+    /// and `CLSID_D2D1GaussianBlur` effects for frosted glass panels over the background eye.
     dc: Option<ID2D1DeviceContext>,
+    blur_effect: Option<ID2D1Effect>,
     solid: ID2D1SolidColorBrush,
     linear_cache: HashMap<Vec<StopKey>, ID2D1LinearGradientBrush>,
     radial_cache: HashMap<Vec<StopKey>, ID2D1RadialGradientBrush>,
+    bitmap_cache: HashMap<ImageKey, ID2D1Bitmap>,
 }
 
 impl TargetResources {
@@ -288,6 +332,17 @@ impl TargetResources {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
             let dc = rt.cast::<ID2D1DeviceContext>().ok();
+            let blur_effect = dc.as_ref().and_then(|ctx| {
+                let eff = ctx.CreateEffect(&CLSID_D2D1GaussianBlur).ok()?;
+                // 0 = D2D1_BORDER_MODE_SOFT so the blurred eye fades softly without hard edges.
+                let border_mode = 0u32.to_le_bytes();
+                let _ = eff.SetValue(
+                    D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+                    D2D1_PROPERTY_TYPE_ENUM,
+                    &border_mode,
+                );
+                Some(eff)
+            });
             let white = D2D1_COLOR_F {
                 r: 1.0,
                 g: 1.0,
@@ -301,11 +356,45 @@ impl TargetResources {
             Ok(Self {
                 rt,
                 dc,
+                blur_effect,
                 solid,
                 linear_cache: HashMap::new(),
                 radial_cache: HashMap::new(),
+                bitmap_cache: HashMap::new(),
             })
         }
+    }
+
+    /// Return a cached `ID2D1Bitmap` uploaded to this render target, decoding via WIC on first use.
+    fn resolve_bitmap(
+        &mut self,
+        indep: &mut DeviceIndependent,
+        key: ImageKey,
+    ) -> Option<ID2D1Bitmap> {
+        if let Some(existing) = self.bitmap_cache.get(&key) {
+            return Some(existing.clone());
+        }
+        let img = indep.decoded_image(key)?;
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let size = D2D_SIZE_U {
+            width: img.width,
+            height: img.height,
+        };
+        let pitch = img.width.saturating_mul(4);
+        let bmp = unsafe {
+            self.rt
+                .CreateBitmap(size, Some(img.pbgra.as_ptr().cast()), pitch, &props)
+                .ok()?
+        };
+        self.bitmap_cache.insert(key, bmp.clone());
+        Some(bmp)
     }
 
     /// Resolve a portable [`Brush`] into a Direct2D `ID2D1Brush`, reusing cached brushes where possible.
@@ -852,12 +941,19 @@ fn draw_frame(
         res.rt.Clear(Some(&to_d2d_color(clear_color)));
 
         let mut current_blend = BlendMode::Normal;
+        let mut clip_depth = 0usize;
         if let Some(ctx) = &res.dc {
             ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
 
         for shape in shapes {
-            draw_shape(indep, res, scratch, shape, &mut current_blend);
+            draw_shape(indep, res, scratch, shape, &mut current_blend, &mut clip_depth);
+        }
+
+        // Balance any unclosed clip layers before EndDraw so the target never faults.
+        while clip_depth > 0 {
+            res.rt.PopLayer();
+            clip_depth -= 1;
         }
 
         // Always restore SOURCE_OVER before EndDraw so the target stays in a clean state.
@@ -891,6 +987,7 @@ fn draw_shape(
     scratch: &mut DrawScratch,
     shape: &Shape,
     current_blend: &mut BlendMode,
+    clip_depth: &mut usize,
 ) {
     match shape {
         Shape::Line {
@@ -1079,6 +1176,323 @@ fn draw_shape(
             set_blend(res, BlendMode::Normal, current_blend);
             draw_text(indep, res, &mut scratch.utf16, *pos, text, *size, *weight, *color, *align);
         }
+        Shape::Image {
+            asset,
+            rect,
+            opacity,
+            dark_theme,
+            blur_sigma,
+        } => {
+            if rect.w <= 0.0 || rect.h <= 0.0 || *opacity <= 0.0 {
+                return;
+            }
+            set_blend(res, BlendMode::Normal, current_blend);
+            let key = ImageKey {
+                asset: *asset,
+                dark_theme: *dark_theme,
+            };
+            draw_image(indep, res, key, *rect, *opacity, *blur_sigma);
+        }
+        Shape::PushClipRoundRect { rect, radius } => {
+            if rect.w <= 0.0 || rect.h <= 0.0 {
+                return;
+            }
+            if push_round_rect_clip(&indep.d2d_factory, &res.rt, *rect, *radius) {
+                *clip_depth += 1;
+            }
+        }
+        Shape::PopClip => {
+            if *clip_depth > 0 {
+                unsafe {
+                    res.rt.PopLayer();
+                }
+                *clip_depth -= 1;
+            }
+        }
+    }
+}
+
+/// Decode an embedded PNG byte slice into 32bpp premultiplied BGRA via WIC.
+fn decode_png_wic(bytes: &[u8]) -> Result<DecodedImage> {
+    let _com = ScopedCom::init()?;
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .context("CoCreateInstance(CLSID_WICImagingFactory) failed")?;
+        let stream = wic.CreateStream().context("WIC CreateStream failed")?;
+        stream
+            .InitializeFromMemory(bytes)
+            .context("WIC InitializeFromMemory failed")?;
+        let decoder = wic
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .context("WIC CreateDecoderFromStream failed")?;
+        let frame = decoder.GetFrame(0).context("WIC GetFrame(0) failed")?;
+
+        let mut width = 0u32;
+        let mut height = 0u32;
+        frame
+            .GetSize(&mut width, &mut height)
+            .context("WIC GetSize failed")?;
+        if width == 0 || height == 0 {
+            return Err(anyhow!("WIC decoded zero-sized image"));
+        }
+
+        let converter = wic
+            .CreateFormatConverter()
+            .context("WIC CreateFormatConverter failed")?;
+        converter
+            .Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )
+            .context("WIC FormatConverter::Initialize failed")?;
+
+        let stride = width.saturating_mul(4);
+        let mut pbgra = vec![0u8; stride.saturating_mul(height) as usize];
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut pbgra)
+            .context("WIC CopyPixels failed")?;
+
+        Ok(DecodedImage {
+            width,
+            height,
+            pbgra,
+        })
+    }
+}
+
+/// Apply the exact CSS color filter chain from `design/mockup/index.html` to a PBGRA buffer:
+/// - Dark `Logo`: `invert(1)` (black eye lines → crisp white, red star → glowing cyan)
+/// - Dark `EyeBg`: `invert(1) sepia(1) hue-rotate(160deg) saturate(3) brightness(1.1)`
+/// - Light `Logo`: original dark line art + red star (already crisp on light backgrounds)
+/// - Light `EyeBg`: soft slate-blue tint so frosted white panels stay airy and readable.
+fn tint_pbgra(pbgra: &mut [u8], asset: ImageAsset, dark_theme: bool) {
+    if asset == ImageAsset::Logo && !dark_theme {
+        return;
+    }
+
+    // Precomputed constants for W3C CSS `hue-rotate(160deg)`.
+    let rad = 160.0_f32.to_radians();
+    let (s, c) = rad.sin_cos();
+    let hr00 = 0.213 + 0.787 * c - 0.213 * s;
+    let hr01 = 0.715 - 0.715 * c - 0.715 * s;
+    let hr02 = 0.072 - 0.072 * c + 0.928 * s;
+    let hr10 = 0.213 - 0.213 * c + 0.143 * s;
+    let hr11 = 0.715 + 0.285 * c + 0.140 * s;
+    let hr12 = 0.072 - 0.072 * c - 0.283 * s;
+    let hr20 = 0.213 - 0.213 * c - 0.787 * s;
+    let hr21 = 0.715 - 0.715 * c + 0.715 * s;
+    let hr22 = 0.072 + 0.928 * c + 0.072 * s;
+
+    // W3C CSS `saturate(3.0)`.
+    const SAT: f32 = 3.0;
+    const S00: f32 = 0.213 + 0.787 * SAT;
+    const S01: f32 = 0.715 - 0.715 * SAT;
+    const S02: f32 = 0.072 - 0.072 * SAT;
+    const S10: f32 = 0.213 - 0.213 * SAT;
+    const S11: f32 = 0.715 + 0.285 * SAT;
+    const S12: f32 = 0.072 - 0.072 * SAT;
+    const S20: f32 = 0.213 - 0.213 * SAT;
+    const S21: f32 = 0.715 - 0.715 * SAT;
+    const S22: f32 = 0.072 + 0.928 * SAT;
+
+    for px in pbgra.chunks_exact_mut(4) {
+        let a_u8 = px[3];
+        if a_u8 == 0 {
+            continue;
+        }
+        let a = a_u8 as f32 / 255.0;
+        // Un-premultiply before color matrix ops.
+        let mut r = (px[2] as f32 / 255.0 / a).clamp(0.0, 1.0);
+        let mut g = (px[1] as f32 / 255.0 / a).clamp(0.0, 1.0);
+        let mut b = (px[0] as f32 / 255.0 / a).clamp(0.0, 1.0);
+
+        match (asset, dark_theme) {
+            (ImageAsset::Logo, true) => {
+                // CSS `invert(1)` turns black lines white and the red center star bright cyan.
+                r = 1.0 - r;
+                g = 1.0 - g;
+                b = 1.0 - b;
+            }
+            (ImageAsset::EyeBg, true) => {
+                // 1. invert(1)
+                let (ir, ig, ib) = (1.0 - r, 1.0 - g, 1.0 - b);
+                // 2. sepia(1)
+                let sr = (0.393 * ir + 0.769 * ig + 0.189 * ib).clamp(0.0, 1.0);
+                let sg = (0.349 * ir + 0.686 * ig + 0.168 * ib).clamp(0.0, 1.0);
+                let sb = (0.272 * ir + 0.534 * ig + 0.131 * ib).clamp(0.0, 1.0);
+                // 3. hue-rotate(160deg)
+                let hrr = (hr00 * sr + hr01 * sg + hr02 * sb).clamp(0.0, 1.0);
+                let hrg = (hr10 * sr + hr11 * sg + hr12 * sb).clamp(0.0, 1.0);
+                let hrb = (hr20 * sr + hr21 * sg + hr22 * sb).clamp(0.0, 1.0);
+                // 4. saturate(3)
+                let tr = (S00 * hrr + S01 * hrg + S02 * hrb).clamp(0.0, 1.0);
+                let tg = (S10 * hrr + S11 * hrg + S12 * hrb).clamp(0.0, 1.0);
+                let tb = (S20 * hrr + S21 * hrg + S22 * hrb).clamp(0.0, 1.0);
+                // 5. brightness(1.1)
+                r = (tr * 1.1).clamp(0.0, 1.0);
+                g = (tg * 1.1).clamp(0.0, 1.0);
+                b = (tb * 1.1).clamp(0.0, 1.0);
+            }
+            (ImageAsset::EyeBg, false) => {
+                // Soft cool steel-blue watermark for light theme.
+                let is_star = (r - g).max(0.0);
+                r = 0.18 + is_star * 0.12;
+                g = 0.44 + is_star * 0.16;
+                b = 0.72 + is_star * 0.20;
+            }
+            (ImageAsset::Logo, false) => {}
+        }
+
+        // Re-premultiply back into BGRA order.
+        px[2] = (r * a * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[1] = (g * a * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[0] = (b * a * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+fn push_round_rect_clip(
+    factory: &ID2D1Factory1,
+    rt: &ID2D1RenderTarget,
+    rect: Rect,
+    radius: f32,
+) -> bool {
+    let r = radius.max(0.0).min(rect.w.min(rect.h) * 0.5);
+    let bounds = D2D_RECT_F {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.w,
+        bottom: rect.y + rect.h,
+    };
+    let rr = D2D1_ROUNDED_RECT {
+        rect: bounds,
+        radiusX: r,
+        radiusY: r,
+    };
+    unsafe {
+        let Ok(geo) = factory.CreateRoundedRectangleGeometry(&rr) else {
+            return false;
+        };
+        let Ok(mask): windows::core::Result<ID2D1Geometry> = geo.cast() else {
+            return false;
+        };
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: bounds,
+            geometricMask: ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        rt.PushLayer(&params, None);
+        // Drop the ManuallyDrop COM interface wrapper now that Direct2D has copied/ref-counted it.
+        drop(ManuallyDrop::into_inner(params.geometricMask));
+        drop(ManuallyDrop::into_inner(params.opacityBrush));
+        true
+    }
+}
+
+fn draw_image(
+    indep: &mut DeviceIndependent,
+    res: &mut TargetResources,
+    key: ImageKey,
+    rect: Rect,
+    opacity: f32,
+    blur_sigma: f32,
+) {
+    let Some(bmp) = res.resolve_bitmap(indep, key) else {
+        return;
+    };
+    let opacity = opacity.clamp(0.0, 1.0);
+    let dest = D2D_RECT_F {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.w,
+        bottom: rect.y + rect.h,
+    };
+
+    if blur_sigma > 0.0 {
+        if let (Some(dc), Some(blur)) = (&res.dc, &res.blur_effect) {
+            unsafe {
+                let bmp_size = bmp.GetSize();
+                if bmp_size.width > 0.0 && bmp_size.height > 0.0 {
+                    let sx = rect.w / bmp_size.width;
+                    let sy = rect.h / bmp_size.height;
+                    // Convert desired blur radius in screen DIP into bitmap pixel space.
+                    let local_sigma = (blur_sigma / sx.max(0.05)).clamp(0.1, 250.0);
+                    blur.SetInput(0, &bmp, true);
+                    let _ = blur.SetValue(
+                        D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                        D2D1_PROPERTY_TYPE_FLOAT,
+                        &local_sigma.to_le_bytes(),
+                    );
+                    if let Ok(output) = blur.GetOutput() {
+                        let need_opacity_layer = opacity < 0.999;
+                        if need_opacity_layer {
+                            let pad = blur_sigma * 3.0 + 16.0;
+                            let params = D2D1_LAYER_PARAMETERS {
+                                contentBounds: D2D_RECT_F {
+                                    left: rect.x - pad,
+                                    top: rect.y - pad,
+                                    right: rect.x + rect.w + pad,
+                                    bottom: rect.y + rect.h + pad,
+                                },
+                                geometricMask: ManuallyDrop::new(None),
+                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                maskTransform: Matrix3x2::identity(),
+                                opacity,
+                                opacityBrush: ManuallyDrop::new(None),
+                                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                            };
+                            res.rt.PushLayer(&params, None);
+                            drop(ManuallyDrop::into_inner(params.geometricMask));
+                            drop(ManuallyDrop::into_inner(params.opacityBrush));
+                        }
+                        let xform = Matrix3x2 {
+                            m11: sx,
+                            m12: 0.0,
+                            m21: 0.0,
+                            m22: sy,
+                            m31: rect.x,
+                            m32: rect.y,
+                        };
+                        res.rt.SetTransform(&xform);
+                        dc.DrawImage(
+                            &output,
+                            None,
+                            None,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                        );
+                        res.rt.SetTransform(&Matrix3x2::identity());
+                        if need_opacity_layer {
+                            res.rt.PopLayer();
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    // Unblurred path (or graceful fallback if ID2D1DeviceContext effects are unavailable).
+    unsafe {
+        res.rt.DrawBitmap(
+            &bmp,
+            Some(&dest),
+            if blur_sigma > 0.0 {
+                opacity * 0.65
+            } else {
+                opacity
+            },
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            None,
+        );
     }
 }
 
@@ -1449,6 +1863,63 @@ mod tests {
         let png_h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
         assert_eq!((png_w, png_h), (150, 90));
 
+        let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn render_png_draws_embedded_images_with_gaussian_blur_and_round_clip() {
+        let panel = Rect::new(20.0, 20.0, 200.0, 120.0);
+        let eye = Rect::new(-40.0, -40.0, 320.0, 320.0);
+        let shapes = vec![
+            Shape::Image {
+                asset: ImageAsset::EyeBg,
+                rect: eye,
+                opacity: 0.55,
+                dark_theme: true,
+                blur_sigma: 0.0,
+            },
+            Shape::PushClipRoundRect {
+                rect: panel,
+                radius: 14.0,
+            },
+            Shape::Image {
+                asset: ImageAsset::EyeBg,
+                rect: eye,
+                opacity: 0.55,
+                dark_theme: true,
+                blur_sigma: 14.0,
+            },
+            Shape::PopClip,
+            Shape::RoundRect {
+                x: panel.x,
+                y: panel.y,
+                w: panel.w,
+                h: panel.h,
+                radius: 14.0,
+                fill: Some(Brush::Solid(Color::rgba8(30, 40, 52, 0.50))),
+                stroke: Some(Stroke::solid(Color::rgba8(160, 190, 220, 0.14), 1.0)),
+                blend: BlendMode::Normal,
+            },
+            Shape::Image {
+                asset: ImageAsset::Logo,
+                rect: Rect::new(8.0, 8.0, 28.0, 28.0),
+                opacity: 1.0,
+                dark_theme: true,
+                blur_sigma: 0.0,
+            },
+        ];
+
+        let out_path = std::env::temp_dir().join("netwatch_d2d_blur_image_test.png");
+        let _ = std::fs::remove_file(&out_path);
+
+        let mut renderer = D2dRenderer::new().expect("D2dRenderer::new");
+        let additive = renderer
+            .render_to_png(&shapes, (240, 160), 96.0, &out_path)
+            .expect("render_to_png with Gaussian blur + WIC images");
+        assert!(additive);
+        let bytes = std::fs::read(&out_path).expect("PNG written");
+        assert!(bytes.len() > 200);
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let _ = std::fs::remove_file(&out_path);
     }
 }

@@ -10,6 +10,7 @@
 //! Saat UI ditutup (`Bye` atau pipe putus), semua buffer snapshot langsung di-drop agar RAM core
 //! kembali minimal.
 
+use std::mem::size_of;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 use crate::aggregator::{SharedState, SuspiciousAlert};
@@ -448,6 +451,7 @@ fn send_snapshot(
         };
         snapshot.fill_from_shared_state(&guard, ctx.core_start, paused);
     }
+    snapshot.core_ram_bytes = current_process_ram_bytes();
 
     // Pindahkan `SnapshotDto` sementara ke enum `CoreToUi::Snapshot` tanpa clone, lalu ambil balik
     // kapasitas `Vec`-nya setelah pengiriman selesai.
@@ -459,6 +463,25 @@ fn send_snapshot(
     }
 
     send_res.map_err(|_| ())
+}
+
+fn current_process_ram_bytes() -> u64 {
+    let mut pmc = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut pmc,
+            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .is_ok()
+        {
+            return pmc.WorkingSetSize as u64;
+        }
+    }
+    0
 }
 
 fn is_child_alive(child: &mut Child) -> bool {

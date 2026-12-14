@@ -1,54 +1,82 @@
-//! Jendela utama proses **UI** (`netwatch.exe --ui`).
+//! Main dashboard window for the separate **UI process** (`netwatch.exe --ui`) and
+//! offline preview (`examples/ui_preview.rs`).
 //!
-//! Membaca snapshot & event dari proses core melalui `ClientConnection` (named pipe),
-//! dan mengirim perintah user (Trust proses/tujuan, ganti tema/settings, Bye) lewat pipe.
-//! Menutup jendela akan mengakhiri proses UI sepenuhnya (tidak bersembunyi ke tray).
+//! Architecture (R4 + V1 + V2-light):
+//! - Direct2D renders the entire window frame (`layout::frame`), frosted blurred-eye glass
+//!   panels (`CLSID_D2D1GaussianBlur`), Overview charts (`overview`), Connections toolbar
+//!   chrome (`panels`), and stub "Coming soon" panels.
+//! - The Connections tab hosts the native virtual Win32 ListView (`LVS_OWNERDATA`) inside
+//!   its glass panel so thousands of connections stay fast and dark-themed; the ListView is
+//!   hidden on all other tabs.
+//! - Redraws happen **only** on new snapshots (1×/s), window resize/DPI change, or when
+//!   mouse hover actually changes an interactive element — never a continuous 60 fps loop.
+//! - Closing the window exits the UI process completely so GPU/D2D memory returns to the OS.
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
-use windows::core::{w, PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, InvalidateRect, SetBkColor,
-    SetTextColor, HBRUSH, HDC, HFONT,
+    BeginPaint, CreateFontIndirectW, DeleteObject, EndPaint, HFONT, InvalidateRect, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Controls::{
-    InitCommonControlsEx, CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NEWFONT,
-    CDRF_NOTIFYITEMDRAW, EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES,
-    INITCOMMONCONTROLSEX, LVCFMT_LEFT, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT,
-    LVM_GETCOLUMNWIDTH, LVM_GETHEADER, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_SETBKCOLOR,
-    LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT, LVM_SETTEXTBKCOLOR,
-    LVM_SETTEXTCOLOR, LVNI_SELECTED, LVN_GETDISPINFOW, LVSICF_NOINVALIDATEALL, LVSICF_NOSCROLL,
-    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS,
-    LVS_SINGLESEL, NMHDR, NMLVCUSTOMDRAW, NMLVDISPINFOW, NM_CUSTOMDRAW, NM_RCLICK, WC_LISTVIEWW,
+    CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NEWFONT, CDRF_NOTIFYITEMDRAW,
+    ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+    LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVIF_TEXT, LVM_GETCOLUMNWIDTH,
+    LVM_GETHEADER, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_SETBKCOLOR, LVM_SETCOLUMNWIDTH,
+    LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR,
+    LVN_GETDISPINFOW, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_OWNERDATA,
+    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSICF_NOINVALIDATEALL, LVSICF_NOSCROLL,
+    NM_CUSTOMDRAW, NM_RCLICK, NMHDR, NMLVCUSTOMDRAW, NMLVDISPINFOW, WC_LISTVIEWW, WM_MOUSELEAVE,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    SystemParametersInfoForDpi,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowTextW,
-    IsIconic, KillTimer, LoadCursorW, LoadIconW, MoveWindow, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TrackPopupMenu, TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX,
-    BS_AUTORADIOBUTTON, BS_PUSHBUTTON, BS_PUSHLIKE, CREATESTRUCTW, CW_USEDEFAULT, EN_CHANGE,
-    ES_AUTOHSCROLL, GWLP_USERDATA, HMENU, IDC_ARROW, MF_STRING, MSG, NONCLIENTMETRICSW,
-    SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_LEFTALIGN, TPM_TOPALIGN, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_NOTIFY, WM_SETFONT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE,
-    WS_GROUP, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    AppendMenuW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetCursorPos,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HMENU, IDC_ARROW, IDC_HAND, IsIconic,
+    KillTimer, LoadCursorW, LoadIconW, MF_STRING, MSG, MoveWindow, NONCLIENTMETRICSW,
+    PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETNONCLIENTMETRICS,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN,
+    TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NOTIFY, WM_PAINT,
+    WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
 use crate::config::{SettingsConfig, ThemeSetting};
 use crate::ipc::pipe::ClientConnection;
-use crate::ipc::protocol::{ConnectionDto, CoreToUi, SnapshotDto, UiToCore};
+use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore};
 use crate::model::Verdict;
+use crate::ui::d2d::D2dRenderer;
+use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
+use crate::ui::layout::beams::BeamsData;
+use crate::ui::layout::events::EventsData;
+use crate::ui::layout::flow::FlowData;
+use crate::ui::layout::frame::{
+    FrameHit, FrameInput, FrameLayout, Tab, frame_colors, hit_test_frame, layout_frame,
+    layout_placeholder_tab,
+};
+use crate::ui::overview::{
+    OverviewHoverSig, layout_overview_tab, snapshot_to_beams, snapshot_to_events, snapshot_to_flow,
+    snapshot_to_status,
+};
+use crate::ui::panels::{
+    ConnectionsChromeInput, ConnectionsChromeLayout, ConnectionsHit, VerdictFilter,
+    hit_test_connections, layout_connections_chrome, push_connections_table_preview,
+};
+use crate::ui::shapes::{Point, Shape};
 use crate::ui::theme::{self, Palette, ThemeMode};
 
 pub const WINDOW_CLASS_NAME: &str = "NetWatchMainWindow";
@@ -56,49 +84,231 @@ pub const WINDOW_CLASS_NAME: &str = "NetWatchMainWindow";
 const IDT_IPC_POLL: usize = 1;
 const IPC_POLL_MS: u32 = 100;
 
-const IDC_BTN_ALL: i32 = 201;
-const IDC_BTN_SUS: i32 = 202;
-const IDC_BTN_UNUSUAL: i32 = 203;
-const IDC_BTN_WIN: i32 = 204;
-const IDC_BTN_APP: i32 = 205;
-const IDC_BTN_MODE: i32 = 206;
-const IDC_EDIT_SEARCH: i32 = 207;
-const IDC_CHK_HIDE_LOCAL: i32 = 208;
 const IDC_LISTVIEW: i32 = 209;
-const IDC_STATUS: i32 = 210;
-const IDC_BTN_THEME: i32 = 211;
-
 const IDM_CTX_TRUST_PROC: usize = 3001;
 const IDM_CTX_TRUST_DEST: usize = 3002;
 
-/// Label dasar tombol filter (urutan = urutan `VerdictFilter`); jumlah baris ditambahkan saat refresh.
-const FILTER_LABELS: [&str; 5] = ["Semua", "Sus", "Unusual", "Windows", "App"];
-/// Lebar tombol dalam DIP (96 dpi), di-scale sesuai DPI monitor.
-const FILTER_WIDTHS: [i32; 5] = [92, 76, 100, 104, 80];
+/// Default window size in DIP matching the 1440×900 dashboard mockup.
+const DEFAULT_WIDTH_DIP: i32 = 1440;
+const DEFAULT_HEIGHT_DIP: i32 = 900;
 
 const COLUMNS: [(&str, i32); 13] = [
-    ("Waktu", 70),
-    ("Verdict", 80),
-    ("Arah", 60),
-    ("Proto", 56),
-    ("Proses (PID)", 170),
-    ("Service", 100),
-    ("Lokal", 140),
+    ("Time", 72),
+    ("Verdict", 78),
+    ("Dir", 54),
+    ("Proto", 54),
+    ("Process (PID)", 170),
+    ("Service", 104),
+    ("Local", 140),
     ("Remote", 140),
     ("Domain", 170),
     ("Port", 56),
-    ("Kirim/Terima", 110),
+    ("Sent / Recv", 112),
     ("Signer", 140),
-    ("Alasan", 260),
+    ("Reason", 250),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VerdictFilter {
-    All,
-    Suspicious,
-    Unusual,
-    Windows,
-    App,
+/// Full-window scene configuration shared between live `WM_PAINT` and offscreen `--png` previews.
+#[derive(Debug, Clone)]
+pub struct DashboardSceneInput<'a> {
+    pub snapshot: &'a SnapshotDto,
+    pub flow: &'a FlowData,
+    pub beams: &'a BeamsData,
+    pub events: &'a EventsData,
+    pub active_tab: Tab,
+    pub dark_theme: bool,
+    pub paused: bool,
+    pub disconnected: bool,
+    pub hover: Option<Point>,
+    pub conn_filter: VerdictFilter,
+    pub conn_counts: [usize; 5],
+    pub history_mode: bool,
+    pub hide_loopback: bool,
+    /// When `true` (offscreen PNG export), draws the Connections table rows with Direct2D
+    /// because WIC bitmap targets do not capture native Win32 child ListView controls.
+    pub draw_offscreen_table: bool,
+}
+
+/// Output of [`build_dashboard_scene`]: shapes to draw plus layout metadata for hit-testing.
+pub struct DashboardScene {
+    pub shapes: Vec<Shape>,
+    pub frame: FrameLayout,
+    pub conn_chrome: Option<ConnectionsChromeLayout>,
+    pub overview_hover: OverviewHoverSig,
+    pub has_strand_hover: bool,
+    pub beams_canvas_origin: Point,
+    pub hovered_clickable: bool,
+}
+
+/// Pure scene builder used by both live `WM_PAINT` and `examples/ui_preview.rs --png`.
+pub fn build_dashboard_scene(
+    input: &DashboardSceneInput<'_>,
+    size_dip: (f32, f32),
+) -> DashboardScene {
+    let status = snapshot_to_status(input.snapshot, input.disconnected);
+    let frame = layout_frame(
+        &FrameInput {
+            active_tab: input.active_tab,
+            dark_theme: input.dark_theme,
+            paused: input.paused,
+            status,
+            hover: input.hover,
+        },
+        size_dip,
+    );
+
+    let mut shapes = frame.shapes.clone();
+    let mut conn_chrome = None;
+    let mut overview_hover = OverviewHoverSig::default();
+    let mut has_strand_hover = false;
+    let mut beams_canvas_origin = Point::new(0.0, 0.0);
+    let mut hovered_clickable = frame.hovered.is_some();
+
+    match input.active_tab {
+        Tab::Overview => {
+            let ov = layout_overview_tab(
+                input.flow,
+                input.beams,
+                input.events,
+                frame.content_rect,
+                frame.eye_rect,
+                size_dip,
+                input.hover,
+                input.dark_theme,
+            );
+            overview_hover = ov.hover_sig;
+            has_strand_hover = ov.beams_layout.hovered_strand.is_some();
+            beams_canvas_origin = ov.beams_canvas_origin;
+            shapes.extend(ov.shapes);
+        }
+        Tab::Connections => {
+            let chrome = layout_connections_chrome(
+                &ConnectionsChromeInput {
+                    active_filter: input.conn_filter,
+                    counts: input.conn_counts,
+                    history_mode: input.history_mode,
+                    hide_loopback: input.hide_loopback,
+                    dark_theme: input.dark_theme,
+                    hover: input.hover,
+                },
+                frame.content_rect,
+                frame.eye_rect,
+                size_dip,
+            );
+            if chrome.hovered.is_some() {
+                hovered_clickable = true;
+            }
+            shapes.extend(chrome.shapes.clone());
+            if input.draw_offscreen_table {
+                let filtered = filter_connections(
+                    &input.snapshot.connections,
+                    input.conn_filter,
+                    input.history_mode,
+                    input.hide_loopback,
+                );
+                push_connections_table_preview(
+                    &mut shapes,
+                    chrome.listview_rect,
+                    &filtered,
+                    input.dark_theme,
+                );
+            }
+            conn_chrome = Some(chrome);
+        }
+        Tab::Processes => {
+            shapes.extend(layout_placeholder_tab(
+                "Processes",
+                "Per-process identity, 60-minute traffic, destinations, and listening ports",
+                frame.content_rect,
+                frame.eye_rect,
+                size_dip,
+                input.dark_theme,
+            ));
+        }
+        Tab::Log => {
+            shapes.extend(layout_placeholder_tab(
+                "Log",
+                "Searchable JSONL event history with CSV / JSONL export",
+                frame.content_rect,
+                frame.eye_rect,
+                size_dip,
+                input.dark_theme,
+            ));
+        }
+        Tab::Settings => {
+            shapes.extend(layout_placeholder_tab(
+                "Settings",
+                "Detection thresholds, notifications, quiet hours, and dashboard effects",
+                frame.content_rect,
+                frame.eye_rect,
+                size_dip,
+                input.dark_theme,
+            ));
+        }
+    }
+
+    DashboardScene {
+        shapes,
+        frame,
+        conn_chrome,
+        overview_hover,
+        has_strand_hover,
+        beams_canvas_origin,
+        hovered_clickable,
+    }
+}
+
+/// Count connections per filter chip (`[All, SUS, UNUSUAL, WIN, APP]`).
+pub fn count_connections_by_verdict(
+    conns: &[ConnectionDto],
+    history_mode: bool,
+    hide_loopback: bool,
+) -> [usize; 5] {
+    let mut counts = [0usize; 5];
+    for c in conns {
+        if !history_mode && c.closed {
+            continue;
+        }
+        if hide_loopback && c.verdict == Verdict::Local {
+            continue;
+        }
+        counts[0] += 1;
+        match c.verdict {
+            Verdict::Suspicious => counts[1] += 1,
+            Verdict::Unusual => counts[2] += 1,
+            Verdict::WindowsCommon => counts[3] += 1,
+            Verdict::App => counts[4] += 1,
+            Verdict::Local => {}
+        }
+    }
+    counts
+}
+
+fn filter_connections(
+    conns: &[ConnectionDto],
+    filter: VerdictFilter,
+    history_mode: bool,
+    hide_loopback: bool,
+) -> Vec<ConnectionDto> {
+    conns
+        .iter()
+        .filter(|c| {
+            if !history_mode && c.closed {
+                return false;
+            }
+            if hide_loopback && c.verdict == Verdict::Local {
+                return false;
+            }
+            match filter {
+                VerdictFilter::All => true,
+                VerdictFilter::Suspicious => c.verdict == Verdict::Suspicious,
+                VerdictFilter::Unusual => c.verdict == Verdict::Unusual,
+                VerdictFilter::Windows => c.verdict == Verdict::WindowsCommon,
+                VerdictFilter::App => c.verdict == Verdict::App,
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 struct RowDisplay {
@@ -107,67 +317,72 @@ struct RowDisplay {
 }
 
 struct WindowState {
-    conn: Option<ClientConnection>,
+    source: Box<dyn UiDataSource>,
     disconnected: bool,
-    has_snapshot: bool,
     last_snapshot: SnapshotDto,
+    flow_data: FlowData,
+    beams_data: BeamsData,
+    events_data: EventsData,
     settings: SettingsConfig,
-    hwnd_list: HWND,
-    hwnd_status: HWND,
-    hwnd_search: HWND,
-    hwnd_mode_btn: HWND,
-    hwnd_chk_local: HWND,
-    hwnd_theme_btn: HWND,
-    filter_btns: [HWND; 5],
-    filter_counts: [usize; 5],
-    filter: VerdictFilter,
-    history_mode: bool,
-    hide_loopback: bool,
-    search_query: String,
-    rows: Vec<RowDisplay>,
-    scratch_text: Vec<u16>,
+    active_tab: Tab,
+    paused: bool,
     theme_mode: ThemeMode,
     pal: Palette,
-    brush_bg: HBRUSH,
-    brush_surface: HBRUSH,
-    font: HFONT,
     dpi: u32,
+    client_dip: (f32, f32),
+    hover_pos: Option<Point>,
+    tracking_mouse: bool,
+    hovered_clickable: bool,
+    last_frame_hit: Option<FrameHit>,
+    last_conn_hit: Option<ConnectionsHit>,
+    last_overview_hover: OverviewHoverSig,
+    last_frame_layout: Option<FrameLayout>,
+    last_conn_chrome: Option<ConnectionsChromeLayout>,
+    renderer: Option<D2dRenderer>,
+    hwnd_list: HWND,
+    font: HFONT,
+    filter: VerdictFilter,
+    filter_counts: [usize; 5],
+    history_mode: bool,
+    hide_loopback: bool,
+    rows: Vec<RowDisplay>,
+    scratch_text: Vec<u16>,
+    cursor_arrow: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
+    cursor_hand: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
 }
 
 impl WindowState {
-    /// Ubah ukuran DIP (96 dpi) ke piksel monitor saat ini.
-    fn px(&self, dip: i32) -> i32 {
-        dip * self.dpi as i32 / 96
+    fn px(&self, dip: f32) -> i32 {
+        (dip * self.dpi as f32 / 96.0).round() as i32
     }
 
-    fn all_controls(&self) -> Vec<HWND> {
-        let mut v = self.filter_btns.to_vec();
-        v.extend([
-            self.hwnd_mode_btn,
-            self.hwnd_search,
-            self.hwnd_chk_local,
-            self.hwnd_theme_btn,
-            self.hwnd_list,
-            self.hwnd_status,
-        ]);
-        v
+    fn is_dark(&self) -> bool {
+        self.theme_mode.is_dark()
     }
 }
 
 impl Drop for WindowState {
     fn drop(&mut self) {
+        self.renderer.take();
         unsafe {
-            let _ = DeleteObject(self.brush_bg.into());
-            let _ = DeleteObject(self.brush_surface.into());
-            let _ = DeleteObject(self.font.into());
+            if !self.font.is_invalid() {
+                let _ = DeleteObject(self.font.into());
+            }
         }
     }
 }
 
-/// Buka jendela utama UI dan jalankan message loop Win32 sampai user menutup jendela
-/// atau core mengirim `CoreToUi::Shutdown`.
+/// Run the production UI window connected to `netwatch.exe` core over a named pipe.
 pub fn run_ui_window(conn: ClientConnection) -> anyhow::Result<()> {
+    run_ui_window_with_source(Box::new(PipeDataSource::new(conn)))
+}
+
+/// Run the dashboard window fed by any [`UiDataSource`] (production pipe or offline demo).
+pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Result<()> {
     unsafe {
+        // Opt into Per-Monitor DPI v2 so Direct2D and the ListView stay razor-sharp at 100/125/150%.
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
         let icc = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES,
@@ -180,11 +395,14 @@ pub fn run_ui_window(conn: ClientConnection) -> anyhow::Result<()> {
             .chain(std::iter::once(0))
             .collect();
 
+        let cursor_arrow = LoadCursorW(None, IDC_ARROW)?;
+        let cursor_hand = LoadCursorW(None, IDC_HAND).unwrap_or(cursor_arrow);
+
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance,
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            // Resource ID 1 = ikon aplikasi (build.rs); kalau tidak ada, Windows pakai ikon default.
+            hCursor: cursor_arrow,
+            // Resource ID 1 = application icon embedded by build.rs (falls back to default in examples).
             hIcon: LoadIconW(Some(hinstance), PCWSTR(1 as *const u16)).unwrap_or_default(),
             lpszClassName: PCWSTR(class_wide.as_ptr()),
             ..Default::default()
@@ -192,61 +410,76 @@ pub fn run_ui_window(conn: ClientConnection) -> anyhow::Result<()> {
         RegisterClassW(&wc);
 
         let settings = SettingsConfig::default();
-        let theme_mode = theme_setting_to_mode(settings.theme);
+        // Default to Dark theme matching the mockup unless user settings explicitly request Light/System.
+        let theme_mode = match settings.theme {
+            ThemeSetting::Light => ThemeMode::Light,
+            ThemeSetting::Dark | ThemeSetting::System => ThemeMode::Dark,
+        };
 
         let state = Box::new(WindowState {
-            conn: Some(conn),
+            source,
             disconnected: false,
-            has_snapshot: false,
             last_snapshot: SnapshotDto::default(),
+            flow_data: FlowData::default(),
+            beams_data: BeamsData::default(),
+            events_data: EventsData::default(),
             settings,
+            active_tab: Tab::Overview,
+            paused: false,
+            theme_mode,
+            pal: theme::palette(theme_mode.is_dark()),
+            dpi: 96,
+            client_dip: (DEFAULT_WIDTH_DIP as f32, DEFAULT_HEIGHT_DIP as f32),
+            hover_pos: None,
+            tracking_mouse: false,
+            hovered_clickable: false,
+            last_frame_hit: None,
+            last_conn_hit: None,
+            last_overview_hover: OverviewHoverSig::default(),
+            last_frame_layout: None,
+            last_conn_chrome: None,
+            renderer: None,
             hwnd_list: HWND::default(),
-            hwnd_status: HWND::default(),
-            hwnd_search: HWND::default(),
-            hwnd_mode_btn: HWND::default(),
-            hwnd_chk_local: HWND::default(),
-            hwnd_theme_btn: HWND::default(),
-            filter_btns: [HWND::default(); 5],
-            filter_counts: [usize::MAX; 5],
+            font: HFONT::default(),
             filter: VerdictFilter::All,
+            filter_counts: [0; 5],
             history_mode: true,
-            hide_loopback: false,
-            search_query: String::new(),
+            hide_loopback: true,
             rows: Vec::new(),
             scratch_text: Vec::with_capacity(256),
-            theme_mode,
-            pal: theme::palette(false),
-            brush_bg: HBRUSH::default(),
-            brush_surface: HBRUSH::default(),
-            font: HFONT::default(),
-            dpi: 96,
+            cursor_arrow,
+            cursor_hand,
         });
         let state_ptr = Box::into_raw(state);
 
         let hwnd = CreateWindowExW(
             Default::default(),
             PCWSTR(class_wide.as_ptr()),
-            w!("NetWatch — Monitor Jaringan"),
+            w!("NetWatch"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1280,
-            720,
+            DEFAULT_WIDTH_DIP,
+            DEFAULT_HEIGHT_DIP,
             None,
             None,
             Some(hinstance),
             Some(state_ptr.cast::<c_void>()),
         )?;
 
-        // Ukuran awal dalam DIP; sesuaikan dengan DPI monitor tempat jendela muncul.
-        let dpi = GetDpiForWindow(hwnd) as i32;
+        // Scale initial 1440×900 DIP window to the monitor's DPI, clamped to fit the screen cleanly.
+        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+        let screen_w = GetSystemMetrics(SM_CXSCREEN).max(800);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN).max(600);
+        let init_w = (DEFAULT_WIDTH_DIP * dpi / 96).min(screen_w - 40);
+        let init_h = (DEFAULT_HEIGHT_DIP * dpi / 96).min(screen_h - 60);
         let _ = SetWindowPos(
             hwnd,
             None,
             0,
             0,
-            1280 * dpi / 96,
-            720 * dpi / 96,
+            init_w,
+            init_h,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -274,12 +507,24 @@ unsafe extern "system" fn wnd_proc(
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
         let state = unsafe { &mut *state_ptr };
         state.dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-        unsafe { init_controls(hwnd, state) };
+        update_client_dip(hwnd, state);
+
+        // Initialize Direct2D renderer (inside UI process only).
+        if let Ok(mut d2d) = D2dRenderer::new() {
+            d2d.set_dpi(state.dpi as f32);
+            d2d.set_clear_color(frame_colors(state.is_dark()).bg);
+            if d2d.attach(hwnd).is_ok() {
+                state.renderer = Some(d2d);
+            }
+        }
+
+        unsafe { init_listview(hwnd, state) };
         apply_font(state);
         apply_theme(hwnd, state);
-        set_status_text(state, "Menghubungkan ke NetWatch core...");
+        sync_listview_geometry(hwnd, state);
+
         unsafe { SetTimer(Some(hwnd), IDT_IPC_POLL, IPC_POLL_MS, None) };
-        poll_ipc(hwnd, state);
+        poll_source(hwnd, state);
         return LRESULT(0);
     }
 
@@ -290,53 +535,35 @@ unsafe extern "system" fn wnd_proc(
     let state = unsafe { &mut *state_ptr };
 
     match msg {
-        WM_SIZE => {
-            unsafe { layout_controls(hwnd, state) };
-            LRESULT(0)
-        }
         WM_ERASEBKGND => {
-            let mut rc = RECT::default();
-            unsafe {
-                let _ = GetClientRect(hwnd, &mut rc);
-                FillRect(HDC(wparam.0 as *mut c_void), &rc, state.brush_bg);
-            }
+            // Direct2D paints the entire client area on WM_PAINT; skipping GDI erase removes flicker.
             LRESULT(1)
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-            let hdc = HDC(wparam.0 as *mut c_void);
-            unsafe {
-                SetTextColor(hdc, state.pal.muted);
-                SetBkColor(hdc, state.pal.bg);
-            }
-            LRESULT(state.brush_bg.0 as isize)
-        }
-        WM_CTLCOLOREDIT => {
-            let hdc = HDC(wparam.0 as *mut c_void);
-            unsafe {
-                SetTextColor(hdc, state.pal.text);
-                SetBkColor(hdc, state.pal.surface);
-            }
-            LRESULT(state.brush_surface.0 as isize)
-        }
-        WM_SETTINGCHANGE => {
-            // Windows kirim "ImmersiveColorSet" saat user ganti mode terang/gelap di Settings.
-            if state.theme_mode == ThemeMode::System && lparam.0 != 0 {
-                let name = unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default();
-                if name == "ImmersiveColorSet" {
-                    apply_theme(hwnd, state);
+        WM_SIZE => {
+            let width = (lparam.0 & 0xFFFF) as u32;
+            let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            if width > 0 && height > 0 {
+                if let Some(d2d) = state.renderer.as_mut() {
+                    let _ = d2d.resize(width, height);
                 }
+                update_client_dip(hwnd, state);
+                sync_listview_geometry(hwnd, state);
+                request_repaint(hwnd);
             }
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            LRESULT(0)
         }
         WM_DPICHANGED => {
             let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
             let old_dpi = state.dpi;
             state.dpi = new_dpi.max(96);
-            // Pertahankan lebar kolom yang mungkin sudah diatur user, cukup di-scale.
+            if let Some(d2d) = state.renderer.as_mut() {
+                d2d.set_dpi(state.dpi as f32);
+            }
+            // Scale ListView column widths proportionally to the new monitor DPI.
             for i in 0..COLUMNS.len() {
                 unsafe {
                     let w = SendMessageW(state.hwnd_list, LVM_GETCOLUMNWIDTH, Some(WPARAM(i)), None).0;
-                    let w = w * state.dpi as isize / old_dpi as isize;
+                    let w = w * state.dpi as isize / old_dpi.max(96) as isize;
                     SendMessageW(
                         state.hwnd_list,
                         LVM_SETCOLUMNWIDTH,
@@ -357,81 +584,103 @@ unsafe extern "system" fn wnd_proc(
                     rc.bottom - rc.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
-                layout_controls(hwnd, state);
+            }
+            update_client_dip(hwnd, state);
+            sync_listview_geometry(hwnd, state);
+            request_repaint(hwnd);
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            if state.theme_mode == ThemeMode::System && lparam.0 != 0 {
+                let name = unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default();
+                if name == "ImmersiveColorSet" {
+                    apply_theme(hwnd, state);
+                    request_repaint(hwnd);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MOUSEMOVE => {
+            if !state.tracking_mouse {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                if unsafe { TrackMouseEvent(&mut tme) }.is_ok() {
+                    state.tracking_mouse = true;
+                }
+            }
+            let mx = (lparam.0 & 0xFFFF) as i16 as f32;
+            let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let scale = state.dpi as f32 / 96.0;
+            let pt = Point::new(mx / scale, my / scale);
+            handle_mouse_move(hwnd, state, pt);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            state.tracking_mouse = false;
+            if state.hover_pos.take().is_some() {
+                state.hovered_clickable = false;
+                state.last_frame_hit = None;
+                state.last_conn_hit = None;
+                state.last_overview_hover = OverviewHoverSig::default();
+                request_repaint(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let hit_area = (lparam.0 & 0xFFFF) as u32;
+            // HTCLIENT == 1
+            if hit_area == 1 {
+                unsafe {
+                    SetCursor(Some(if state.hovered_clickable {
+                        state.cursor_hand
+                    } else {
+                        state.cursor_arrow
+                    }));
+                }
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_LBUTTONUP => {
+            let mx = (lparam.0 & 0xFFFF) as i16 as f32;
+            let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let scale = state.dpi as f32 / 96.0;
+            let pt = Point::new(mx / scale, my / scale);
+            handle_click(hwnd, state, pt);
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            unsafe {
+                let _ = BeginPaint(hwnd, &mut ps);
+            }
+            paint_frame(hwnd, state);
+            unsafe {
+                let _ = EndPaint(hwnd, &ps);
             }
             LRESULT(0)
         }
         WM_TIMER => {
             if wparam.0 == IDT_IPC_POLL {
-                poll_ipc(hwnd, state);
+                poll_source(hwnd, state);
             }
             LRESULT(0)
         }
         WM_COMMAND => {
-            let id = (wparam.0 & 0xFFFF) as i32;
-            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            let id = (wparam.0 & 0xFFFF) as usize;
             match id {
-                IDC_BTN_ALL | IDC_BTN_SUS | IDC_BTN_UNUSUAL | IDC_BTN_WIN | IDC_BTN_APP => {
-                    state.filter = match id {
-                        IDC_BTN_SUS => VerdictFilter::Suspicious,
-                        IDC_BTN_UNUSUAL => VerdictFilter::Unusual,
-                        IDC_BTN_WIN => VerdictFilter::Windows,
-                        IDC_BTN_APP => VerdictFilter::App,
-                        _ => VerdictFilter::All,
-                    };
-                    if !state.disconnected && state.has_snapshot {
-                        rebuild_view_from_snapshot(state);
-                    }
-                }
-                IDC_BTN_MODE => {
-                    state.history_mode = !state.history_mode;
-                    let label = if state.history_mode {
-                        w!("Mode: Riwayat")
-                    } else {
-                        w!("Mode: Aktif")
-                    };
-                    unsafe {
-                        let _ = SetWindowTextW(state.hwnd_mode_btn, label);
-                    }
-                    if !state.disconnected && state.has_snapshot {
-                        rebuild_view_from_snapshot(state);
-                    }
-                }
-                IDC_BTN_THEME => {
-                    state.theme_mode = state.theme_mode.next();
-                    state.settings.theme = theme_mode_to_setting(state.theme_mode);
-                    apply_theme(hwnd, state);
-                    send_ui_command(
-                        hwnd,
-                        state,
-                        &UiToCore::SetSettings(state.settings.clone()),
-                    );
-                }
-                IDC_CHK_HIDE_LOCAL => {
-                    let checked =
-                        unsafe { SendMessageW(state.hwnd_chk_local, BM_GETCHECK, None, None) }.0
-                            == 1;
-                    state.hide_loopback = checked;
-                    if !state.disconnected && state.has_snapshot {
-                        rebuild_view_from_snapshot(state);
-                    }
-                }
-                IDC_EDIT_SEARCH if code == EN_CHANGE => {
-                    let mut buf = [0u16; 256];
-                    let len = unsafe { GetWindowTextW(state.hwnd_search, &mut buf) } as usize;
-                    state.search_query = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
-                    if !state.disconnected && state.has_snapshot {
-                        rebuild_view_from_snapshot(state);
-                    }
-                }
-                x if x == IDM_CTX_TRUST_PROC as i32 => {
+                IDM_CTX_TRUST_PROC => {
                     if let Some((path, signer)) = selected_row(state)
                         .and_then(|r| r.conn.process_path.clone().map(|p| (p, r.conn.signer.clone())))
                     {
-                        send_ui_command(hwnd, state, &UiToCore::TrustProcess { path, signer });
+                        send_command(hwnd, state, UiToCore::TrustProcess { path, signer });
                     }
                 }
-                x if x == IDM_CTX_TRUST_DEST as i32 => {
+                IDM_CTX_TRUST_DEST => {
                     if let Some((host, port)) = selected_row(state).map(|r| {
                         let host = r
                             .conn
@@ -445,7 +694,7 @@ unsafe extern "system" fn wnd_proc(
                         };
                         (host, port)
                     }) {
-                        send_ui_command(hwnd, state, &UiToCore::TrustDestination { host, port });
+                        send_command(hwnd, state, UiToCore::TrustDestination { host, port });
                     }
                 }
                 _ => {}
@@ -491,9 +740,17 @@ unsafe extern "system" fn wnd_proc(
                                 let idx = cd.nmcd.dwItemSpec;
                                 if let Some(row) = state.rows.get(idx) {
                                     let p = &state.pal;
+                                    let dark = state.is_dark();
                                     let (fg, bg) = match row.conn.verdict {
                                         Verdict::Suspicious => p.row_sus,
                                         Verdict::Unusual => p.row_unusual,
+                                        Verdict::App if row.conn.is_new_destination => {
+                                            if dark {
+                                                (theme::rgb(159, 216, 255), theme::rgb(22, 36, 52))
+                                            } else {
+                                                (theme::rgb(18, 102, 178), theme::rgb(232, 244, 255))
+                                            }
+                                        }
                                         Verdict::App => p.row_app,
                                         Verdict::WindowsCommon => p.row_windows,
                                         Verdict::Local => p.row_local,
@@ -520,11 +777,8 @@ unsafe extern "system" fn wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
-            // Di proses UI terpisah, menutup jendela langsung mengakhiri proses UI
-            // agar RAM UI/GPU dilepas 100% ke OS.
-            if let Some(conn) = state.conn.take() {
-                let _ = conn.send(&UiToCore::Bye);
-            }
+            // Exiting the UI process releases 100% of Direct2D/GPU memory back to Windows.
+            let _ = state.source.send(UiToCore::Bye);
             unsafe {
                 let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
                 let _ = DestroyWindow(hwnd);
@@ -532,7 +786,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            state.conn.take();
+            state.renderer.take();
             unsafe {
                 let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
                 PostQuitMessage(0);
@@ -543,9 +797,198 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-/// Baca semua pesan yang masuk dari proses core secara non-blocking lalu perbarui tampilan.
-fn poll_ipc(hwnd: HWND, state: &mut WindowState) {
+fn request_repaint(hwnd: HWND) {
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+fn update_client_dip(hwnd: HWND, state: &mut WindowState) {
+    let mut rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rc);
+    }
+    let scale = (state.dpi as f32 / 96.0).max(0.5);
+    state.client_dip = (
+        (rc.right - rc.left).max(1) as f32 / scale,
+        (rc.bottom - rc.top).max(1) as f32 / scale,
+    );
+}
+
+fn paint_frame(hwnd: HWND, state: &mut WindowState) {
+    let dark = state.is_dark();
+    let scene_input = DashboardSceneInput {
+        snapshot: &state.last_snapshot,
+        flow: &state.flow_data,
+        beams: &state.beams_data,
+        events: &state.events_data,
+        active_tab: state.active_tab,
+        dark_theme: dark,
+        paused: state.paused,
+        disconnected: state.disconnected,
+        hover: state.hover_pos,
+        conn_filter: state.filter,
+        conn_counts: state.filter_counts,
+        history_mode: state.history_mode,
+        hide_loopback: state.hide_loopback,
+        draw_offscreen_table: false,
+    };
+    let scene = build_dashboard_scene(&scene_input, state.client_dip);
+    state.hovered_clickable = scene.hovered_clickable;
+    state.last_frame_hit = scene.frame.hovered;
+    state.last_conn_hit = scene.conn_chrome.as_ref().and_then(|c| c.hovered);
+    state.last_overview_hover = scene.overview_hover;
+    state.last_frame_layout = Some(scene.frame);
+    state.last_conn_chrome = scene.conn_chrome;
+
+    if let Some(d2d) = state.renderer.as_mut() {
+        d2d.set_clear_color(frame_colors(dark).bg);
+        if d2d.draw(&scene.shapes).is_err() {
+            // Re-attach cleanly if a transient target error occurred.
+            let _ = d2d.attach(hwnd);
+        }
+    }
+}
+
+/// Only schedule a repaint when hovering actually changes an interactive target or chart readout.
+fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
+    state.hover_pos = Some(pt);
+
+    let new_frame_hit = state
+        .last_frame_layout
+        .as_ref()
+        .and_then(|fl| hit_test_frame(fl, pt));
+    let mut needs_repaint = new_frame_hit != state.last_frame_hit;
+    let mut clickable = new_frame_hit.is_some();
+
+    match state.active_tab {
+        Tab::Overview => {
+            if let Some(fl) = &state.last_frame_layout {
+                let ov = layout_overview_tab(
+                    &state.flow_data,
+                    &state.beams_data,
+                    &state.events_data,
+                    fl.content_rect,
+                    fl.eye_rect,
+                    state.client_dip,
+                    Some(pt),
+                    state.is_dark(),
+                );
+                if ov.hover_sig != state.last_overview_hover
+                    || ov.beams_layout.hovered_strand.is_some()
+                {
+                    needs_repaint = true;
+                }
+            }
+        }
+        Tab::Connections => {
+            let new_conn_hit = state
+                .last_conn_chrome
+                .as_ref()
+                .and_then(|ch| hit_test_connections(ch, pt));
+            if new_conn_hit.is_some() {
+                clickable = true;
+            }
+            if new_conn_hit != state.last_conn_hit {
+                needs_repaint = true;
+            }
+        }
+        Tab::Processes | Tab::Log | Tab::Settings => {}
+    }
+
+    state.hovered_clickable = clickable;
+    if needs_repaint {
+        request_repaint(hwnd);
+    }
+}
+
+fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
+    if let Some(hit) = state
+        .last_frame_layout
+        .as_ref()
+        .and_then(|fl| hit_test_frame(fl, pt))
+    {
+        match hit {
+            FrameHit::Tab(tab) => {
+                if state.active_tab != tab {
+                    state.active_tab = tab;
+                    state.last_overview_hover = OverviewHoverSig::default();
+                    sync_listview_geometry(hwnd, state);
+                    request_repaint(hwnd);
+                }
+            }
+            FrameHit::Settings => {
+                state.active_tab = if state.active_tab == Tab::Settings {
+                    Tab::Overview
+                } else {
+                    Tab::Settings
+                };
+                sync_listview_geometry(hwnd, state);
+                request_repaint(hwnd);
+            }
+            FrameHit::Pause => {
+                state.paused = !state.paused;
+                state.last_snapshot.paused = state.paused;
+                send_command(hwnd, state, UiToCore::Pause(state.paused));
+                request_repaint(hwnd);
+            }
+            FrameHit::Theme => {
+                let next_dark = !state.is_dark();
+                state.theme_mode = if next_dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                };
+                state.settings.theme = if next_dark {
+                    ThemeSetting::Dark
+                } else {
+                    ThemeSetting::Light
+                };
+                apply_theme(hwnd, state);
+                send_command(hwnd, state, UiToCore::SetSettings(state.settings.clone()));
+                request_repaint(hwnd);
+            }
+        }
+        return;
+    }
+
+    if state.active_tab == Tab::Connections {
+        if let Some(hit) = state
+            .last_conn_chrome
+            .as_ref()
+            .and_then(|ch| hit_test_connections(ch, pt))
+        {
+            match hit {
+                ConnectionsHit::Filter(f) => {
+                    if state.filter != f {
+                        state.filter = f;
+                        rebuild_listview_rows(state);
+                        request_repaint(hwnd);
+                    }
+                }
+                ConnectionsHit::ToggleHistory => {
+                    state.history_mode = !state.history_mode;
+                    rebuild_listview_rows(state);
+                    request_repaint(hwnd);
+                }
+                ConnectionsHit::ToggleLoopback => {
+                    state.hide_loopback = !state.hide_loopback;
+                    rebuild_listview_rows(state);
+                    request_repaint(hwnd);
+                }
+            }
+        }
+    }
+}
+
+/// Drain non-blocking updates from `UiDataSource`. Redraws only when new data arrives.
+fn poll_source(hwnd: HWND, state: &mut WindowState) {
     if state.disconnected {
+        return;
+    }
+
+    let events = state.source.poll();
+    if events.is_empty() {
         return;
     }
 
@@ -555,38 +998,29 @@ fn poll_ipc(hwnd: HWND, state: &mut WindowState) {
     let mut focus_now = false;
     let mut updated_settings: Option<SettingsConfig> = None;
 
-    if let Some(conn) = &state.conn {
-        while let Some(res) = conn.try_recv() {
-            match res {
-                Ok(CoreToUi::Snapshot(snap)) => {
-                    state.last_snapshot = snap;
-                    state.has_snapshot = true;
-                    received_snapshot = true;
-                }
-                Ok(CoreToUi::Alert(_)) => {
-                    // Notifikasi balloon sudah ditangani oleh tray di proses core.
-                }
-                Ok(CoreToUi::SettingsChanged(new_settings)) => {
-                    updated_settings = Some(new_settings);
-                }
-                Ok(CoreToUi::LogResult { .. }) => {}
-                Ok(CoreToUi::Focus) => {
-                    focus_now = true;
-                }
-                Ok(CoreToUi::Shutdown) => {
-                    shutdown_now = true;
-                    break;
-                }
-                Err(_) => {
-                    disconnected_now = true;
-                    break;
-                }
+    for ev in events {
+        match ev {
+            UiEvent::Snapshot(snap) => {
+                state.paused = snap.paused;
+                state.last_snapshot = snap;
+                received_snapshot = true;
+            }
+            UiEvent::SettingsChanged(cfg) => {
+                updated_settings = Some(cfg);
+            }
+            UiEvent::Focus => focus_now = true,
+            UiEvent::Shutdown => {
+                shutdown_now = true;
+                break;
+            }
+            UiEvent::Disconnected => {
+                disconnected_now = true;
+                break;
             }
         }
     }
 
     if shutdown_now {
-        state.conn.take();
         unsafe {
             let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
             let _ = DestroyWindow(hwnd);
@@ -599,12 +1033,19 @@ fn poll_ipc(hwnd: HWND, state: &mut WindowState) {
         return;
     }
 
-    if let Some(new_settings) = updated_settings {
-        let new_mode = theme_setting_to_mode(new_settings.theme);
-        state.settings = new_settings;
+    let mut need_repaint = false;
+
+    if let Some(cfg) = updated_settings {
+        let new_mode = match cfg.theme {
+            ThemeSetting::Light => ThemeMode::Light,
+            ThemeSetting::Dark => ThemeMode::Dark,
+            ThemeSetting::System => ThemeMode::System,
+        };
+        state.settings = cfg;
         if new_mode != state.theme_mode {
             state.theme_mode = new_mode;
             apply_theme(hwnd, state);
+            need_repaint = true;
         }
     }
 
@@ -620,179 +1061,58 @@ fn poll_ipc(hwnd: HWND, state: &mut WindowState) {
     }
 
     if received_snapshot {
-        rebuild_view_from_snapshot(state);
+        state.flow_data = snapshot_to_flow(&state.last_snapshot);
+        state.beams_data = snapshot_to_beams(&state.last_snapshot);
+        state.events_data = snapshot_to_events(&state.last_snapshot);
+        rebuild_listview_rows(state);
+        need_repaint = true;
+    }
+
+    if need_repaint {
+        request_repaint(hwnd);
     }
 }
 
-fn send_ui_command(hwnd: HWND, state: &mut WindowState, cmd: &UiToCore) {
+fn send_command(hwnd: HWND, state: &mut WindowState, cmd: UiToCore) {
     if state.disconnected {
         return;
     }
-    let failed = match &state.conn {
-        Some(conn) => conn.send(cmd).is_err(),
-        None => true,
-    };
-    if failed {
+    if !state.source.send(cmd) {
         mark_disconnected(hwnd, state);
     }
 }
 
 fn mark_disconnected(hwnd: HWND, state: &mut WindowState) {
     state.disconnected = true;
-    state.conn.take();
     unsafe {
         let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
         let _ = SetWindowTextW(hwnd, w!("NetWatch — Disconnected from NetWatch core"));
     }
-    set_status_text(
-        state,
-        "Disconnected from NetWatch core — close this window and relaunch NetWatch from tray.",
-    );
+    request_repaint(hwnd);
 }
 
-fn theme_setting_to_mode(setting: ThemeSetting) -> ThemeMode {
-    match setting {
-        ThemeSetting::System => ThemeMode::System,
-        ThemeSetting::Light => ThemeMode::Light,
-        ThemeSetting::Dark => ThemeMode::Dark,
-    }
-}
-
-fn theme_mode_to_setting(mode: ThemeMode) -> ThemeSetting {
-    match mode {
-        ThemeMode::System => ThemeSetting::System,
-        ThemeMode::Light => ThemeSetting::Light,
-        ThemeMode::Dark => ThemeSetting::Dark,
-    }
-}
-
-/// Buat child control; posisi diatur belakangan oleh `layout_controls`.
-unsafe fn mk_child(
-    parent: HWND,
-    ex: WINDOW_EX_STYLE,
-    class: PCWSTR,
-    text: PCWSTR,
-    style: WINDOW_STYLE,
-    id: i32,
-) -> HWND {
+unsafe fn init_listview(hwnd: HWND, state: &mut WindowState) {
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None) }.unwrap_or_default().into();
-    unsafe {
+    state.hwnd_list = unsafe {
         CreateWindowExW(
-            ex,
-            class,
-            text,
-            WS_CHILD | WS_VISIBLE | style,
+            Default::default(),
+            WC_LISTVIEWW,
+            PCWSTR::null(),
+            WS_CHILD
+                | WS_TABSTOP
+                | WINDOW_STYLE(LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS),
             0,
             0,
             0,
             0,
-            Some(parent),
-            Some(HMENU(id as isize as *mut c_void)),
+            Some(hwnd),
+            Some(HMENU(IDC_LISTVIEW as isize as *mut c_void)),
             Some(hinst),
             None,
         )
     }
-    .unwrap_or_default()
-}
+    .unwrap_or_default();
 
-unsafe fn init_controls(hwnd: HWND, state: &mut WindowState) {
-    // Filter = radio "push-like": tombol yang aktif tampil tertekan, jadi kelihatan filter mana yang dipakai.
-    let ids = [
-        IDC_BTN_ALL,
-        IDC_BTN_SUS,
-        IDC_BTN_UNUSUAL,
-        IDC_BTN_WIN,
-        IDC_BTN_APP,
-    ];
-    for (i, id) in ids.iter().enumerate() {
-        let label: Vec<u16> = FILTER_LABELS[i]
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let group = if i == 0 { WS_GROUP } else { WINDOW_STYLE(0) };
-        state.filter_btns[i] = unsafe {
-            mk_child(
-                hwnd,
-                Default::default(),
-                w!("BUTTON"),
-                PCWSTR(label.as_ptr()),
-                group | WS_TABSTOP | WINDOW_STYLE((BS_AUTORADIOBUTTON | BS_PUSHLIKE) as u32),
-                *id,
-            )
-        };
-    }
-    unsafe { SendMessageW(state.filter_btns[0], BM_SETCHECK, Some(WPARAM(1)), None) };
-
-    state.hwnd_mode_btn = unsafe {
-        mk_child(
-            hwnd,
-            Default::default(),
-            w!("BUTTON"),
-            w!("Mode: Riwayat"),
-            WS_GROUP | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-            IDC_BTN_MODE,
-        )
-    };
-
-    state.hwnd_search = unsafe {
-        mk_child(
-            hwnd,
-            WS_EX_CLIENTEDGE,
-            w!("EDIT"),
-            PCWSTR::null(),
-            WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            IDC_EDIT_SEARCH,
-        )
-    };
-    unsafe {
-        SendMessageW(
-            state.hwnd_search,
-            EM_SETCUEBANNER,
-            Some(WPARAM(1)),
-            Some(LPARAM(w!("Cari proses, IP, domain, port…").as_ptr() as isize)),
-        );
-    }
-
-    state.hwnd_chk_local = unsafe {
-        mk_child(
-            hwnd,
-            Default::default(),
-            w!("BUTTON"),
-            w!("Sembunyikan loopback"),
-            WS_TABSTOP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_PUSHLIKE) as u32),
-            IDC_CHK_HIDE_LOCAL,
-        )
-    };
-
-    let theme_label: Vec<u16> = state
-        .theme_mode
-        .label()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    state.hwnd_theme_btn = unsafe {
-        mk_child(
-            hwnd,
-            Default::default(),
-            w!("BUTTON"),
-            PCWSTR(theme_label.as_ptr()),
-            WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-            IDC_BTN_THEME,
-        )
-    };
-
-    // ListView virtual (LVS_OWNERDATA)
-    state.hwnd_list = unsafe {
-        mk_child(
-            hwnd,
-            Default::default(),
-            WC_LISTVIEWW,
-            PCWSTR::null(),
-            WS_TABSTOP
-                | WINDOW_STYLE(LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS),
-            IDC_LISTVIEW,
-        )
-    };
     unsafe {
         SendMessageW(
             state.hwnd_list,
@@ -807,7 +1127,7 @@ unsafe fn init_controls(hwnd: HWND, state: &mut WindowState) {
         let lvc = LVCOLUMNW {
             mask: LVCF_FMT | LVCF_WIDTH | LVCF_TEXT,
             fmt: LVCFMT_LEFT,
-            cx: state.px(*width),
+            cx: state.px(*width as f32),
             pszText: PWSTR(wide.as_mut_ptr()),
             ..Default::default()
         };
@@ -820,70 +1140,57 @@ unsafe fn init_controls(hwnd: HWND, state: &mut WindowState) {
             );
         }
     }
-
-    // Satu baris status; pakai STATIC biar warnanya bisa ikut tema.
-    state.hwnd_status = unsafe {
-        mk_child(
-            hwnd,
-            Default::default(),
-            w!("STATIC"),
-            PCWSTR::null(),
-            WINDOW_STYLE(0x4000), // SS_LEFT | SS_ENDELLIPSIS
-            IDC_STATUS,
-        )
-    };
 }
 
-unsafe fn layout_controls(hwnd: HWND, state: &WindowState) {
-    let mut rc = RECT::default();
-    unsafe {
-        let _ = GetClientRect(hwnd, &mut rc);
+/// Show and position the native ListView on the Connections tab; hide it on all other tabs.
+fn sync_listview_geometry(_hwnd: HWND, state: &WindowState) {
+    if state.hwnd_list.0.is_null() {
+        return;
     }
-    let w = rc.right - rc.left;
-    let h = rc.bottom - rc.top;
-    let m = state.px(10);
-    let gap = state.px(4);
-    let top = state.px(10);
-    let ctl_h = state.px(30);
-    let status_h = state.px(22);
-
-    let mv = |hw: HWND, x: i32, y: i32, cw: i32, ch: i32| unsafe {
-        let _ = MoveWindow(hw, x, y, cw, ch, true);
-    };
-
-    let mut x = m;
-    for (i, btn) in state.filter_btns.iter().enumerate() {
-        let bw = state.px(FILTER_WIDTHS[i]);
-        mv(*btn, x, top, bw, ctl_h);
-        x += bw + gap;
+    if state.active_tab != Tab::Connections {
+        unsafe {
+            let _ = ShowWindow(state.hwnd_list, SW_HIDE);
+        }
+        return;
     }
-    x += state.px(8);
-    mv(state.hwnd_mode_btn, x, top, state.px(120), ctl_h);
-    x += state.px(120) + state.px(12);
 
-    let theme_w = state.px(120);
-    let theme_x = w - m - theme_w;
-    mv(state.hwnd_theme_btn, theme_x, top, theme_w, ctl_h);
-
-    let loop_w = state.px(170);
-    let search_w = (theme_x - state.px(12) - loop_w - gap - x).clamp(state.px(120), state.px(360));
-    mv(state.hwnd_search, x, top, search_w, ctl_h);
-    x += search_w + gap;
-    mv(state.hwnd_chk_local, x, top, loop_w, ctl_h);
-
-    let list_y = top + ctl_h + state.px(10);
-    let list_h = (h - list_y - status_h - state.px(8)).max(state.px(50));
-    mv(state.hwnd_list, m, list_y, w - 2 * m, list_h);
-    mv(
-        state.hwnd_status,
-        m,
-        list_y + list_h + state.px(5),
-        w - 2 * m,
-        status_h,
+    let frame = layout_frame(
+        &FrameInput {
+            active_tab: Tab::Connections,
+            dark_theme: state.is_dark(),
+            paused: state.paused,
+            status: snapshot_to_status(&state.last_snapshot, state.disconnected),
+            hover: None,
+        },
+        state.client_dip,
     );
+    let chrome = layout_connections_chrome(
+        &ConnectionsChromeInput {
+            active_filter: state.filter,
+            counts: state.filter_counts,
+            history_mode: state.history_mode,
+            hide_loopback: state.hide_loopback,
+            dark_theme: state.is_dark(),
+            hover: None,
+        },
+        frame.content_rect,
+        frame.eye_rect,
+        state.client_dip,
+    );
+    let r = chrome.listview_rect;
+    unsafe {
+        let _ = MoveWindow(
+            state.hwnd_list,
+            state.px(r.x),
+            state.px(r.y),
+            state.px(r.w).max(20),
+            state.px(r.h).max(20),
+            true,
+        );
+        let _ = ShowWindow(state.hwnd_list, SW_SHOW);
+    }
 }
 
-/// Font UI sistem (Segoe UI) sesuai DPI monitor, dipasang ke semua control.
 fn apply_font(state: &mut WindowState) {
     let mut ncm = NONCLIENTMETRICSW {
         cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
@@ -902,15 +1209,13 @@ fn apply_font(state: &mut WindowState) {
         return;
     }
     let new_font = unsafe { CreateFontIndirectW(&ncm.lfMessageFont) };
-    for c in state.all_controls() {
-        unsafe {
-            SendMessageW(
-                c,
-                WM_SETFONT,
-                Some(WPARAM(new_font.0 as usize)),
-                Some(LPARAM(1)),
-            )
-        };
+    unsafe {
+        SendMessageW(
+            state.hwnd_list,
+            WM_SETFONT,
+            Some(WPARAM(new_font.0 as usize)),
+            Some(LPARAM(1)),
+        );
     }
     if !state.font.is_invalid() {
         unsafe {
@@ -920,30 +1225,13 @@ fn apply_font(state: &mut WindowState) {
     state.font = new_font;
 }
 
-/// Terapkan palet terang/gelap ke jendela, control, menu, dan ListView.
 fn apply_theme(hwnd: HWND, state: &mut WindowState) {
-    let dark = state.theme_mode.is_dark();
+    let dark = state.is_dark();
     state.pal = theme::palette(dark);
-    unsafe {
-        let _ = DeleteObject(state.brush_bg.into());
-        let _ = DeleteObject(state.brush_surface.into());
-        state.brush_bg = CreateSolidBrush(state.pal.bg);
-        state.brush_surface = CreateSolidBrush(state.pal.surface);
-    }
 
     theme::apply_title_bar(hwnd, dark);
     theme::apply_menu_mode(dark);
 
-    let mut buttons = state.filter_btns.to_vec();
-    buttons.extend([
-        state.hwnd_mode_btn,
-        state.hwnd_chk_local,
-        state.hwnd_theme_btn,
-    ]);
-    for b in buttons {
-        theme::apply_control_theme(b, dark, w!("DarkMode_Explorer"));
-    }
-    theme::apply_control_theme(state.hwnd_search, dark, w!("DarkMode_CFD"));
     theme::apply_control_theme(state.hwnd_list, dark, w!("DarkMode_Explorer"));
     let header = HWND(
         unsafe { SendMessageW(state.hwnd_list, LVM_GETHEADER, None, None) }.0 as *mut c_void,
@@ -960,77 +1248,36 @@ fn apply_theme(hwnd: HWND, state: &mut WindowState) {
             None,
             Some(LPARAM(state.pal.text.0 as isize)),
         );
-    }
-
-    let label: Vec<u16> = state
-        .theme_mode
-        .label()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    unsafe {
-        let _ = SetWindowTextW(state.hwnd_theme_btn, PCWSTR(label.as_ptr()));
-        let _ = InvalidateRect(Some(hwnd), None, true);
-        for c in state.all_controls() {
-            let _ = InvalidateRect(Some(c), None, true);
-        }
+        let _ = InvalidateRect(Some(state.hwnd_list), None, true);
     }
 }
 
-/// Filter dan bangun ulang baris ListView serta baris status dari `last_snapshot`.
-fn rebuild_view_from_snapshot(state: &mut WindowState) {
-    let mut counts = [0usize; 5];
-    let mut new_rows = Vec::new();
+fn rebuild_listview_rows(state: &mut WindowState) {
+    state.filter_counts = count_connections_by_verdict(
+        &state.last_snapshot.connections,
+        state.history_mode,
+        state.hide_loopback,
+    );
 
-    for c in &state.last_snapshot.connections {
-        if !state.history_mode && c.closed {
-            continue;
-        }
-        if state.hide_loopback && c.verdict == Verdict::Local {
-            continue;
-        }
-        if !state.search_query.is_empty() {
-            let q = &state.search_query;
-            let hit = c.process_name.to_ascii_lowercase().contains(q)
-                || c.key.remote_addr.to_string().contains(q)
-                || c.key.remote_port.to_string().contains(q)
-                || c.domain
-                    .as_deref()
-                    .is_some_and(|d| d.to_ascii_lowercase().contains(q))
-                || c.signer.to_ascii_lowercase().contains(q)
-                || c.service_name
-                    .as_deref()
-                    .is_some_and(|s| s.to_ascii_lowercase().contains(q));
-            if !hit {
-                continue;
-            }
-        }
+    let filtered = filter_connections(
+        &state.last_snapshot.connections,
+        state.filter,
+        state.history_mode,
+        state.hide_loopback,
+    );
 
-        counts[0] += 1;
-        match c.verdict {
-            Verdict::Suspicious => counts[1] += 1,
-            Verdict::Unusual => counts[2] += 1,
-            Verdict::WindowsCommon => counts[3] += 1,
-            Verdict::App => counts[4] += 1,
-            Verdict::Local => {}
-        }
-
-        let verdict_ok = match state.filter {
-            VerdictFilter::All => true,
-            VerdictFilter::Suspicious => c.verdict == Verdict::Suspicious,
-            VerdictFilter::Unusual => c.verdict == Verdict::Unusual,
-            VerdictFilter::Windows => c.verdict == Verdict::WindowsCommon,
-            VerdictFilter::App => c.verdict == Verdict::App,
-        };
-        if !verdict_ok {
-            continue;
-        }
-
+    let mut new_rows = Vec::with_capacity(filtered.len());
+    for c in filtered {
         let sys_time = UNIX_EPOCH + Duration::from_millis(c.first_seen_unix_ms);
         let dt: DateTime<Local> = sys_time.into();
+        let verdict_text = if c.verdict == Verdict::App && c.is_new_destination {
+            "NEW".to_string()
+        } else {
+            c.verdict.to_string()
+        };
         let cols = [
             dt.format("%H:%M:%S").to_string(),
-            c.verdict.to_string(),
+            verdict_text,
             c.direction.to_string(),
             c.key.proto.to_string(),
             format!("{} ({})", c.process_name, c.key.pid),
@@ -1043,24 +1290,7 @@ fn rebuild_view_from_snapshot(state: &mut WindowState) {
             c.signer.clone(),
             c.reasons_text(),
         ];
-        new_rows.push(RowDisplay {
-            conn: c.clone(),
-            cols,
-        });
-    }
-
-    // Label tombol cuma diganti kalau angkanya berubah, biar tidak kedip tiap detik.
-    for i in 0..5 {
-        if counts[i] != state.filter_counts[i] {
-            state.filter_counts[i] = counts[i];
-            let label: Vec<u16> = format!("{} ({})", FILTER_LABELS[i], counts[i])
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            unsafe {
-                let _ = SetWindowTextW(state.filter_btns[i], PCWSTR(label.as_ptr()));
-            }
-        }
+        new_rows.push(RowDisplay { conn: c, cols });
     }
 
     state.rows = new_rows;
@@ -1072,69 +1302,10 @@ fn rebuild_view_from_snapshot(state: &mut WindowState) {
             Some(WPARAM(count)),
             Some(LPARAM((LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize)),
         );
-        let _ = InvalidateRect(Some(state.hwnd_list), None, false);
-    }
-
-    let snap = &state.last_snapshot;
-    let paused = if snap.paused { "[JEDA]   ·   " } else { "" };
-    let lost_warn = if snap.events_lost > 0 || snap.buffers_lost > 0 {
-        "⚠ "
-    } else {
-        ""
-    };
-    let wfp = if snap.wfp_active {
-        "WFP aktif (ICMP/raw dipantau)"
-    } else {
-        "WFP nonaktif (ICMP/raw tidak dipantau)"
-    };
-    let status = format!(
-        "{paused}{count} baris   ·   {} event/dtk   ·   {lost_warn}Events lost: {} (buf {})   ·   {wfp}   ·   UI RAM {:.1} MB",
-        snap.events_per_sec,
-        snap.events_lost,
-        snap.buffers_lost,
-        current_process_ram_mb()
-    );
-    set_status_text(state, &status);
-}
-
-fn set_status_text(state: &WindowState, text: &str) {
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        let _ = SetWindowTextW(state.hwnd_status, PCWSTR(wide.as_ptr()));
-    }
-}
-
-fn fmt_bytes(b: u64) -> String {
-    const KB: f64 = 1024.0;
-    let f = b as f64;
-    if f < KB {
-        format!("{b} B")
-    } else if f < KB * KB {
-        format!("{:.1} KB", f / KB)
-    } else if f < KB * KB * KB {
-        format!("{:.1} MB", f / (KB * KB))
-    } else {
-        format!("{:.2} GB", f / (KB * KB * KB))
-    }
-}
-
-fn current_process_ram_mb() -> f64 {
-    let mut pmc = PROCESS_MEMORY_COUNTERS {
-        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-        ..Default::default()
-    };
-    unsafe {
-        if GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            &mut pmc,
-            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-        )
-        .is_ok()
-        {
-            return pmc.WorkingSetSize as f64 / (1024.0 * 1024.0);
+        if state.active_tab == Tab::Connections {
+            let _ = InvalidateRect(Some(state.hwnd_list), None, false);
         }
     }
-    0.0
 }
 
 fn selected_row(state: &WindowState) -> Option<&RowDisplay> {
@@ -1142,7 +1313,7 @@ fn selected_row(state: &WindowState) -> Option<&RowDisplay> {
         SendMessageW(
             state.hwnd_list,
             LVM_GETNEXTITEM,
-            Some(WPARAM(usize::MAX)), // -1
+            Some(WPARAM(usize::MAX)),
             Some(LPARAM(LVNI_SELECTED as isize)),
         )
     }
@@ -1163,13 +1334,13 @@ unsafe fn show_row_context_menu(hwnd: HWND) {
             menu,
             MF_STRING,
             IDM_CTX_TRUST_PROC,
-            w!("Percayai proses ini (path + signer)"),
+            w!("Trust this process (path + signer)"),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             IDM_CTX_TRUST_DEST,
-            w!("Percayai tujuan ini"),
+            w!("Trust this destination"),
         );
 
         let mut pt = POINT::default();
@@ -1185,6 +1356,20 @@ unsafe fn show_row_context_menu(hwnd: HWND) {
             None,
         );
         let _ = DestroyMenu(menu);
+    }
+}
+
+pub fn fmt_bytes(b: u64) -> String {
+    const KB: f64 = 1024.0;
+    let f = b as f64;
+    if f < KB {
+        format!("{b} B")
+    } else if f < KB * KB {
+        format!("{:.1} KB", f / KB)
+    } else if f < KB * KB * KB {
+        format!("{:.1} MB", f / (KB * KB))
+    } else {
+        format!("{:.2} GB", f / (KB * KB * KB))
     }
 }
 

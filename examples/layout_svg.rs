@@ -344,6 +344,10 @@ impl SvgBuilder {
                     pos.x, pos.y, size
                 );
             }
+            Shape::Image { .. } | Shape::PushClipRoundRect { .. } | Shape::PopClip => {
+                // Embedded bitmap/blur/clip layers are used by the Direct2D window frame,
+                // not the standalone SVG chart previews.
+            }
         }
     }
 

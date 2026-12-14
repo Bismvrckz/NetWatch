@@ -1,0 +1,1068 @@
+//! Pure Rust layout & hit-testing for the NetWatch dashboard window frame (R4).
+//!
+//! Mirrors `design/mockup/index.html`:
+//! - Dark ambient radial-gradient backdrop (`#0b1016`) + large blue-tinted background eye
+//!   (`eye-bg.png`), with a readable light-theme alternative.
+//! - Top bar (44 DIP): eye logo + **NET** bold / **WATCH** light wordmark, centered glass tab
+//!   pill (`Overview · Connections · Processes · Log`) with glowing green active indicator, and
+//!   right-side vector icon buttons (Pause/Resume, Theme, Settings ⚙).
+//! - Frosted glass panel helper (`push_glass_panel`): clips a `CLSID_D2D1GaussianBlur`-blurred
+//!   background eye inside each rounded panel so panels look genuinely frosted over the eye.
+//! - Bottom status bar fed from snapshots (`Events lost N (60 s) · WFP active · RAM x MB · Active connections N`).
+//!
+//! Zero Win32/Direct2D imports so every layout and hit-test rule can be unit-tested cleanly.
+
+use std::f32::consts::TAU;
+
+use crate::ui::layout::sanitize_f32;
+use crate::ui::shapes::{
+    BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, ImageAsset, PathSegment, Point,
+    Rect, Shape, Stroke, TextAlign,
+};
+
+/// Top-level views selectable from the top bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Overview,
+    Connections,
+    Processes,
+    Log,
+    Settings,
+}
+
+impl Tab {
+    /// The 4 tabs shown inside the centered tab pill (Settings lives on the right gear icon).
+    pub const PILL_TABS: [Tab; 4] = [
+        Tab::Overview,
+        Tab::Connections,
+        Tab::Processes,
+        Tab::Log,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Tab::Overview => "Overview",
+            Tab::Connections => "Connections",
+            Tab::Processes => "Processes",
+            Tab::Log => "Log",
+            Tab::Settings => "Settings",
+        }
+    }
+}
+
+/// Interactive controls inside the window frame chrome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameHit {
+    Tab(Tab),
+    Pause,
+    Theme,
+    Settings,
+}
+
+/// Snapshot metrics shown in the bottom status bar.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StatusBarData {
+    pub events_lost_60s: u32,
+    pub wfp_active: bool,
+    /// Core process RAM in megabytes (`None` before the first snapshot arrives).
+    pub core_ram_mb: Option<f64>,
+    pub active_connections: usize,
+    pub paused: bool,
+    pub disconnected: bool,
+}
+
+/// Plain-Rust inputs to [`layout_frame`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameInput {
+    pub active_tab: Tab,
+    pub dark_theme: bool,
+    pub paused: bool,
+    pub status: StatusBarData,
+    pub hover: Option<Point>,
+}
+
+/// Output of [`layout_frame`]: chrome shapes, content rect, background-eye rect, and hit boxes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameLayout {
+    pub shapes: Vec<Shape>,
+    /// Area below the top bar and above the status bar where the active tab places its panels.
+    pub content_rect: Rect,
+    /// Placement of the ambient background eye in window DIP coordinates (passed to [`push_glass_panel`]).
+    pub eye_rect: Rect,
+    pub hit_targets: Vec<(FrameHit, Rect)>,
+    pub hovered: Option<FrameHit>,
+}
+
+/// Color palette for the window frame chrome (dark = exact mockup colors; light = clean readable).
+#[derive(Debug, Clone, Copy)]
+pub struct FrameColors {
+    pub bg: Color,
+    pub glass: Color,
+    pub glass_hi: Color,
+    pub glass_hover: Color,
+    pub border: Color,
+    pub text: Color,
+    pub text_light_wordmark: Color,
+    pub muted: Color,
+    pub blue: Color,
+    pub red: Color,
+    pub amber: Color,
+    pub green: Color,
+}
+
+pub fn frame_colors(dark_theme: bool) -> FrameColors {
+    if dark_theme {
+        FrameColors {
+            bg: Color::rgb8(11, 16, 22),                  // #0b1016
+            glass: Color::rgba8(30, 40, 52, 0.50),        // rgba(30,40,52,.5)
+            glass_hi: Color::rgba8(60, 72, 86, 0.55),     // rgba(60,72,86,.55)
+            glass_hover: Color::rgba8(52, 64, 78, 0.45),
+            border: Color::rgba8(160, 190, 220, 0.14),    // rgba(160,190,220,.14)
+            text: Color::rgb8(223, 232, 241),             // #dfe8f1
+            text_light_wordmark: Color::rgb8(201, 214, 226), // #c9d6e2
+            muted: Color::rgb8(138, 154, 171),            // #8a9aab
+            blue: Color::rgb8(92, 200, 255),              // #5cc8ff
+            red: Color::rgb8(255, 77, 61),                // #ff4d3d
+            amber: Color::rgb8(255, 181, 71),             // #ffb547
+            green: Color::rgb8(79, 209, 161),             // #4fd1a1
+        }
+    } else {
+        FrameColors {
+            bg: Color::rgb8(236, 241, 247),
+            glass: Color::rgba8(255, 255, 255, 0.72),
+            glass_hi: Color::rgba8(255, 255, 255, 0.94),
+            glass_hover: Color::rgba8(232, 240, 248, 0.85),
+            border: Color::rgba8(30, 52, 76, 0.16),
+            text: Color::rgb8(20, 32, 46),
+            text_light_wordmark: Color::rgb8(74, 92, 112),
+            muted: Color::rgb8(86, 104, 122),
+            blue: Color::rgb8(24, 118, 200),
+            red: Color::rgb8(208, 42, 32),
+            amber: Color::rgb8(186, 110, 0),
+            green: Color::rgb8(24, 152, 108),
+        }
+    }
+}
+
+/// Gaussian blur standard deviation (DIP) for the background eye behind frosted glass panels.
+/// In Direct2D, `sigma ≈ 15 DIP` closely matches CSS `backdrop-filter: blur(22px)`.
+pub const GLASS_BLUR_SIGMA: f32 = 15.0;
+
+/// Compute window chrome shapes, content rect, and hit-test rects for `size` (in DIP).
+pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
+    let w = sanitize_f32(size.0).max(0.0);
+    let h = sanitize_f32(size.1).max(0.0);
+    if w < 160.0 || h < 120.0 {
+        return FrameLayout {
+            shapes: Vec::new(),
+            content_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            eye_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            hit_targets: Vec::new(),
+            hovered: None,
+        };
+    }
+
+    let c = frame_colors(input.dark_theme);
+    let pad_x = if w >= 900.0 { 22.0 } else { 14.0 };
+    let pad_top = if h >= 600.0 { 16.0 } else { 10.0 };
+    let top_h = 44.0;
+    let top_gap = 14.0;
+    let status_h = 24.0;
+    let pad_bottom = 8.0;
+
+    // Background eye: centered at (50%, 52%), sized proportionally to the mockup (1150px at 1440px).
+    let eye_size = (w * (1150.0 / 1440.0)).clamp(420.0, 1200.0);
+    let eye_rect = Rect::new(
+        w * 0.50 - eye_size * 0.5,
+        h * 0.52 - eye_size * 0.5,
+        eye_size,
+        eye_size,
+    );
+
+    let content_y = pad_top + top_h + top_gap;
+    let content_h = (h - content_y - status_h - pad_bottom - 6.0).max(40.0);
+    let content_rect = Rect::new(pad_x, content_y, (w - pad_x * 2.0).max(40.0), content_h);
+
+    // Precompute hit targets so hover highlighting can be baked straight into the shapes.
+    let (pill_rect, tab_rects, icon_rects) = compute_top_bar_rects(w, pad_x, pad_top, top_h);
+    let mut hit_targets = Vec::with_capacity(7);
+    for (tab, rect) in &tab_rects {
+        hit_targets.push((FrameHit::Tab(*tab), *rect));
+    }
+    hit_targets.push((FrameHit::Pause, icon_rects[0]));
+    hit_targets.push((FrameHit::Theme, icon_rects[1]));
+    hit_targets.push((FrameHit::Settings, icon_rects[2]));
+
+    let hovered = input
+        .hover
+        .filter(|pt| pt.is_finite())
+        .and_then(|pt| {
+            hit_targets
+                .iter()
+                .find(|(_, r)| r.contains(pt))
+                .map(|(hit, _)| *hit)
+        });
+
+    let mut shapes = Vec::with_capacity(140);
+
+    // 1. Ambient window backdrop + unblurred glowing eye behind everything.
+    push_backdrop(&mut shapes, w, h, input.dark_theme);
+    push_eye_background(&mut shapes, eye_rect, input.dark_theme, 0.0);
+
+    // 2. Top bar: logo + NETWATCH wordmark, centered tab pill, right icon buttons.
+    push_brand(&mut shapes, pad_x, pad_top, top_h, input.dark_theme, &c);
+    push_tab_pill(
+        &mut shapes,
+        pill_rect,
+        &tab_rects,
+        input.active_tab,
+        hovered,
+        eye_rect,
+        (w, h),
+        input.dark_theme,
+        &c,
+    );
+    push_icon_buttons(
+        &mut shapes,
+        &icon_rects,
+        input,
+        hovered,
+        eye_rect,
+        (w, h),
+        &c,
+    );
+
+    // 3. Bottom status bar.
+    let status_y = h - pad_bottom - status_h;
+    push_status_bar(
+        &mut shapes,
+        Rect::new(pad_x, status_y, (w - pad_x * 2.0).max(40.0), status_h),
+        &input.status,
+        &c,
+    );
+
+    FrameLayout {
+        shapes,
+        content_rect,
+        eye_rect,
+        hit_targets,
+        hovered,
+    }
+}
+
+/// Pure hit-test against a previously computed [`FrameLayout`].
+pub fn hit_test_frame(layout: &FrameLayout, point: Point) -> Option<FrameHit> {
+    if !point.is_finite() {
+        return None;
+    }
+    layout
+        .hit_targets
+        .iter()
+        .find(|(_, r)| r.contains(point))
+        .map(|(hit, _)| *hit)
+}
+
+/// Draw a frosted glass rounded panel (matching CSS `.panel { backdrop-filter: blur(22px) }`):
+/// clips a `CLSID_D2D1GaussianBlur`-processed background eye inside the panel, overlays the
+/// translucent glass tint, and finishes with a crisp 1 px border and subtle top edge highlight.
+pub fn push_glass_panel(
+    shapes: &mut Vec<Shape>,
+    panel: Rect,
+    radius: f32,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    dark_theme: bool,
+) {
+    if panel.w <= 0.0 || panel.h <= 0.0 {
+        return;
+    }
+    let c = frame_colors(dark_theme);
+    let (w, h) = window_size;
+
+    // Clip to the rounded panel so the blurred eye never bleeds outside panel edges.
+    shapes.push(Shape::PushClipRoundRect {
+        rect: panel,
+        radius,
+    });
+    // Repaint the smooth backdrop gradients inside the panel clip so the unblurred eye underneath
+    // does not double-expose behind the Gaussian-blurred eye.
+    push_backdrop(shapes, w, h, dark_theme);
+    push_eye_background(shapes, eye_rect, dark_theme, GLASS_BLUR_SIGMA);
+    shapes.push(Shape::PopClip);
+
+    // Translucent frosted tint + crisp 1 px rim.
+    shapes.push(Shape::RoundRect {
+        x: panel.x,
+        y: panel.y,
+        w: panel.w,
+        h: panel.h,
+        radius,
+        fill: Some(Brush::Solid(c.glass)),
+        stroke: Some(Stroke::solid(c.border, 1.0)),
+        blend: BlendMode::Normal,
+    });
+
+    // Subtle specular highlight along the top glass rim.
+    if panel.w > radius * 2.0 + 8.0 {
+        shapes.push(Shape::Line {
+            from: Point::new(panel.x + radius, panel.y + 1.0),
+            to: Point::new(panel.x + panel.w - radius, panel.y + 1.0),
+            color: if dark_theme {
+                Color::rgba8(255, 255, 255, 0.06)
+            } else {
+                Color::rgba8(255, 255, 255, 0.70)
+            },
+            width: 1.0,
+            dash: DashKind::Solid,
+            blend: BlendMode::Normal,
+        });
+    }
+}
+
+/// Render an empty frosted glass panel with a centered `"Coming soon"` label for stub tabs
+/// (Processes, Log, Settings).
+pub fn layout_placeholder_tab(
+    title: &str,
+    subtitle: &str,
+    content_rect: Rect,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    dark_theme: bool,
+) -> Vec<Shape> {
+    let mut shapes = Vec::with_capacity(20);
+    if content_rect.w < 40.0 || content_rect.h < 40.0 {
+        return shapes;
+    }
+    let c = frame_colors(dark_theme);
+    push_glass_panel(shapes.as_mut(), content_rect, 14.0, eye_rect, window_size, dark_theme);
+
+    shapes.push(Shape::Text {
+        pos: Point::new(content_rect.x + 18.0, content_rect.y + 26.0),
+        text: title.to_uppercase(),
+        size: 10.0,
+        weight: FontWeight::SemiBold,
+        color: c.muted,
+        align: TextAlign::Left,
+    });
+
+    let center = content_rect.center();
+    shapes.push(Shape::Text {
+        pos: Point::new(center.x, center.y - 4.0),
+        text: "Coming soon".to_string(),
+        size: 20.0,
+        weight: FontWeight::Light,
+        color: c.text,
+        align: TextAlign::Center,
+    });
+    if !subtitle.is_empty() {
+        shapes.push(Shape::Text {
+            pos: Point::new(center.x, center.y + 20.0),
+            text: subtitle.to_string(),
+            size: 11.5,
+            weight: FontWeight::Normal,
+            color: c.muted,
+            align: TextAlign::Center,
+        });
+    }
+    shapes
+}
+
+// ============================================================================
+// Internal top-bar, backdrop, icon, and status-bar builders
+// ============================================================================
+
+fn push_backdrop(shapes: &mut Vec<Shape>, w: f32, h: f32, dark_theme: bool) {
+    let c = frame_colors(dark_theme);
+    shapes.push(Shape::Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+        fill: Some(Brush::Solid(c.bg)),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+
+    // Two ambient radial glows matching CSS `.app` background in `design/mockup/index.html`.
+    let glow1_center = Point::new(w * 0.48, h * 0.42);
+    let glow1_r = (w.max(h) * 0.44).max(260.0);
+    let glow1_col = if dark_theme {
+        Color::rgba8(92, 200, 255, 0.22)
+    } else {
+        Color::rgba8(92, 200, 255, 0.14)
+    };
+    shapes.push(Shape::Circle {
+        center: glow1_center,
+        radius: glow1_r,
+        fill: Some(Brush::RadialGradient {
+            center: glow1_center,
+            radius: glow1_r,
+            stops: vec![
+                GradientStop::new(0.0, glow1_col),
+                GradientStop::new(0.70, glow1_col.with_alpha(0.0)),
+                GradientStop::new(1.0, glow1_col.with_alpha(0.0)),
+            ],
+        }),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+
+    let glow2_center = Point::new(w * 0.70, 0.0);
+    let glow2_r = (w.max(h) * 0.62).max(340.0);
+    let glow2_col = if dark_theme {
+        Color::rgba8(47, 127, 214, 0.18)
+    } else {
+        Color::rgba8(47, 127, 214, 0.10)
+    };
+    shapes.push(Shape::Circle {
+        center: glow2_center,
+        radius: glow2_r,
+        fill: Some(Brush::RadialGradient {
+            center: glow2_center,
+            radius: glow2_r,
+            stops: vec![
+                GradientStop::new(0.0, glow2_col),
+                GradientStop::new(0.70, glow2_col.with_alpha(0.0)),
+                GradientStop::new(1.0, glow2_col.with_alpha(0.0)),
+            ],
+        }),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+}
+
+fn push_eye_background(shapes: &mut Vec<Shape>, eye_rect: Rect, dark_theme: bool, blur_sigma: f32) {
+    // Soft blue aura mimicking CSS `drop-shadow(0 0 40px rgba(92,200,255,.6))` on `.bgeye`.
+    if dark_theme {
+        let center = eye_rect.center();
+        let aura_r = eye_rect.w * 0.34;
+        shapes.push(Shape::Circle {
+            center,
+            radius: aura_r,
+            fill: Some(Brush::RadialGradient {
+                center,
+                radius: aura_r,
+                stops: vec![
+                    GradientStop::new(0.0, Color::rgba8(92, 200, 255, 0.18)),
+                    GradientStop::new(0.55, Color::rgba8(47, 127, 214, 0.07)),
+                    GradientStop::new(1.0, Color::rgba8(47, 127, 214, 0.0)),
+                ],
+            }),
+            stroke: None,
+            blend: BlendMode::Normal,
+        });
+    }
+
+    shapes.push(Shape::Image {
+        asset: ImageAsset::EyeBg,
+        rect: eye_rect,
+        opacity: if dark_theme { 0.55 } else { 0.14 },
+        dark_theme,
+        blur_sigma,
+    });
+}
+
+fn compute_top_bar_rects(
+    w: f32,
+    pad_x: f32,
+    pad_top: f32,
+    top_h: f32,
+) -> (Rect, Vec<(Tab, Rect)>, [Rect; 3]) {
+    // Right icon buttons: 3 × 38×38 with 8px gap.
+    let ic_size = 38.0;
+    let ic_gap = 8.0;
+    let ic_y = pad_top + (top_h - ic_size) * 0.5;
+    let right_edge = w - pad_x;
+    let r_settings = Rect::new(right_edge - ic_size, ic_y, ic_size, ic_size);
+    let r_theme = Rect::new(r_settings.x - ic_gap - ic_size, ic_y, ic_size, ic_size);
+    let r_pause = Rect::new(r_theme.x - ic_gap - ic_size, ic_y, ic_size, ic_size);
+
+    // Centered tab pill: widths match the mockup's `padding: 8px 22px` + active green dot room.
+    let base_widths: [f32; 4] = [108.0, 120.0, 108.0, 74.0];
+    let tab_gap = 4.0;
+    let pill_pad = 4.0;
+    let raw_total: f32 =
+        base_widths.iter().sum::<f32>() + tab_gap * 3.0 + pill_pad * 2.0;
+
+    // Ensure the pill never collides with the brand on the left or icons on the right on narrow windows.
+    let left_limit = pad_x + 150.0;
+    let right_limit = (r_pause.x - 12.0).max(left_limit + 120.0);
+    let max_pill_w = (right_limit - left_limit).max(120.0);
+    let scale = (max_pill_w / raw_total).min(1.0);
+    let pill_w = raw_total * scale;
+    let pill_h = 38.0;
+    let pill_x = ((w - pill_w) * 0.5).clamp(left_limit, (right_limit - pill_w).max(left_limit));
+    let pill_y = pad_top + (top_h - pill_h) * 0.5;
+    let pill_rect = Rect::new(pill_x, pill_y, pill_w, pill_h);
+
+    let mut cur_x = pill_x + pill_pad * scale;
+    let inner_h = pill_h - pill_pad * 2.0;
+    let inner_y = pill_y + pill_pad;
+    let mut tab_rects = Vec::with_capacity(4);
+    for (idx, &tab) in Tab::PILL_TABS.iter().enumerate() {
+        let tw = base_widths[idx] * scale;
+        tab_rects.push((tab, Rect::new(cur_x, inner_y, tw, inner_h)));
+        cur_x += tw + tab_gap * scale;
+    }
+
+    (pill_rect, tab_rects, [r_pause, r_theme, r_settings])
+}
+
+fn push_brand(
+    shapes: &mut Vec<Shape>,
+    pad_x: f32,
+    pad_top: f32,
+    top_h: f32,
+    dark_theme: bool,
+    c: &FrameColors,
+) {
+    let logo_size = 28.0;
+    let logo_x = pad_x;
+    let logo_y = pad_top + (top_h - logo_size) * 0.5;
+
+    // Subtle cyan glow behind the eye logo in dark mode (matches CSS `drop-shadow(0 0 6px rgba(92,200,255,.6))`).
+    if dark_theme {
+        let lc = Point::new(logo_x + logo_size * 0.5, logo_y + logo_size * 0.5);
+        shapes.push(Shape::Circle {
+            center: lc,
+            radius: 17.0,
+            fill: Some(Brush::RadialGradient {
+                center: lc,
+                radius: 17.0,
+                stops: vec![
+                    GradientStop::new(0.0, Color::rgba8(92, 200, 255, 0.32)),
+                    GradientStop::new(1.0, Color::rgba8(92, 200, 255, 0.0)),
+                ],
+            }),
+            stroke: None,
+            blend: BlendMode::Additive,
+        });
+    }
+
+    shapes.push(Shape::Image {
+        asset: ImageAsset::Logo,
+        rect: Rect::new(logo_x, logo_y, logo_size, logo_size),
+        opacity: 1.0,
+        dark_theme,
+        blur_sigma: 0.0,
+    });
+
+    // Wordmark: **NET** bold + **WATCH** light with 1.2 px letter-spacing (mockup line 17-18).
+    let baseline = pad_top + top_h * 0.5 + 5.5;
+    let mut cursor_x = logo_x + logo_size + 10.0;
+    let tracking = 1.4;
+
+    let net_glyphs: [(&str, f32); 3] = [("N", 11.2), ("E", 8.2), ("T", 8.8)];
+    for (ch, adv) in net_glyphs {
+        shapes.push(Shape::Text {
+            pos: Point::new(cursor_x + adv * 0.5, baseline),
+            text: ch.to_string(),
+            size: 15.0,
+            weight: FontWeight::Bold,
+            color: c.text,
+            align: TextAlign::Center,
+        });
+        cursor_x += adv + tracking;
+    }
+
+    let watch_glyphs: [(&str, f32); 5] = [
+        ("W", 13.4),
+        ("A", 9.6),
+        ("T", 8.0),
+        ("C", 9.4),
+        ("H", 10.4),
+    ];
+    for (ch, adv) in watch_glyphs {
+        shapes.push(Shape::Text {
+            pos: Point::new(cursor_x + adv * 0.5, baseline),
+            text: ch.to_string(),
+            size: 15.0,
+            weight: FontWeight::Light,
+            color: c.text_light_wordmark,
+            align: TextAlign::Center,
+        });
+        cursor_x += adv + tracking;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_tab_pill(
+    shapes: &mut Vec<Shape>,
+    pill_rect: Rect,
+    tab_rects: &[(Tab, Rect)],
+    active_tab: Tab,
+    hovered: Option<FrameHit>,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    dark_theme: bool,
+    c: &FrameColors,
+) {
+    // Frosted pill container.
+    push_glass_panel(shapes, pill_rect, 10.0, eye_rect, window_size, dark_theme);
+
+    for &(tab, r) in tab_rects {
+        let is_active = tab == active_tab;
+        let is_hover = hovered == Some(FrameHit::Tab(tab));
+
+        if is_active {
+            shapes.push(Shape::RoundRect {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+                radius: 7.0,
+                fill: Some(Brush::Solid(c.glass_hi)),
+                stroke: Some(Stroke::solid(c.border, 1.0)),
+                blend: BlendMode::Normal,
+            });
+
+            // Glowing green 6×6 dot to the left of the active tab label (mockup line 23).
+            let dot_center = Point::new(r.x + 15.0, r.y + r.h * 0.5);
+            shapes.push(Shape::Circle {
+                center: dot_center,
+                radius: 7.5,
+                fill: Some(Brush::RadialGradient {
+                    center: dot_center,
+                    radius: 7.5,
+                    stops: vec![
+                        GradientStop::new(0.0, c.green.with_alpha(0.65)),
+                        GradientStop::new(1.0, c.green.with_alpha(0.0)),
+                    ],
+                }),
+                stroke: None,
+                blend: if dark_theme {
+                    BlendMode::Additive
+                } else {
+                    BlendMode::Normal
+                },
+            });
+            shapes.push(Shape::Circle {
+                center: dot_center,
+                radius: 3.0,
+                fill: Some(Brush::Solid(c.green)),
+                stroke: None,
+                blend: BlendMode::Normal,
+            });
+        } else if is_hover {
+            shapes.push(Shape::RoundRect {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+                radius: 7.0,
+                fill: Some(Brush::Solid(c.glass_hover)),
+                stroke: None,
+                blend: BlendMode::Normal,
+            });
+        }
+
+        let label_x = if is_active {
+            r.x + r.w * 0.5 + 5.0
+        } else {
+            r.x + r.w * 0.5
+        };
+        shapes.push(Shape::Text {
+            pos: Point::new(label_x, r.y + r.h * 0.5 + 4.2),
+            text: tab.label().to_string(),
+            size: 12.0,
+            weight: if is_active {
+                FontWeight::SemiBold
+            } else {
+                FontWeight::Normal
+            },
+            color: if is_active || is_hover { c.text } else { c.muted },
+            align: TextAlign::Center,
+        });
+    }
+}
+
+fn push_icon_buttons(
+    shapes: &mut Vec<Shape>,
+    rects: &[Rect; 3],
+    input: &FrameInput,
+    hovered: Option<FrameHit>,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    c: &FrameColors,
+) {
+    let items = [
+        (FrameHit::Pause, rects[0], input.paused),
+        (FrameHit::Theme, rects[1], false),
+        (FrameHit::Settings, rects[2], input.active_tab == Tab::Settings),
+    ];
+
+    for (hit, r, is_on) in items {
+        let is_hover = hovered == Some(hit);
+        push_glass_panel(shapes, r, 9.0, eye_rect, window_size, input.dark_theme);
+        if is_on || is_hover {
+            let fill = if is_on { c.glass_hi } else { c.glass_hover };
+            let border = if is_on && hit == FrameHit::Pause {
+                c.amber.with_alpha(0.55)
+            } else if is_on {
+                c.blue.with_alpha(0.45)
+            } else {
+                c.border
+            };
+            shapes.push(Shape::RoundRect {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+                radius: 9.0,
+                fill: Some(Brush::Solid(fill)),
+                stroke: Some(Stroke::solid(border, 1.0)),
+                blend: BlendMode::Normal,
+            });
+        }
+
+        let icon_col = if is_on && hit == FrameHit::Pause {
+            c.amber
+        } else if is_on || is_hover {
+            c.text
+        } else {
+            c.muted
+        };
+        let ctr = r.center();
+
+        match hit {
+            FrameHit::Pause => {
+                if input.paused {
+                    // Play triangle when paused.
+                    shapes.push(Shape::Path {
+                        start: Point::new(ctr.x - 4.0, ctr.y - 6.0),
+                        segments: vec![
+                            PathSegment::LineTo(Point::new(ctr.x + 6.0, ctr.y)),
+                            PathSegment::LineTo(Point::new(ctr.x - 4.0, ctr.y + 6.0)),
+                        ],
+                        closed: true,
+                        fill: Some(Brush::Solid(icon_col)),
+                        stroke: None,
+                        blend: BlendMode::Normal,
+                    });
+                } else {
+                    // Crisp two-bar pause glyph.
+                    for dx in [-4.5_f32, 1.5_f32] {
+                        shapes.push(Shape::RoundRect {
+                            x: ctr.x + dx,
+                            y: ctr.y - 6.0,
+                            w: 3.0,
+                            h: 12.0,
+                            radius: 1.0,
+                            fill: Some(Brush::Solid(icon_col)),
+                            stroke: None,
+                            blend: BlendMode::Normal,
+                        });
+                    }
+                }
+            }
+            FrameHit::Theme => {
+                if input.dark_theme {
+                    // Crescent moon vector glyph (matches ☾ in mockup).
+                    let mut pts = Vec::with_capacity(18);
+                    // Outer arc (~230 deg) + inner bite arc.
+                    for i in 0..=10 {
+                        let a = 0.55 + (i as f32 / 10.0) * 4.2;
+                        pts.push(Point::new(ctr.x + a.cos() * 6.5, ctr.y + a.sin() * 6.5));
+                    }
+                    for i in (0..=8).rev() {
+                        let a = 1.05 + (i as f32 / 8.0) * 3.2;
+                        pts.push(Point::new(
+                            ctr.x + 2.8 + a.cos() * 5.2,
+                            ctr.y - 1.2 + a.sin() * 5.2,
+                        ));
+                    }
+                    if let Some((&first, rest)) = pts.split_first() {
+                        shapes.push(Shape::Path {
+                            start: first,
+                            segments: rest.iter().copied().map(PathSegment::LineTo).collect(),
+                            closed: true,
+                            fill: Some(Brush::Solid(icon_col)),
+                            stroke: None,
+                            blend: BlendMode::Normal,
+                        });
+                    }
+                } else {
+                    // Crisp sun glyph in light mode.
+                    shapes.push(Shape::Circle {
+                        center: ctr,
+                        radius: 4.0,
+                        fill: None,
+                        stroke: Some(Stroke::solid(icon_col, 1.5)),
+                        blend: BlendMode::Normal,
+                    });
+                    for i in 0..8 {
+                        let a = (i as f32 / 8.0) * TAU;
+                        shapes.push(Shape::Line {
+                            from: Point::new(ctr.x + a.cos() * 6.2, ctr.y + a.sin() * 6.2),
+                            to: Point::new(ctr.x + a.cos() * 8.2, ctr.y + a.sin() * 8.2),
+                            color: icon_col,
+                            width: 1.4,
+                            dash: DashKind::Solid,
+                            blend: BlendMode::Normal,
+                        });
+                    }
+                }
+            }
+            FrameHit::Settings => {
+                // Crisp 8-tooth gear glyph (matches ⚙ in mockup).
+                shapes.push(Shape::Circle {
+                    center: ctr,
+                    radius: 4.6,
+                    fill: None,
+                    stroke: Some(Stroke::solid(icon_col, 1.6)),
+                    blend: BlendMode::Normal,
+                });
+                shapes.push(Shape::Circle {
+                    center: ctr,
+                    radius: 1.6,
+                    fill: Some(Brush::Solid(icon_col)),
+                    stroke: None,
+                    blend: BlendMode::Normal,
+                });
+                for i in 0..8 {
+                    let a = (i as f32 / 8.0) * TAU;
+                    shapes.push(Shape::Line {
+                        from: Point::new(ctr.x + a.cos() * 5.6, ctr.y + a.sin() * 5.6),
+                        to: Point::new(ctr.x + a.cos() * 7.6, ctr.y + a.sin() * 7.6),
+                        color: icon_col,
+                        width: 2.0,
+                        dash: DashKind::Solid,
+                        blend: BlendMode::Normal,
+                    });
+                }
+            }
+            FrameHit::Tab(_) => {}
+        }
+    }
+}
+
+fn push_status_bar(
+    shapes: &mut Vec<Shape>,
+    rect: Rect,
+    status: &StatusBarData,
+    c: &FrameColors,
+) {
+    let y = rect.y + rect.h * 0.5 + 4.0;
+
+    // Left badge: live status / paused / disconnected.
+    let (dot_col, state_label) = if status.disconnected {
+        (c.red, "Disconnected from NetWatch core")
+    } else if status.paused {
+        (c.amber, "Capture paused")
+    } else {
+        (c.green, "Monitoring active")
+    };
+
+    let dot_center = Point::new(rect.x + 6.0, rect.y + rect.h * 0.5);
+    shapes.push(Shape::Circle {
+        center: dot_center,
+        radius: 3.2,
+        fill: Some(Brush::Solid(dot_col)),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+    shapes.push(Shape::Text {
+        pos: Point::new(rect.x + 15.0, y),
+        text: state_label.to_string(),
+        size: 11.0,
+        weight: FontWeight::Normal,
+        color: if status.disconnected {
+            c.red
+        } else if status.paused {
+            c.amber
+        } else {
+            c.muted
+        },
+        align: TextAlign::Left,
+    });
+
+    // Right metrics strip:
+    // "Events lost N (60 s) · WFP active · RAM x.x MB · Active connections N"
+    let ram_val = match status.core_ram_mb {
+        Some(mb) if mb > 0.0 => format!("{mb:.1} MB"),
+        _ => "--".to_string(),
+    };
+    let wfp_val = if status.wfp_active {
+        "active"
+    } else {
+        "inactive"
+    };
+    let segments: Vec<(&str, String, Color)> = vec![
+        (
+            "Events lost ",
+            format!("{} (60 s)", status.events_lost_60s),
+            if status.events_lost_60s > 0 {
+                c.red
+            } else {
+                c.text
+            },
+        ),
+        (
+            "WFP ",
+            wfp_val.to_string(),
+            if status.wfp_active { c.green } else { c.amber },
+        ),
+        ("RAM ", ram_val, c.text),
+        (
+            "Active connections ",
+            status.active_connections.to_string(),
+            c.text,
+        ),
+    ];
+
+    // Lay out right-aligned segments cleanly from right to left so values can carry distinct colors.
+    let mut cursor_right = rect.x + rect.w;
+    for (idx, (prefix, val, val_col)) in segments.iter().enumerate().rev() {
+        let val_w = estimate_text_w(val, 11.0, true);
+        let pre_w = estimate_text_w(prefix, 11.0, false);
+
+        shapes.push(Shape::Text {
+            pos: Point::new(cursor_right, y),
+            text: val.clone(),
+            size: 11.0,
+            weight: FontWeight::SemiBold,
+            color: *val_col,
+            align: TextAlign::Right,
+        });
+        cursor_right -= val_w + 4.0;
+
+        shapes.push(Shape::Text {
+            pos: Point::new(cursor_right, y),
+            text: (*prefix).to_string(),
+            size: 11.0,
+            weight: FontWeight::Normal,
+            color: c.muted,
+            align: TextAlign::Right,
+        });
+        cursor_right -= pre_w;
+
+        if idx > 0 {
+            cursor_right -= 10.0;
+            shapes.push(Shape::Text {
+                pos: Point::new(cursor_right, y),
+                text: "·".to_string(),
+                size: 11.0,
+                weight: FontWeight::Normal,
+                color: c.muted.with_alpha(0.65),
+                align: TextAlign::Center,
+            });
+            cursor_right -= 10.0;
+        }
+    }
+}
+
+fn estimate_text_w(s: &str, size: f32, semibold: bool) -> f32 {
+    let avg_ch = size * if semibold { 0.59 } else { 0.55 };
+    s.chars()
+        .map(|ch| match ch {
+            ' ' | '.' | ':' | 'i' | 'l' | 'I' | '!' | '·' | '(' | ')' => avg_ch * 0.55,
+            'M' | 'W' => avg_ch * 1.40,
+            'A'..='Z' => avg_ch * 1.15,
+            _ => avg_ch,
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::shapes::all_shapes_finite;
+
+    fn sample_input(tab: Tab, dark: bool) -> FrameInput {
+        FrameInput {
+            active_tab: tab,
+            dark_theme: dark,
+            paused: false,
+            status: StatusBarData {
+                events_lost_60s: 12,
+                wfp_active: true,
+                core_ram_mb: Some(14.2),
+                active_connections: 214,
+                paused: false,
+                disconnected: false,
+            },
+            hover: None,
+        }
+    }
+
+    #[test]
+    fn frame_hit_tests_all_tabs_and_icon_buttons() {
+        let layout = layout_frame(&sample_input(Tab::Overview, true), (1440.0, 900.0));
+        assert!(all_shapes_finite(&layout.shapes));
+        assert_eq!(layout.hit_targets.len(), 7);
+
+        // Every hit target's center must hit back to itself.
+        for &(expected_hit, rect) in &layout.hit_targets {
+            assert_eq!(hit_test_frame(&layout, rect.center()), Some(expected_hit));
+        }
+        // Clicking inside content area must not hit any top-bar control.
+        assert_eq!(hit_test_frame(&layout, layout.content_rect.center()), None);
+    }
+
+    #[test]
+    fn frame_supports_all_tabs_dark_and_light_and_small_sizes() {
+        for tab in [
+            Tab::Overview,
+            Tab::Connections,
+            Tab::Processes,
+            Tab::Log,
+            Tab::Settings,
+        ] {
+            for dark in [true, false] {
+                let layout = layout_frame(&sample_input(tab, dark), (1440.0, 900.0));
+                assert!(all_shapes_finite(&layout.shapes));
+                assert!(layout.content_rect.w > 1000.0);
+                assert!(layout.content_rect.h > 700.0);
+            }
+        }
+
+        // Tiny / degenerate sizes must never panic or emit NaN.
+        for sz in [(0.0, 0.0), (100.0, 80.0), (640.0, 400.0), (f32::NAN, 900.0)] {
+            let layout = layout_frame(&sample_input(Tab::Overview, true), sz);
+            assert!(all_shapes_finite(&layout.shapes));
+        }
+    }
+
+    #[test]
+    fn status_bar_renders_core_ram_and_metrics() {
+        let layout = layout_frame(&sample_input(Tab::Overview, true), (1440.0, 900.0));
+        let texts: Vec<&str> = layout
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"14.2 MB"));
+        assert!(texts.contains(&"12 (60 s)"));
+        assert!(texts.contains(&"active"));
+        assert!(texts.contains(&"214"));
+    }
+
+    #[test]
+    fn placeholder_tab_emits_frosted_glass_and_coming_soon() {
+        let frame = layout_frame(&sample_input(Tab::Processes, true), (1440.0, 900.0));
+        let shapes = layout_placeholder_tab(
+            "Processes",
+            "Per-process traffic & listening ports",
+            frame.content_rect,
+            frame.eye_rect,
+            (1440.0, 900.0),
+            true,
+        );
+        assert!(all_shapes_finite(&shapes));
+        assert!(shapes.iter().any(|s| matches!(
+            s,
+            Shape::Text { text, .. } if text == "Coming soon"
+        )));
+        assert!(shapes.iter().any(|s| matches!(
+            s,
+            Shape::Image {
+                asset: ImageAsset::EyeBg,
+                blur_sigma,
+                ..
+            } if *blur_sigma > 0.0
+        )));
+    }
+}

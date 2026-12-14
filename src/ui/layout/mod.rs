@@ -6,6 +6,7 @@
 pub mod beams;
 pub mod events;
 pub mod flow;
+pub mod frame;
 pub mod proc_traffic;
 
 /// Small deterministic PRNG (Park-Miller LCG, same multiplier as the HTML mockup).

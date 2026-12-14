@@ -5,7 +5,10 @@ use std::path::Path;
 
 use windows::core::{w, BOOL, PCSTR};
 use windows::Win32::Foundation::{COLORREF, HWND};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_CAPTION_COLOR, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWM_SYSTEMBACKDROP_TYPE,
+};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Controls::SetWindowTheme;
@@ -75,31 +78,32 @@ pub struct Palette {
 
 pub fn palette(dark: bool) -> Palette {
     if dark {
-        let bg = rgb(32, 32, 32);
-        let surface = rgb(25, 25, 25);
+        // Aligned with `design/mockup/index.html` dark table tints (`.t tr.SUS`, `.UNUSUAL`, etc.).
+        let bg = rgb(11, 16, 22);
+        let surface = rgb(20, 28, 38);
         Palette {
             bg,
             surface,
-            text: rgb(230, 230, 230),
-            muted: rgb(160, 160, 160),
-            row_sus: (rgb(255, 138, 128), rgb(66, 28, 28)),
-            row_unusual: (rgb(240, 196, 100), rgb(58, 46, 20)),
-            row_app: (rgb(230, 230, 230), surface),
-            row_windows: (rgb(160, 160, 160), surface),
-            row_local: (rgb(115, 115, 115), surface),
+            text: rgb(223, 232, 241),
+            muted: rgb(138, 154, 171),
+            row_sus: (rgb(255, 138, 128), rgb(44, 24, 28)),
+            row_unusual: (rgb(255, 198, 102), rgb(42, 34, 20)),
+            row_app: (rgb(223, 232, 241), surface),
+            row_windows: (rgb(154, 167, 180), surface),
+            row_local: (rgb(111, 125, 139), surface),
         }
     } else {
-        let surface = rgb(255, 255, 255);
+        let surface = rgb(252, 253, 255);
         Palette {
-            bg: rgb(243, 243, 243),
+            bg: rgb(236, 241, 247),
             surface,
-            text: rgb(28, 28, 28),
-            muted: rgb(96, 96, 96),
-            row_sus: (rgb(176, 20, 20), rgb(253, 231, 231)),
-            row_unusual: (rgb(138, 84, 0), rgb(255, 245, 214)),
-            row_app: (rgb(28, 28, 28), surface),
-            row_windows: (rgb(100, 100, 100), surface),
-            row_local: (rgb(150, 150, 150), surface),
+            text: rgb(20, 32, 46),
+            muted: rgb(86, 104, 122),
+            row_sus: (rgb(184, 28, 24), rgb(253, 232, 230)),
+            row_unusual: (rgb(152, 90, 0), rgb(255, 244, 214)),
+            row_app: (rgb(20, 32, 46), surface),
+            row_windows: (rgb(92, 108, 124), surface),
+            row_local: (rgb(142, 156, 170), surface),
         }
     }
 }
@@ -122,7 +126,11 @@ pub fn system_prefers_dark() -> bool {
     rc.is_ok() && value == 0
 }
 
-/// Title bar gelap/terang (Windows 10 20H1+ / Windows 11).
+/// Title bar gelap/terang + Windows 11 Mica backdrop untuk area title bar.
+///
+/// Jika `DWMWA_SYSTEMBACKDROP_TYPE` (Windows 11 22H2+) berhasil, title bar otomatis memakai
+/// efek Mica sesuai mode gelap/terang; jika tidak didukung (misalnya Windows 10), fallback
+/// ke warna caption `#0b1016` / `#ecf1f7` agar tetap menyatu dengan kanvas dashboard.
 pub fn apply_title_bar(hwnd: HWND, dark: bool) {
     let flag = BOOL::from(dark);
     unsafe {
@@ -132,6 +140,25 @@ pub fn apply_title_bar(hwnd: HWND, dark: bool) {
             (&flag as *const BOOL).cast(),
             std::mem::size_of::<BOOL>() as u32,
         );
+
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW;
+        let mica_ok = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )
+        .is_ok();
+
+        if !mica_ok {
+            let caption = if dark { rgb(11, 16, 22) } else { rgb(236, 241, 247) };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                (&caption as *const COLORREF).cast(),
+                std::mem::size_of::<COLORREF>() as u32,
+            );
+        }
     }
 }
 
