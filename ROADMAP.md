@@ -68,7 +68,7 @@ Referensi bentuk data: fungsi JS di `design/mockup/index.html` (cari `alerts`, `
 | R1 | G ☑ | **Prototipe:** satu grafik events/s (gaya "glow bundles") digambar Direct2D. Ukur RAM. | A1 | ☑ `examples/d2d_proto.rs`, `design/r1-proto.png`, angka di bawah. Pemilik pilih **opsi C** (dua proses). |
 | I1 | G ☑ | **Protokol IPC (Rust murni).** `src/ipc/protocol.rs`: enum pesan core→UI (`Snapshot` tiap 1 dtk: koneksi, `event_rates`, `process_bytes`, statistik capture; `Alert`; `LogResult`) dan UI→core (`TrustProcess`, `TrustDestination`, `Pause`, `Clear`, `SetSettings`, `ReadLog{days,types,query}`, `Bye`). Bingkai = panjang `u32` little-endian + JSON (`serde_json`, sudah ada). Tolak bingkai > 16 MB / JSON rusak tanpa panic. Tipe yang memakai `Instant` diganti angka (ms sejak start) di sisi pesan. | A2 | ☑ Test: roundtrip tiap pesan; bingkai kepotong/terlalu besar/JSON rusak → error, bukan panic. |
 | I2 | G ☑ | **Named pipe.** `src/ipc/pipe.rs`: server (core) + client (UI), blocking di thread sendiri. Nama `\\.\pipe\netwatch-<session id>`. Keamanan: DACL hanya SYSTEM + Administrators (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, dan server cek `GetNamedPipeClientProcessId` = PID proses UI yang dia jalankan. Satu client sekaligus; client putus → server kembali menunggu. | I1 | ☑ Test (tanpa admin: test boleh pakai DACL user saat ini lewat parameter): client kirim/terima pesan; client kedua ditolak; server tetap hidup setelah client putus. |
-| S1 | C | **Pisah proses.** Core: tanpa jendela utama (cukup message-only window untuk tray), jalankan pipe server, menu tray "Open" / double-click → spawn `netwatch.exe --ui` (kalau UI sudah jalan → fokuskan saja). UI: jendela sekarang dipindah ke mode `--ui`, ambil data dari pipe, kirim perintah lewat pipe, **exit saat jendela ditutup**. Core mati → UI tampilkan "Disconnected". UI crash → core tidak terpengaruh. | I2 | Buka/tutup UI 20× → RAM core tetap ≤ 20 MB; semua fitur jendela lama tetap jalan. |
+| S1 | C/G ◐ | **Pisah proses.** Core: tanpa jendela utama (cukup message-only window untuk tray), jalankan pipe server, menu tray "Open" / double-click → spawn `netwatch.exe --ui` (kalau UI sudah jalan → fokuskan saja). UI: jendela sekarang dipindah ke mode `--ui`, ambil data dari pipe, kirim perintah lewat pipe, **exit saat jendela ditutup**. Core mati → UI tampilkan "Disconnected". UI crash → core tidak terpengaruh. | I2 | ◐ Kode & unit test lulus di `gemini/S1`; menunggu uji manual admin (buka/tutup UI 20× → RAM core ≤ 20 MB; semua fitur jalan). |
 | R2 | C | Modul `ui/d2d.rs` (hanya di proses UI): factory, render target, DirectWrite (font), device lost (`D2DERR_RECREATE_TARGET`). Ambil dari kode R1. | S1 | Jendela UI menggambar grafik R1 dengan data asli dari pipe. |
 | R3 | C+G | **Lapisan bentuk (portable):** `ui/shapes.rs` (`Shape::Line/Curve/Rect/Text/Glow`) + backend Direct2D. Fungsi layout grafik = Rust murni → **G** bisa port layout dari JS mockup (beams, bundles, ribbon) ke fungsi yang mengembalikan `Vec<Shape>`, dengan test. **C** mengerjakan backend gambarnya. | R2 | Test layout (G): jumlah serat = f(koneksi), titik ujung = f(skor). Gambar sama dengan mockup (C, dicek pemilik). |
 | R4 | C | Kerangka jendela baru: top bar (logo NETWATCH, tab, ikon), ganti tab, DPI, tema gelap/terang, background kaca (Mica/Acrylic DWM) + mata blur di belakang. | R2 | Bisa pindah 5 view (kosong dulu); DPI 100/150% rapi. |
@@ -142,7 +142,7 @@ A1 ─ A2 ─┬─ B1 ─ B2 ─ B3 ─ B4 ─┐    (Gemini, branch gemini/*; 
          ├─ B5 ─ B6 ───────────┤
          ├─ B7 ────────────────┘
          ├─ R1 ☑
-         └─ I1 ☑ ─ I2 ☑ ─ S1 ─ R2 ─ R3 ─ R4 ─ V1…V5 ─ P2 ─ P3 ─ P4   (I1, I2 = Gemini; S1, R*, V* = Claude)
+         └─ I1 ☑ ─ I2 ☑ ─ S1 ◐ ─ R2 ─ R3 ─ R4 ─ V1…V5 ─ P2 ─ P3 ─ P4   (I1, I2, S1 = Gemini; R*, V* = Claude)
                                          └─ B8 (setelah R4)
 ```
 
@@ -271,3 +271,59 @@ Semua task lapisan IPC (**I1** dan **I2**) selesai dikerjakan di branch `gemini/
   1. Cek visual 4 file di `design/layout-preview/*.svg` di browser: apakah proporsi, warna, dan kepadatan glow sudah cocok dengan `design/mockup/index.html`?
   2. Untuk `BeamHoverCard` di `beams.rs`, apakah nanti mau digambar langsung lewat helper `Vec<Shape>` di layer layout ini, atau digambar oleh komponen overlay di R4/V1?
   3. Untuk `flow.rs`, apakah pemotongan daftar (misal maksimal 4 proses & 8 tujuan seperti mockup) cukup dilakukan di sisi caller saat menyiapkan `FlowData`, atau perlu opsi `max_items` di dalam `layout_flow`?
+
+---
+
+## Laporan Gemini (S1)
+
+- **Status:** Implementasi pemisahan dua proses (**core** + **UI `--ui`**) selesai dibangun dan lulus seluruh build release serta unit test (`◐` menunggu uji manual oleh pemilik sebagai Administrator karena `netwatch.exe` butuh hak admin).
+- **Branch:** `gemini/S1` (dibuat dari `devel`, belum di-push; `main`, `src/ui/shapes.rs`, dan `src/ui/layout/*` tidak disentuh).
+- **Commits:**
+  - `2eb8d93` — `S1: bump IPC protocol to v2 and add Clear/ApplySettings aggregator support`
+  - `40da3e9` — `S1: split core and --ui processes with tray host, IPC server, and pipe-backed UI`
+  - *(commit laporan ini di `ROADMAP.md` menyusul tepat setelahnya)*
+
+### File baru & berubah
+- **Baru:**
+  - `src/cli.rs` — parsing argumen baris perintah (`LaunchMode::Core` vs `LaunchMode::Ui` untuk `--ui`).
+  - `src/core_ipc.rs` — thread IPC sisi core: memakai `PipeServer` yang di-bind sekali saat startup, tidur penuh (0 snapshot / 0 polling) saat tidak ada UI terbuka, spawn `current_exe --ui` + `accept_one_timeout(child_pid, 10 dtk)`, kirim `SettingsChanged` + `Snapshot` tiap 1 detik (buffer dipakai ulang dan langsung di-drop/dibebaskan saat UI tutup/`Bye`), teruskan `Alert`, fokuskan UI (`AllowSetForegroundWindow` + `CoreToUi::Focus`), tutup UI saat core keluar (`CoreToUi::Shutdown`), plus `WfpController` & pemetaan murni `map_ui_command`.
+  - `src/tray_host.rs` — jendela tersembunyi ringan (`NetWatchCoreHost`, tanpa `WS_VISIBLE`, tanpa ListView/Direct2D) di proses core untuk menampung `TrayManager`, update warna ikon tray (Hijau/Kuning/Merah) tanpa menyalin `Vec<Connection>`, kirim balloon Suspicious, handle menu tray (Open, Jeda/Lanjutkan, Folder Log, WFP Audit, Keluar), dan terima `WM_RESTORE_INSTANCE` dari instance kedua.
+  - `src/core_app.rs` — orkestrasi startup & shutdown bersih proses core (single-instance mutex, `PipeServer::bind_production()`, dialog WFP audit saat startup, ETW, snapshot, aggregator, reconciler, thread IPC, tray host, dan revert WFP audit policy saat keluar).
+  - `src/ui/app.rs` — titik masuk proses UI (`--ui`): konek lewat `connect_production()`, tampilkan dialog `"NetWatch core is not running"` jika core tidak aktif, kirim `Hello`, lalu jalankan jendela utama.
+- **Berubah:**
+  - `src/ipc/protocol.rs` — naikkan `VERSION` ke `2`; tambah `CoreToUi::Focus`, `CoreToUi::Shutdown`, `UiToCore::SetWfpAudit(bool)`, `SnapshotDto::fill_from_shared_state` (dengan penyusutan kapasitas setelah `Clear`), dan `write_frame_with_buf`.
+  - `src/ipc/pipe.rs` — tambah `PipeConnection::send_with_buf` dan perbaiki race kecil di test `server_accepts_new_client_after_first_disconnects` agar menunggu client 2 membaca sebelum `DisconnectNamedPipe`.
+  - `src/model.rs`, `src/logger.rs`, `src/aggregator.rs` — tambah `ConnEvent::Clear`, `ConnEvent::ApplySettings(SettingsConfig)`, dan `JsonlLogger::set_retention_days` (tetap diproses walau sedang dijeda).
+  - `src/ui/window.rs` — dipindah penuh ke proses UI: membaca `CoreToUi` lewat `ClientConnection::try_recv()`, mengirim perintah (`TrustProcess`, `TrustDestination`, `SetSettings`, `Bye`) lewat pipe, menampilkan status `"Disconnected from NetWatch core"` dan berhenti update jika pipe putus, serta **menutup jendela = keluar proses UI** (bukan hide ke tray).
+  - `src/ui/mod.rs`, `src/lib.rs`, `src/main.rs` — daftarkan modul baru dan arahkan `main.rs` ke `run_core_process()` atau `run_ui_process()` sesuai `parse_launch_mode`.
+
+### Verifikasi build, test & cek statis
+- `cargo test` — **52/52 lulus** (0 gagal, 0 warning), termasuk 8 unit test baru:
+  - `cli::tests::no_args_defaults_to_core`, `ui_flag_selects_ui_mode`, `unknown_args_stay_in_core_mode`
+  - `core_ipc::tests::maps_every_ui_command_to_expected_core_action`
+  - `core_ipc::tests::snapshot_from_shared_state_copies_fields_and_shrinks_after_clear`
+  - `core_ipc::tests::handle_ui_command_executes_actions_over_local_pipe` (uji end-to-end semua perintah UI→core lewat named pipe lokal)
+  - `tray_host::tests::compute_tray_status_prioritizes_red_over_yellow_over_green`
+  - `aggregator::tests::clear_and_apply_settings_work_even_when_paused`
+- `cargo test --examples` — **3/3 lulus**.
+- `cargo build --release` — lulus, **0 warning**.
+- `cargo build --release --examples` — lulus, **0 warning**.
+- **Cek statis modul core:** grep `Direct2D|D2D1|d3d|DirectWrite|Dxgi|WC_LISTVIEWW|ICC_LISTVIEW_CLASSES` di seluruh modul core bersih (0 kode/import); `target/release/netwatch.exe` terverifikasi masih memuat manifest `requireAdministrator` dan tidak mereferensikan `d2d1.dll`, `dwrite.dll`, `d3d11.dll`, maupun `dxgi.dll`.
+
+### Checklist uji manual untuk pemilik (jalankan sebagai Administrator)
+Jalankan `target\release\netwatch.exe` (UAC admin) lalu cek urutan ini:
+1. **Startup di tray:** tidak ada jendela yang langsung terbuka; ikon NetWatch muncul di system tray dan hanya ada 1 proses `netwatch.exe` di Task Manager (~15 MB RAM).
+2. **Buka UI dari tray:** klik kiri / double-click ikon tray (atau klik kanan → *Buka NetWatch*) → muncul proses kedua `netwatch.exe --ui` dan jendela menampilkan koneksi live (filter, pencarian, tema, status bar bekerja normal).
+3. **Tutup jendela → proses UI hilang:** klik tombol `X` pada jendela → proses `netwatch.exe --ui` langsung hilang dari Task Manager, proses core tetap jalan di tray, dan RAM core tetap rendah (~15–20 MB).
+4. **Buka/tutup berulang 20×:** buka lalu tutup jendela 20 kali berturut-turut → pastikan tidak ada kebocoran RAM di proses core dan tidak ada proses `netwatch.exe` yatim yang tertinggal.
+5. **Second launch fokuskan UI:** saat UI sedang terbuka di belakang jendela lain (atau di-minimize), jalankan `netwatch.exe` lagi → jendela UI yang ada langsung naik ke depan (tidak membuat jendela kedua). Saat UI sedang tertutup, menjalankan `netwatch.exe` kedua kalinya harus membuka UI.
+6. **Tombol Trust:** klik kanan satu baris koneksi → *Percayai proses ini* / *Percayai tujuan ini* → verdict baris berubah menjadi `APP` dan tersimpan ke `whitelist.toml`.
+7. **Pause / Resume:** klik kanan tray → *Jeda Pemantauan* → status bar di UI menampilkan `[JEDA]` dan koneksi baru tidak bertambah; klik *Lanjutkan Pemantauan* → kembali normal.
+8. **Uji `--ui` tanpa core & core mati:** saat core belum jalan, jalankan `target\release\netwatch.exe --ui` manual → muncul dialog `"NetWatch core is not running"` lalu keluar. (Opsional: jika proses core di-End Task saat UI terbuka, UI menampilkan `"Disconnected from NetWatch core"` dan berhenti update.)
+9. **Exit bersih & restore WFP audit:** klik kanan tray → *Keluar* (coba saat UI sedang terbuka) → jendela UI ikut tertutup bersih, ikon tray hilang, tidak ada proses `netwatch.exe` tersisa, dan jika sebelumnya WFP audit diaktifkan lewat NetWatch, cek `auditpol /get /subcategory:"Filtering Platform Connection"` sudah kembali ke kondisi semula.
+
+### Risiko & pertanyaan terbuka
+1. **Uji `AdminsOnly` + spawn elevated belum dijalankan langsung:** karena lingkungan ini tidak boleh menjalankan `netwatch.exe` sebagai admin, jalur `PipeServer::bind_production()` + `connect_production()` (DACL `SY`/`BA` + verifikasi PID child) perlu dikonfirmasi lewat checklist manual di atas.
+2. **Startup diam di tray vs langsung buka UI:** sesuai spesifikasi S1 (*"No visible window"* di core, *"tray icon appears, Open shows window"*), core sekarang mulai diam di tray sampai user klik ikon tray atau menjalankan `netwatch.exe` lagi. Jika pemilik ingin jendela otomatis terbuka saat pertama kali diluncurkan, cukup tambahkan satu `ipc_tx.send(IpcControl::OpenOrFocusUi)` saat startup core.
+3. **Payload snapshot besar (catatan dari I1/I2):** buffer snapshot kini dipakai ulang saat UI terbuka dan dibebaskan total saat UI tutup, namun jika suatu saat ada >5.000 koneksi aktif terus-menerus sambil UI terbuka, pengiriman ~3 MB JSON/detik tetap perlu dipantau di tahap P2.
+4. **Satu executable untuk core & UI:** ketika Direct2D ditambahkan ke `src/ui/d2d.rs` di R2 nanti, pastikan pemanggilan DLL Direct2D/DWrite tidak memicu load DLL di startup core (misalnya pakai `/DELAYLOAD:d2d1.dll` & `/DELAYLOAD:dwrite.dll` atau `LoadLibraryW` di proses UI saja), karena jika DLL di-import secara statis di satu binary yang sama, Windows loader bisa memuat `d2d1.dll` ke proses core juga! Ini catatan penting sebelum R2.
