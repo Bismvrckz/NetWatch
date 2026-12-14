@@ -12,7 +12,7 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use chrono::{Local, Timelike};
@@ -22,10 +22,11 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FindWindowW, GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetTimer, SetWindowLongPtrW, TranslateMessage, ASFW_ANY, CREATESTRUCTW, GWLP_USERDATA, MSG,
-    SW_SHOW, WM_APP, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowLongPtrW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, ASFW_ANY, CREATESTRUCTW, GWLP_USERDATA, MSG, MSGFLT_ALLOW, SW_SHOW,
+    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::aggregator::SharedState;
@@ -41,8 +42,11 @@ use crate::ui::tray::{
 
 /// Nama kelas jendela tersembunyi milik proses core (berbeda dari jendela UI).
 pub const CORE_HOST_CLASS_NAME: &str = "NetWatchCoreHost";
-/// Pesan khusus dari instance kedua `netwatch.exe` untuk meminta core membuka/memfokuskan UI.
-pub const WM_RESTORE_INSTANCE: u32 = WM_APP + 2;
+/// Nama pesan jendela terdaftar lintas-proses untuk meminta core membuka/memfokuskan dashboard.
+///
+/// Memakai `RegisterWindowMessageW` (rentang sistem `0xC000..=0xFFFF`, bukan `WM_APP + N`)
+/// agar ID pesan dijamin unik secara global di sesi Windows dan tidak bentrok dengan aplikasi lain.
+pub const OPEN_DASHBOARD_MSG_NAME: &str = "NetWatch.OpenOrFocusDashboard";
 
 const IDT_TRAY_TICK: usize = 1;
 
@@ -62,24 +66,71 @@ struct TrayHostState {
     scheduler: NotificationScheduler,
     last_events_lost: u32,
     last_toast_conn: Option<ConnectionKey>,
+    open_msg: u32,
 }
 
-/// Kirim sinyal `WM_RESTORE_INSTANCE` ke proses core yang sudah berjalan agar membuka/memfokuskan UI.
-pub fn notify_existing_core_instance() {
-    let class_wide: Vec<u16> = CORE_HOST_CLASS_NAME
+/// Daftarkan (atau ambil dari cache) ID pesan Win32 untuk membuka/memfokuskan dashboard.
+/// Mengembalikan `0` hanya jika Windows gagal mendaftarkan pesan.
+pub fn open_dashboard_message_id() -> u32 {
+    static MSG_ID: OnceLock<u32> = OnceLock::new();
+    *MSG_ID.get_or_init(|| unsafe {
+        RegisterWindowMessageW(w!("NetWatch.OpenOrFocusDashboard"))
+    })
+}
+
+/// Izinkan pesan terdaftar `msg_id` melewati UIPI (User Interface Privilege Isolation)
+/// khusus pada jendela `hwnd`.
+///
+/// Kenapa perlu? Proses core berjalan elevated (High integrity), sedangkan peluncuran
+/// kedua `netwatch.exe` bisa saja berasal dari proses non-elevated (Medium integrity).
+/// Secara default UIPI memblokir `PostMessageW` dari integritas lebih rendah ke jendela
+/// elevated. Dengan `ChangeWindowMessageFilterEx(..., MSGFLT_ALLOW, None)` pada jendela
+/// tray ini, **hanya** satu pesan terdaftar `NetWatch.OpenOrFocusDashboard` yang diizinkan;
+/// pesan sensitif lain (`WM_COMMAND`, `WM_CLOSE`, `WM_DESTROY`, dll.) tetap diblokir UIPI.
+pub(crate) fn allow_open_dashboard_message(hwnd: HWND, msg_id: u32) -> bool {
+    if msg_id == 0 {
+        return false;
+    }
+    unsafe { ChangeWindowMessageFilterEx(hwnd, msg_id, MSGFLT_ALLOW, None).is_ok() }
+}
+
+fn find_window_by_class(class_name: &str) -> Option<HWND> {
+    let class_wide: Vec<u16> = class_name
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    if let Ok(existing) = unsafe { FindWindowW(PCWSTR(class_wide.as_ptr()), None) } {
-        if !existing.is_invalid() {
-            unsafe {
-                // Instance baru ini baru saja dijalankan user sehingga memegang izin foreground;
-                // serahkan izin itu ke core & UI agar jendela UI bisa tampil di depan layar.
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
-                let _ = PostMessageW(Some(existing), WM_RESTORE_INSTANCE, WPARAM(0), LPARAM(0));
-            }
-        }
+    let hwnd = unsafe { FindWindowW(PCWSTR(class_wide.as_ptr()), None) }.ok()?;
+    if hwnd.is_invalid() {
+        None
+    } else {
+        Some(hwnd)
     }
+}
+
+/// Cek apakah jendela tersembunyi milik proses core saat ini sudah ada di sesi ini.
+pub fn existing_core_window_present() -> bool {
+    find_window_by_class(CORE_HOST_CLASS_NAME).is_some()
+}
+
+fn notify_window_by_class(class_name: &str, msg_id: u32) -> bool {
+    if msg_id == 0 {
+        return false;
+    }
+    let Some(existing) = find_window_by_class(class_name) else {
+        return false;
+    };
+    unsafe {
+        // Instance baru ini baru saja dijalankan user sehingga memegang izin foreground;
+        // serahkan izin itu ke core & proses UI agar jendela UI bisa tampil di depan layar.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        PostMessageW(Some(existing), msg_id, WPARAM(0), LPARAM(0)).is_ok()
+    }
+}
+
+/// Kirim pesan terdaftar `NetWatch.OpenOrFocusDashboard` ke proses core yang sudah berjalan
+/// agar membuka (atau memfokuskan) dashboard. Mengembalikan `true` bila terkirim.
+pub fn notify_existing_core_instance() -> bool {
+    notify_window_by_class(CORE_HOST_CLASS_NAME, open_dashboard_message_id())
 }
 
 /// Tentukan warna status ikon tray dari daftar koneksi tanpa menyalin seluruh `Vec`.
@@ -122,6 +173,7 @@ pub fn run_tray_host(ctx: TrayHostContext) -> anyhow::Result<()> {
             scheduler: NotificationScheduler::new(),
             last_events_lost: 0,
             last_toast_conn: None,
+            open_msg: open_dashboard_message_id(),
         });
         let state_ptr = Box::into_raw(state);
 
@@ -163,6 +215,7 @@ unsafe extern "system" fn tray_wnd_proc(
         let state_ptr = cs.lpCreateParams as *mut TrayHostState;
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
         let state = unsafe { &mut *state_ptr };
+        allow_open_dashboard_message(hwnd, state.open_msg);
         let lang = current_lang(&state.ctx.settings);
         state.tray = Some(TrayManager::new(hwnd, lang));
         unsafe { SetTimer(Some(hwnd), IDT_TRAY_TICK, 1000, None) };
@@ -183,7 +236,7 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_RESTORE_INSTANCE => {
+        m if state.open_msg != 0 && m == state.open_msg => {
             let _ = state.ctx.ipc_tx.send(IpcControl::OpenOrFocusUi);
             LRESULT(0)
         }
@@ -363,11 +416,23 @@ fn apply_tray_menu_theme(settings: &Arc<RwLock<SettingsConfig>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_tray_status;
+    use super::{
+        allow_open_dashboard_message, compute_tray_status, notify_window_by_class,
+        open_dashboard_message_id,
+    };
     use crate::model::{ConnSource, Connection, ConnectionKey, Direction, Proto, Verdict};
     use crate::ui::tray::TrayStatus;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Instant, SystemTime};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
+        PeekMessageW, RegisterClassW, SetWindowLongPtrW, TranslateMessage, UnregisterClassW,
+        CREATESTRUCTW, GWLP_USERDATA, MSG, PM_REMOVE, WM_CREATE, WNDCLASSW, WS_OVERLAPPED,
+    };
 
     fn make_conn(verdict: Verdict) -> Connection {
         let now = Instant::now();
@@ -422,5 +487,112 @@ mod tests {
             ]),
             TrayStatus::Red
         );
+    }
+
+    #[test]
+    fn open_dashboard_message_id_is_registered_and_stable() {
+        let first = open_dashboard_message_id();
+        let second = open_dashboard_message_id();
+        assert!(
+            (0xC000..=0xFFFF).contains(&first),
+            "RegisterWindowMessageW must return an ID in 0xC000..=0xFFFF, got 0x{first:X}"
+        );
+        assert_eq!(first, second);
+    }
+
+    struct TestWndState {
+        expected_msg: u32,
+        hits: AtomicU32,
+    }
+
+    unsafe extern "system" fn test_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_CREATE {
+            let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize) };
+            return LRESULT(0);
+        }
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TestWndState };
+        if !ptr.is_null() {
+            let state = unsafe { &*ptr };
+            if msg == state.expected_msg {
+                state.hits.fetch_add(1, Ordering::SeqCst);
+                return LRESULT(0);
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    #[test]
+    fn registered_message_filter_and_notify_delivers_to_hidden_window() {
+        let msg_id = open_dashboard_message_id();
+        let class_name = format!("NetWatchTrayHostTest_{}", std::process::id());
+        let class_wide: Vec<u16> = class_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            let hinstance: HINSTANCE = GetModuleHandleW(None).expect("module handle").into();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(test_wnd_proc),
+                hInstance: hinstance,
+                lpszClassName: PCWSTR(class_wide.as_ptr()),
+                ..Default::default()
+            };
+            let atom = RegisterClassW(&wc);
+            assert_ne!(atom, 0, "RegisterClassW failed for test window");
+
+            let state = Box::new(TestWndState {
+                expected_msg: msg_id,
+                hits: AtomicU32::new(0),
+            });
+            let state_ptr = Box::into_raw(state);
+
+            let hwnd = CreateWindowExW(
+                Default::default(),
+                PCWSTR(class_wide.as_ptr()),
+                PCWSTR(class_wide.as_ptr()),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(hinstance),
+                Some(state_ptr.cast()),
+            )
+            .expect("CreateWindowExW failed for test window");
+
+            assert!(
+                allow_open_dashboard_message(hwnd, msg_id),
+                "ChangeWindowMessageFilterEx(MSGFLT_ALLOW) should succeed"
+            );
+            assert!(
+                notify_window_by_class(&class_name, msg_id),
+                "FindWindowW + PostMessageW should deliver registered message to hidden window"
+            );
+
+            let mut msg = MSG::default();
+            for _ in 0..32 {
+                if !PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            let hits = (*state_ptr).hits.load(Ordering::SeqCst);
+            let _ = DestroyWindow(hwnd);
+            let _ = UnregisterClassW(PCWSTR(class_wide.as_ptr()), Some(hinstance));
+            drop(Box::from_raw(state_ptr));
+
+            assert_eq!(hits, 1, "hidden test window should receive the registered open message");
+        }
     }
 }
