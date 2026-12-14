@@ -303,15 +303,29 @@ impl AnimBank {
         self.get(AnimKey::DetailFade, 1.0).clamp(0.0, 1.0)
     }
 
-    /// Current sliding tab pill `(x, w)` if initialized.
+    /// Current sliding tab pill `(x, w)` ONLY while actively animating between tabs.
+    /// Returning `None` once settled lets `layout_frame` follow window resize immediately
+    /// without lagging a frame behind the previous window width.
     pub fn tab_indicator(&self) -> Option<(f32, f32)> {
-        let x = self.tweens.get(&AnimKey::TabIndicatorX)?.value();
-        let w = self.tweens.get(&AnimKey::TabIndicatorW)?.value();
+        let tx = self.tweens.get(&AnimKey::TabIndicatorX)?;
+        let tw = self.tweens.get(&AnimKey::TabIndicatorW)?;
+        if tx.is_finished() && tw.is_finished() {
+            return None;
+        }
+        let x = tx.value();
+        let w = tw.value();
         if x.is_finite() && w.is_finite() && w > 0.0 {
             Some((x, w))
         } else {
             None
         }
+    }
+
+    /// Drop any in-flight tab-pill slide (called on `WM_SIZE` / `WM_DPICHANGED` so the
+    /// active tab indicator snaps cleanly to the resized top bar).
+    pub fn clear_tab_indicator(&mut self) {
+        self.tweens.remove(&AnimKey::TabIndicatorX);
+        self.tweens.remove(&AnimKey::TabIndicatorW);
     }
 
     /// Advance every active tween by `dt_ms` milliseconds. Returns `true` if any value changed.
@@ -445,5 +459,26 @@ mod tests {
         assert!((mid.g - 150.0 / 255.0).abs() < 1e-4);
         assert!((mid.b - 100.0 / 255.0).abs() < 1e-4);
         assert!((mid.a - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tab_indicator_returns_some_only_while_animating_and_clears_on_resize() {
+        let mut bank = AnimBank::new();
+        assert!(bank.tab_indicator().is_none());
+
+        bank.animate_to(AnimKey::TabIndicatorX, 100.0, 220.0, DUR_TAB_SLIDE_MS, false);
+        bank.animate_to(AnimKey::TabIndicatorW, 108.0, 120.0, DUR_TAB_SLIDE_MS, false);
+        assert!(bank.tab_indicator().is_some());
+
+        // Settling finishes the slide -> returns None so resize tracks live tab_rects directly.
+        bank.tick(DUR_TAB_SLIDE_MS + 10.0);
+        assert!(bank.tab_indicator().is_none());
+
+        // Mid-flight clear (e.g. window resized while tab was sliding) snaps immediately.
+        bank.animate_to(AnimKey::TabIndicatorX, 220.0, 340.0, DUR_TAB_SLIDE_MS, false);
+        bank.animate_to(AnimKey::TabIndicatorW, 120.0, 108.0, DUR_TAB_SLIDE_MS, false);
+        assert!(bank.tab_indicator().is_some());
+        bank.clear_tab_indicator();
+        assert!(bank.tab_indicator().is_none());
     }
 }

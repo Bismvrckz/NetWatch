@@ -2300,8 +2300,251 @@ fn run_animation_cpu_bench() -> Result<()> {
     Ok(())
 }
 
+/// Measure per-frame resize cost (`D2dRenderer::resize` + scene build + `D2dRenderer::draw`)
+/// across all 5 tabs while stepping the window smoothly between 1440x900 and 960x600.
+fn run_resize_bench() -> Result<()> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
+        PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+        SetWindowPos, ShowWindow, TranslateMessage, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
+
+    unsafe extern "system" fn bench_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    let snap = demo_snapshot();
+    let flow = snapshot_to_flow(&snap);
+    let beams = snapshot_to_beams(&snap);
+    let events = snapshot_to_events(&snap);
+    let conn_filter = ConnectionsFilterState::default();
+    let counts = count_connections_by_verdict(&snap.connections, false, false);
+    let procs_state = ProcessesTabState::default();
+    let log_state = LogTabState::default();
+    let demo_wl = demo_whitelist();
+    let demo_settings = SettingsConfig::default();
+    let settings_state = SettingsTabState::default();
+    let demo_today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+
+    let hwnd = unsafe {
+        let hinstance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(bench_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: w!("NetWatchUiResizeBench"),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            w!("NetWatchUiResizeBench"),
+            w!("NetWatch Resize Bench"),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            PREVIEW_W as i32,
+            PREVIEW_H as i32,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )?;
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        hwnd
+    };
+
+    let pump = || unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    };
+    pump();
+
+    let mut renderer = D2dRenderer::new()?;
+    renderer.set_dpi(96.0);
+    renderer.set_clear_color(frame_colors(true).bg);
+    renderer.attach(hwnd)?;
+    let hw = renderer.is_hardware_accelerated();
+    let anim = AnimBank::new();
+
+    // Warm up once before timing.
+    let warm = build_dashboard_scene_animated(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Overview,
+            dark_theme: true,
+            effects: EffectsMode::Full,
+            paused: false,
+            maximized: false,
+            disconnected: false,
+            hover: None,
+            selected_overview_beam: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_indices: None,
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
+            draw_offscreen_table: false,
+        },
+        (PREVIEW_W as f32, PREVIEW_H as f32),
+        Some(&anim),
+    );
+    renderer.draw(&warm.shapes)?;
+    pump();
+
+    // 40 smooth resize steps: 1440x900 -> 960x600 -> 1440x900
+    let steps: Vec<(u32, u32)> = (0..40)
+        .map(|i| {
+            let t = if i < 20 {
+                i as f32 / 19.0
+            } else {
+                (39 - i) as f32 / 19.0
+            };
+            let w = (1440.0 - 480.0 * t).round() as u32;
+            let h = (900.0 - 300.0 * t).round() as u32;
+            (w, h)
+        })
+        .collect();
+
+    println!("=== NetWatch Resize Frame Time Bench (40 steps 1440x900 <-> 960x600, hw_d2d={hw}) ===");
+    println!(
+        "{:<13} | {:>9} | {:>9} | {:>9} | {:>9} | {:>9} | {:>9}",
+        "Tab", "Resize ms", "Layout ms", "Draw ms", "Total avg", "Total p95", "CPU ms"
+    );
+    println!("{}", "-".repeat(82));
+
+    let tabs = [
+        ("Overview", Tab::Overview),
+        ("Connections", Tab::Connections),
+        ("Processes", Tab::Processes),
+        ("Log", Tab::Log),
+        ("Settings", Tab::Settings),
+    ];
+
+    for (name, tab) in tabs {
+        let mut resize_ms = Vec::with_capacity(steps.len());
+        let mut layout_ms = Vec::with_capacity(steps.len());
+        let mut draw_ms = Vec::with_capacity(steps.len());
+        let mut total_ms = Vec::with_capacity(steps.len());
+
+        let (u0, k0) = read_process_cpu_ms()?;
+        for &(w, h) in &steps {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    w as i32,
+                    h as i32,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            pump();
+
+            let t0 = Instant::now();
+            renderer.resize(w, h)?;
+            let t1 = Instant::now();
+            let size_dip = renderer
+                .target_size_dip()
+                .unwrap_or((w as f32, h as f32));
+            let sc = build_dashboard_scene_animated(
+                &DashboardSceneInput {
+                    snapshot: &snap,
+                    flow: &flow,
+                    beams: &beams,
+                    events: &events,
+                    active_tab: tab,
+                    dark_theme: true,
+                    effects: EffectsMode::Full,
+                    paused: false,
+                    maximized: false,
+                    disconnected: false,
+                    hover: None,
+                    selected_overview_beam: None,
+                    conn_filter: &conn_filter,
+                    conn_counts: counts,
+                    conn_filtered_indices: None,
+                    selected_conn: snap.connections.first(),
+                    selected_conn_row_idx: Some(0),
+                    conn_table_scroll: 0.0,
+                    conn_detail_scroll: 0.0,
+                    procs_state: &procs_state,
+                    log_state: &log_state,
+                    log_retention_days: 30,
+                    today: demo_today,
+                    settings: &demo_settings,
+                    whitelist: &demo_wl,
+                    settings_state: &settings_state,
+                    draw_offscreen_table: false,
+                },
+                size_dip,
+                Some(&anim),
+            );
+            let t2 = Instant::now();
+            renderer.draw(&sc.shapes)?;
+            let t3 = Instant::now();
+
+            resize_ms.push((t1 - t0).as_secs_f64() * 1000.0);
+            layout_ms.push((t2 - t1).as_secs_f64() * 1000.0);
+            draw_ms.push((t3 - t2).as_secs_f64() * 1000.0);
+            total_ms.push((t3 - t0).as_secs_f64() * 1000.0);
+        }
+        let (u1, k1) = read_process_cpu_ms()?;
+        let cpu_ms = (u1 - u0) + (k1 - k0);
+
+        let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let mut sorted = total_ms.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let p95 = sorted[((sorted.len() * 95) / 100).min(sorted.len() - 1)];
+
+        println!(
+            "{:<13} | {:>8.2}ms | {:>8.2}ms | {:>8.2}ms | {:>8.2}ms | {:>8.2}ms | {:>8.1}ms",
+            name,
+            avg(&resize_ms),
+            avg(&layout_ms),
+            avg(&draw_ms),
+            avg(&total_ms),
+            p95,
+            cpu_ms,
+        );
+    }
+
+    drop(renderer);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+    pump();
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--bench-resize") {
+        return run_resize_bench();
+    }
     if args.iter().any(|a| a == "--bench") {
         return run_animation_cpu_bench();
     }

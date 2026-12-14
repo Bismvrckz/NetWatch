@@ -730,7 +730,7 @@ pub fn layout_overview_tab_with_selection(
         (panels.beams_panel.h - 46.0).max(40.0),
     );
     let beams_hover = hover.and_then(|p| local_point(p, beams_inner));
-    let beams_layout = layout_beams_with_selection(
+    let mut beams_layout = layout_beams_with_selection(
         beams_data,
         (beams_inner.w, beams_inner.h),
         beams_hover,
@@ -739,7 +739,7 @@ pub fn layout_overview_tab_with_selection(
         lang,
     );
 
-    let mut beam_shapes = beams_layout.shapes.clone();
+    let mut beam_shapes = std::mem::take(&mut beams_layout.shapes);
     if let Some(card) = &beams_layout.hover_card {
         beam_shapes.extend(layout_beam_hover_card_lang(card, lang));
     }

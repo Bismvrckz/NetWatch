@@ -22,7 +22,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT,
-    InvalidateRect, PAINTSTRUCT, ScreenToClient, SetBkColor, SetTextColor,
+    InvalidateRect, PAINTSTRUCT, ScreenToClient, SetBkColor, SetTextColor, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
@@ -209,7 +209,7 @@ pub fn build_dashboard_scene_animated(
 ) -> DashboardScene {
     let lang = input.settings.language;
     let status = snapshot_to_status(input.snapshot, input.disconnected);
-    let frame = layout_frame_animated(
+    let mut frame = layout_frame_animated(
         &FrameInput {
             active_tab: input.active_tab,
             dark_theme: input.dark_theme,
@@ -224,7 +224,7 @@ pub fn build_dashboard_scene_animated(
         anim,
     );
 
-    let mut shapes = frame.shapes.clone();
+    let mut shapes = std::mem::take(&mut frame.shapes);
     let mut conn_layout = None;
     let mut procs_layout = None;
     let mut log_layout = None;
@@ -301,7 +301,7 @@ pub fn build_dashboard_scene_animated(
                 .selected_conn
                 .or_else(|| sel_idx.and_then(|i| row_refs.get(i).copied()));
 
-            let layout = layout_connections_tab_animated(
+            let mut layout = layout_connections_tab_animated(
                 &ConnectionsLayoutInput {
                     filter: input.conn_filter,
                     counts: input.conn_counts,
@@ -324,11 +324,11 @@ pub fn build_dashboard_scene_animated(
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(layout.shapes.clone());
+            shapes.append(&mut layout.shapes);
             conn_layout = Some(layout);
         }
         Tab::Processes => {
-            let layout = layout_processes_tab_animated(
+            let mut layout = layout_processes_tab_animated(
                 &ProcessesLayoutInput {
                     processes: &input.snapshot.processes,
                     process_bytes: &input.snapshot.process_bytes,
@@ -347,11 +347,11 @@ pub fn build_dashboard_scene_animated(
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(layout.shapes.clone());
+            shapes.append(&mut layout.shapes);
             procs_layout = Some(layout);
         }
         Tab::Log => {
-            let layout = layout_log_tab_animated(
+            let mut layout = layout_log_tab_animated(
                 &LogLayoutInput {
                     state: input.log_state,
                     retention_days: input.log_retention_days,
@@ -370,11 +370,11 @@ pub fn build_dashboard_scene_animated(
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(layout.shapes.clone());
+            shapes.append(&mut layout.shapes);
             log_layout = Some(layout);
         }
         Tab::Settings => {
-            let layout = layout_settings_tab_animated(
+            let mut layout = layout_settings_tab_animated(
                 &SettingsLayoutInput {
                     settings: input.settings,
                     whitelist: input.whitelist,
@@ -392,7 +392,7 @@ pub fn build_dashboard_scene_animated(
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(layout.shapes.clone());
+            shapes.append(&mut layout.shapes);
             settings_layout = Some(layout);
         }
     }
@@ -471,6 +471,8 @@ struct WindowState {
     last_settings_layout: Option<SettingsLayout>,
     renderer: Option<D2dRenderer>,
     hwnd_search: HWND,
+    last_search_px: Option<(i32, i32, i32, i32)>,
+    last_search_visible: bool,
     updating_search_text: bool,
     font: HFONT,
     conn_filter: ConnectionsFilterState,
@@ -513,12 +515,7 @@ impl WindowState {
     }
 
     fn snap_tab_indicator_to_current(&mut self) {
-        if let Some(fl) = &self.last_frame_layout {
-            if let Some((_, rect)) = fl.tab_rects.iter().find(|(t, _)| *t == self.active_tab) {
-                self.anim.restart(AnimKey::TabIndicatorX, rect.x, rect.x, 0.0, true);
-                self.anim.restart(AnimKey::TabIndicatorW, rect.w, rect.w, 0.0, true);
-            }
-        }
+        self.anim.clear_tab_indicator();
     }
 
     fn recompute_effects(&mut self) -> bool {
@@ -654,6 +651,8 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             last_settings_layout: None,
             renderer: None,
             hwnd_search: HWND::default(),
+            last_search_px: None,
+            last_search_visible: false,
             updating_search_text: false,
             font: HFONT::default(),
             conn_filter: ConnectionsFilterState::default(),
@@ -944,20 +943,31 @@ unsafe extern "system" fn wnd_proc(
                     let _ = d2d.resize(width, height);
                 }
                 update_client_dip(hwnd, state);
-                sync_native_controls_geometry(hwnd, state);
                 state.snap_tab_indicator_to_current();
                 sync_anim_timer(hwnd, state);
-                request_repaint(hwnd);
+                // Render synchronously inside WM_SIZE so the Win32 modal sizing loop presents
+                // the resized frame immediately instead of showing stale/stretched/blank bands
+                // while waiting for a low-priority WM_PAINT.
+                if paint_frame(hwnd, state) {
+                    reposition_search_edit_from_layout(state);
+                    unsafe {
+                        let _ = ValidateRect(Some(hwnd), None);
+                    }
+                } else {
+                    sync_native_controls_geometry(hwnd, state);
+                    request_repaint(hwnd);
+                }
             } else {
                 // Keep `client_dip` accurate when minimized/zeroed, pause any animation timer,
                 // and hide the search child so minimized windows burn zero CPU.
                 state.client_dip = (0.0, 0.0);
                 state.anim.finish_all();
                 sync_anim_timer(hwnd, state);
-                if !state.hwnd_search.0.is_null() {
+                if !state.hwnd_search.0.is_null() && state.last_search_visible {
                     unsafe {
                         let _ = ShowWindow(state.hwnd_search, SW_HIDE);
                     }
+                    state.last_search_visible = false;
                 }
             }
             LRESULT(0)
@@ -982,9 +992,16 @@ unsafe extern "system" fn wnd_proc(
                 );
             }
             update_client_dip(hwnd, state);
-            sync_native_controls_geometry(hwnd, state);
             state.snap_tab_indicator_to_current();
-            request_repaint(hwnd);
+            if paint_frame(hwnd, state) {
+                reposition_search_edit_from_layout(state);
+                unsafe {
+                    let _ = ValidateRect(Some(hwnd), None);
+                }
+            } else {
+                sync_native_controls_geometry(hwnd, state);
+                request_repaint(hwnd);
+            }
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
@@ -1428,20 +1445,20 @@ fn update_client_dip(hwnd: HWND, state: &mut WindowState) {
     );
 }
 
-fn paint_frame(hwnd: HWND, state: &mut WindowState) {
+fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
     // Skip all scene building and Direct2D rendering while hidden, minimized, or zero-sized.
     if state.is_hidden {
-        return;
+        return false;
     }
     let mut rc = RECT::default();
     unsafe {
         if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
-            return;
+            return false;
         }
         let _ = GetClientRect(hwnd, &mut rc);
     }
     if rc.right <= rc.left || rc.bottom <= rc.top {
-        return;
+        return false;
     }
 
     let dark = state.is_dark();
@@ -1517,6 +1534,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
             }
         }
     }
+    true
 }
 
 fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
@@ -2822,6 +2840,53 @@ fn set_search_edit_text_and_cue(state: &mut WindowState, text: &str, cue: &str) 
     state.updating_search_text = false;
 }
 
+/// Lightweight resize-time helper: repositions `hwnd_search` from the already-computed active
+/// tab layout without re-running layout or resetting the Edit control's text/cue banner.
+fn reposition_search_edit_from_layout(state: &mut WindowState) {
+    if state.hwnd_search.0.is_null() {
+        return;
+    }
+    let search_rect = match state.active_tab {
+        Tab::Connections => state.last_conn_layout.as_ref().map(|l| l.search_rect),
+        Tab::Processes => state.last_procs_layout.as_ref().map(|l| l.search_rect),
+        Tab::Log => state.last_log_layout.as_ref().map(|l| l.search_rect),
+        Tab::Overview | Tab::Settings => None,
+    };
+
+    if let Some(sr) = search_rect.filter(|r| r.w > 4.0 && r.h > 4.0) {
+        let px_rect = (
+            state.px(sr.x + 10.0),
+            state.px(sr.y + 7.0),
+            state.px(sr.w - 20.0).max(20),
+            state.px((sr.h - 14.0).max(16.0)),
+        );
+        if state.last_search_px != Some(px_rect) {
+            unsafe {
+                let _ = MoveWindow(
+                    state.hwnd_search,
+                    px_rect.0,
+                    px_rect.1,
+                    px_rect.2,
+                    px_rect.3,
+                    true,
+                );
+            }
+            state.last_search_px = Some(px_rect);
+        }
+        if !state.last_search_visible {
+            unsafe {
+                let _ = ShowWindow(state.hwnd_search, SW_SHOW);
+            }
+            state.last_search_visible = true;
+        }
+    } else if state.last_search_visible {
+        unsafe {
+            let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+        }
+        state.last_search_visible = false;
+    }
+}
+
 /// Show and position the native dark search Edit box for tabs that have a search bar.
 fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
     if state.hwnd_search.0.is_null() {
@@ -2846,6 +2911,7 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
         unsafe {
             let _ = ShowWindow(state.hwnd_search, SW_HIDE);
         }
+        state.last_search_visible = false;
         return;
     }
 
@@ -2877,17 +2943,25 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
                 &query,
                 t(lang, StrKey::SearchConnectionsPlaceholder),
             );
+            let px_rect = (
+                state.px(sr.x + 10.0),
+                state.px(sr.y + 7.0),
+                state.px(sr.w - 20.0).max(20),
+                state.px((sr.h - 14.0).max(16.0)),
+            );
             unsafe {
                 let _ = MoveWindow(
                     state.hwnd_search,
-                    state.px(sr.x + 10.0),
-                    state.px(sr.y + 7.0),
-                    state.px(sr.w - 20.0).max(20),
-                    state.px((sr.h - 14.0).max(16.0)),
+                    px_rect.0,
+                    px_rect.1,
+                    px_rect.2,
+                    px_rect.3,
                     true,
                 );
                 let _ = ShowWindow(state.hwnd_search, SW_SHOW);
             }
+            state.last_search_px = Some(px_rect);
+            state.last_search_visible = true;
         }
         Tab::Processes => {
             let layout = layout_processes_tab(
@@ -2912,17 +2986,25 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
                 &query,
                 t(lang, StrKey::SearchProcessesPlaceholder),
             );
+            let px_rect = (
+                state.px(sr.x + 10.0),
+                state.px(sr.y + 7.0),
+                state.px(sr.w - 20.0).max(20),
+                state.px((sr.h - 14.0).max(16.0)),
+            );
             unsafe {
                 let _ = MoveWindow(
                     state.hwnd_search,
-                    state.px(sr.x + 10.0),
-                    state.px(sr.y + 7.0),
-                    state.px(sr.w - 20.0).max(20),
-                    state.px((sr.h - 14.0).max(16.0)),
+                    px_rect.0,
+                    px_rect.1,
+                    px_rect.2,
+                    px_rect.3,
                     true,
                 );
                 let _ = ShowWindow(state.hwnd_search, SW_SHOW);
             }
+            state.last_search_px = Some(px_rect);
+            state.last_search_visible = true;
         }
         Tab::Log => {
             let layout = layout_log_tab(
@@ -2943,21 +3025,32 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
             let sr = layout.search_rect;
             let query = state.log_state.query.clone();
             set_search_edit_text_and_cue(state, &query, t(lang, StrKey::SearchLogPlaceholder));
+            let px_rect = (
+                state.px(sr.x + 10.0),
+                state.px(sr.y + 7.0),
+                state.px(sr.w - 20.0).max(20),
+                state.px((sr.h - 14.0).max(16.0)),
+            );
             unsafe {
                 let _ = MoveWindow(
                     state.hwnd_search,
-                    state.px(sr.x + 10.0),
-                    state.px(sr.y + 7.0),
-                    state.px(sr.w - 20.0).max(20),
-                    state.px((sr.h - 14.0).max(16.0)),
+                    px_rect.0,
+                    px_rect.1,
+                    px_rect.2,
+                    px_rect.3,
                     true,
                 );
                 let _ = ShowWindow(state.hwnd_search, SW_SHOW);
             }
+            state.last_search_px = Some(px_rect);
+            state.last_search_visible = true;
         }
-        _ => unsafe {
-            let _ = ShowWindow(state.hwnd_search, SW_HIDE);
-        },
+        _ => {
+            unsafe {
+                let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+            }
+            state.last_search_visible = false;
+        }
     }
 }
 
