@@ -572,6 +572,47 @@ pub fn translate_shapes(shapes: &mut [Shape], dx: f32, dy: f32) {
     }
 }
 
+/// Scale the opacity of every shape in `shapes` by `factor` (`0.0..=1.0`).
+///
+/// Used for fast eased tab-switch and detail-panel fade-ins without allocating any extra
+/// Direct2D layers or offscreen GPU bitmaps. No-op when `factor >= 0.999`.
+pub fn multiply_shapes_alpha(shapes: &mut [Shape], factor: f32) {
+    if !factor.is_finite() || factor >= 0.999 {
+        return;
+    }
+    let f = factor.clamp(0.0, 1.0);
+    let scale_brush = |b: &mut Brush| match b {
+        Brush::Solid(c) => *c = c.mul_alpha(f),
+        Brush::LinearGradient { stops, .. } | Brush::RadialGradient { stops, .. } => {
+            for st in stops {
+                st.color = st.color.mul_alpha(f);
+            }
+        }
+    };
+    let scale_stroke = |s: &mut Stroke| scale_brush(&mut s.brush);
+
+    for shape in shapes {
+        match shape {
+            Shape::Line { color, .. } => *color = color.mul_alpha(f),
+            Shape::Polyline { stroke, .. } => scale_stroke(stroke),
+            Shape::Path { fill, stroke, .. }
+            | Shape::Rect { fill, stroke, .. }
+            | Shape::RoundRect { fill, stroke, .. }
+            | Shape::Circle { fill, stroke, .. } => {
+                if let Some(br) = fill {
+                    scale_brush(br);
+                }
+                if let Some(st) = stroke {
+                    scale_stroke(st);
+                }
+            }
+            Shape::Text { color, .. } => *color = color.mul_alpha(f),
+            Shape::Image { opacity, .. } => *opacity = (*opacity * f).clamp(0.0, 1.0),
+            Shape::PushClipRoundRect { .. } | Shape::PopClip => {}
+        }
+    }
+}
+
 /// Adapt dark-theme chart shapes (`flow`, `beams`, `events`, hover cards) so they remain
 /// crisp and legible over a light frosted glass panel.
 ///

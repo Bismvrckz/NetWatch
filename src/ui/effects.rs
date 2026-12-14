@@ -7,7 +7,10 @@
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+};
 use windows::core::{BOOL, PCSTR, w};
 
 use crate::config::DashboardEffects;
@@ -57,6 +60,31 @@ pub const fn choose_effects(
 /// Returns `true` when the current Windows session is a Remote Desktop (RDP) session.
 pub fn is_remote_session() -> bool {
     unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
+/// Returns `true` when Windows "Animation effects" (`SPI_GETCLIENTAREAANIMATION`) is enabled.
+/// Defaults to `true` if the OS query fails so animations degrade gracefully.
+pub fn system_animations_enabled() -> bool {
+    let mut enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut i32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if ok.is_ok() {
+        enabled != 0
+    } else {
+        true
+    }
+}
+
+/// Pure selector: UI transitions animate only when both [`EffectsMode::Full`] is active AND
+/// the Windows "Animation effects" system preference is enabled. Otherwise transitions are instant.
+pub const fn animations_enabled(effects: EffectsMode, system_pref: bool) -> bool {
+    !effects.is_simple() && system_pref
 }
 
 /// `NOTIFY_FOR_THIS_SESSION` constant for `WTSRegisterSessionNotification`.
@@ -134,5 +162,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn animations_require_full_effects_and_system_preference() {
+        assert!(animations_enabled(EffectsMode::Full, true));
+        assert!(!animations_enabled(EffectsMode::Full, false));
+        assert!(!animations_enabled(EffectsMode::Simple, true));
+        assert!(!animations_enabled(EffectsMode::Simple, false));
     }
 }

@@ -8,6 +8,9 @@ use crate::model::Verdict;
 use crate::processes::{DestinationSummary, ListeningPortInfo, ProcessSummary};
 use crate::stats::ProcessByteSnapshot;
 use crate::strings::{StrKey, t, tf1, tf3};
+use crate::ui::anim::{
+    AnimBank, HOVER_DOMAIN_PROCS, HOVER_DOMAIN_PROCS_ROW, SEG_PROCS_SORT, hover_id, lerp_color,
+};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::layout::proc_traffic::{
@@ -15,12 +18,12 @@ use crate::ui::layout::proc_traffic::{
 };
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
-    remap_shapes_for_light_theme, translate_shapes,
+    multiply_shapes_alpha, remap_shapes_for_light_theme, translate_shapes,
 };
 use crate::ui::tabs::{
     BadgeTag, TagTone, approx_text_w, derive_process_tags_lang, fmt_bytes_short, fmt_unix_hms,
-    push_button, push_scrollbar, push_search_box_frame, push_section_header,
-    push_segmented_control, push_tag_pill, push_verdict_pill, truncate_text,
+    push_button_anim, push_scrollbar, push_search_box_frame, push_section_header,
+    push_segmented_control_anim, push_tag_pill, push_verdict_pill, truncate_text,
 };
 
 /// Sort mode for the left process list (`Risk / Traffic / Name`).
@@ -139,12 +142,54 @@ pub fn filter_and_sort_processes<'a>(
     list
 }
 
+/// Deterministic 32-bit FNV-1a hash (case-insensitive) for stable process row hover IDs.
+fn fnv1a_lower(s: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.bytes() {
+        h ^= b.to_ascii_lowercase() as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Map a [`ProcessesHit`] to a stable hover animation ID in [`AnimBank`].
+pub fn procs_hit_hover_id(hit: &ProcessesHit) -> u64 {
+    match hit {
+        ProcessesHit::Sort(ProcessSort::Risk) => hover_id(HOVER_DOMAIN_PROCS, 1),
+        ProcessesHit::Sort(ProcessSort::Traffic) => hover_id(HOVER_DOMAIN_PROCS, 2),
+        ProcessesHit::Sort(ProcessSort::Name) => hover_id(HOVER_DOMAIN_PROCS, 3),
+        ProcessesHit::TrustProcess => hover_id(HOVER_DOMAIN_PROCS, 10),
+        ProcessesHit::OpenLocation => hover_id(HOVER_DOMAIN_PROCS, 11),
+        ProcessesHit::SelectProcess(name) => hover_id(HOVER_DOMAIN_PROCS_ROW, fnv1a_lower(name)),
+    }
+}
+
+#[inline]
+fn procs_hover_t(anim: Option<&AnimBank>, hit: &ProcessesHit, fallback_hov: bool) -> f32 {
+    match anim {
+        Some(a) => a.hover_t(procs_hit_hover_id(hit), fallback_hov),
+        None => if fallback_hov { 1.0 } else { 0.0 },
+    }
+}
+
 /// Lay out the full Processes tab matching `#v-procs` in `design/mockup/index.html`.
 pub fn layout_processes_tab(
     input: &ProcessesLayoutInput<'_>,
     content_rect: Rect,
     eye_rect: Rect,
     window_size: (f32, f32),
+) -> ProcessesLayout {
+    layout_processes_tab_animated(input, content_rect, eye_rect, window_size, None)
+}
+
+/// Animated variant of [`layout_processes_tab`] driving eased hover highlights, sliding sort
+/// segmented pill, and right-side detail fade-in from `anim`.
+pub fn layout_processes_tab_animated(
+    input: &ProcessesLayoutInput<'_>,
+    content_rect: Rect,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    anim: Option<&AnimBank>,
 ) -> ProcessesLayout {
     if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
         let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
@@ -246,11 +291,14 @@ pub fn layout_processes_tab(
         effective_selected.as_deref(),
         input.state,
         input.hover,
+        anim,
         input.draw_search_text,
         input.dark_theme,
         lang,
         &c,
     );
+
+    let detail_content_start = shapes.len();
 
     // ------------------------------------------------------------------------
     // 2. Right top: Identity header
@@ -261,6 +309,7 @@ pub fn layout_processes_tab(
         head_panel,
         selected_proc,
         input.hover,
+        anim,
         lang,
         &c,
     );
@@ -310,6 +359,13 @@ pub fn layout_processes_tab(
         &c,
     );
 
+    if let Some(a) = anim {
+        let fade = a.detail_fade();
+        if fade < 0.999 {
+            multiply_shapes_alpha(&mut shapes[detail_content_start..], fade);
+        }
+    }
+
     let hovered = input
         .hover
         .filter(|pt| pt.is_finite())
@@ -347,6 +403,7 @@ fn push_left_process_list(
     selected_name: Option<&str>,
     state: &ProcessesTabState,
     hover: Option<Point>,
+    anim: Option<&AnimBank>,
     draw_search_text: bool,
     dark_theme: bool,
     lang: LanguageSetting,
@@ -405,13 +462,17 @@ fn push_left_process_list(
         hit_targets.push((sort_hits[i].clone(), sr));
         sx += sw;
     }
-    push_segmented_control(
+    let seg_ht = seg_hovered.map_or(0.0, |i| procs_hover_t(anim, &sort_hits[i], true));
+    let sort_pos = anim.map_or(sort_active as f32, |a| a.segment_pos(SEG_PROCS_SORT, sort_active));
+    push_segmented_control_anim(
         shapes,
         sort_outer,
         &sort_labels,
         &sort_widths,
         sort_active,
+        sort_pos,
         seg_hovered,
+        seg_ht,
         c,
     );
 
@@ -520,10 +581,14 @@ fn push_left_process_list(
             Verdict::App if proc.has_new_destination => (None, Some(c.blue)),
             _ => (None, None),
         };
+        let row_hit = ProcessesHit::SelectProcess(proc.name.clone());
+        let row_ht = procs_hover_t(anim, &row_hit, is_hov);
         if is_sel {
             bg = Some(c.blue.with_alpha(if dark_theme { 0.11 } else { 0.15 }));
-        } else if is_hov && bg.is_none() {
-            bg = Some(Color::rgba8(255, 255, 255, if dark_theme { 0.03 } else { 0.25 }));
+        } else if row_ht > 0.01 {
+            let hov_col = Color::rgba8(255, 255, 255, if dark_theme { 0.04 } else { 0.28 });
+            let rest = bg.unwrap_or(hov_col.with_alpha(0.0));
+            bg = Some(lerp_color(rest, hov_col, row_ht));
         }
 
         if let Some(col) = bg {
@@ -660,12 +725,14 @@ fn push_left_process_list(
     (search_rect, max_scroll)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_identity_header(
     shapes: &mut Vec<Shape>,
     hit_targets: &mut Vec<(ProcessesHit, Rect)>,
     panel: Rect,
     selected: Option<&ProcessSummary>,
     hover: Option<Point>,
+    anim: Option<&AnimBank>,
     lang: LanguageSetting,
     c: &FrameColors,
 ) {
@@ -731,8 +798,18 @@ fn push_identity_header(
 
     let trust_hov = has_path && hover.is_some_and(|pt| trust_rect.contains(pt));
     let open_hov = has_path && hover.is_some_and(|pt| open_rect.contains(pt));
-    push_button(shapes, trust_rect, trust_lbl, true, trust_hov, !has_path, c);
-    push_button(shapes, open_rect, open_lbl, false, open_hov, !has_path, c);
+    let trust_ht = if has_path {
+        procs_hover_t(anim, &ProcessesHit::TrustProcess, trust_hov)
+    } else {
+        0.0
+    };
+    let open_ht = if has_path {
+        procs_hover_t(anim, &ProcessesHit::OpenLocation, open_hov)
+    } else {
+        0.0
+    };
+    push_button_anim(shapes, trust_rect, trust_lbl, true, trust_ht, !has_path, c);
+    push_button_anim(shapes, open_rect, open_lbl, false, open_ht, !has_path, c);
     if has_path {
         hit_targets.push((ProcessesHit::TrustProcess, trust_rect));
         hit_targets.push((ProcessesHit::OpenLocation, open_rect));

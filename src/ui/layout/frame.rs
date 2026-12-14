@@ -16,6 +16,7 @@ use std::f32::consts::TAU;
 
 use crate::config::LanguageSetting;
 use crate::strings::{StrKey, t, tf1};
+use crate::ui::anim::{AnimBank, HOVER_DOMAIN_FRAME, hover_id, lerp_color};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
@@ -113,6 +114,24 @@ pub struct FrameInput {
     pub hover: Option<Point>,
 }
 
+/// Stable hover animation ID for any [`FrameHit`] control.
+pub const fn frame_hit_hover_id(hit: FrameHit) -> u64 {
+    let code = match hit {
+        FrameHit::Tab(Tab::Overview) => 1,
+        FrameHit::Tab(Tab::Connections) => 2,
+        FrameHit::Tab(Tab::Processes) => 3,
+        FrameHit::Tab(Tab::Log) => 4,
+        FrameHit::Tab(Tab::Settings) => 5,
+        FrameHit::Pause => 10,
+        FrameHit::Theme => 11,
+        FrameHit::Settings => 12,
+        FrameHit::WinMinimize => 20,
+        FrameHit::WinMaximize => 21,
+        FrameHit::WinClose => 22,
+    };
+    hover_id(HOVER_DOMAIN_FRAME, code)
+}
+
 /// Output of [`layout_frame`]: chrome shapes, content rect, background-eye rect, and hit boxes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameLayout {
@@ -123,6 +142,8 @@ pub struct FrameLayout {
     pub eye_rect: Rect,
     /// Bounds of the custom title bar strip (empty regions act as `HTCAPTION` for dragging).
     pub title_bar_rect: Rect,
+    /// Bounds of the 4 centered pill tabs (used to target the sliding active-tab indicator).
+    pub tab_rects: Vec<(Tab, Rect)>,
     /// Bounds of `[Minimize, Maximize/Restore, Close]` window caption buttons.
     pub caption_buttons: [Rect; 3],
     pub hit_targets: Vec<(FrameHit, Rect)>,
@@ -186,6 +207,16 @@ pub const GLASS_BLUR_SIGMA: f32 = 15.0;
 
 /// Compute window chrome shapes, content rect, and hit-test rects for `size` (in DIP).
 pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
+    layout_frame_animated(input, size, None)
+}
+
+/// Animated variant of [`layout_frame`] driving eased hover highlights and the sliding active-tab
+/// indicator from `anim` (when `None`, renders settled resting states).
+pub fn layout_frame_animated(
+    input: &FrameInput,
+    size: (f32, f32),
+    anim: Option<&AnimBank>,
+) -> FrameLayout {
     let w = sanitize_f32(size.0).max(0.0);
     let h = sanitize_f32(size.1).max(0.0);
     if w < 160.0 || h < 120.0 {
@@ -195,6 +226,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
             content_rect: zero,
             eye_rect: zero,
             title_bar_rect: zero,
+            tab_rects: Vec::new(),
             caption_buttons: [zero; 3],
             hit_targets: Vec::new(),
             hovered: None,
@@ -263,6 +295,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         &tab_rects,
         input.active_tab,
         hovered,
+        anim,
         eye_rect,
         (w, h),
         input.dark_theme,
@@ -275,6 +308,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         &icon_rects,
         input,
         hovered,
+        anim,
         eye_rect,
         (w, h),
         &c,
@@ -287,6 +321,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         &caption_buttons,
         input.maximized,
         hovered,
+        anim,
         input.dark_theme,
         &c,
     );
@@ -306,6 +341,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         content_rect,
         eye_rect,
         title_bar_rect,
+        tab_rects,
         caption_buttons,
         hit_targets,
         hovered,
@@ -768,6 +804,7 @@ fn push_tab_pill(
     tab_rects: &[(Tab, Rect)],
     active_tab: Tab,
     hovered: Option<FrameHit>,
+    anim: Option<&AnimBank>,
     eye_rect: Rect,
     window_size: (f32, f32),
     dark_theme: bool,
@@ -778,68 +815,95 @@ fn push_tab_pill(
     // Frosted pill container (flat in Simple mode).
     push_glass_panel(shapes, pill_rect, 10.0, eye_rect, window_size, dark_theme, effects);
 
+    // 1. Eased hover highlights on non-active tabs.
     for &(tab, r) in tab_rects {
         let is_active = tab == active_tab;
-        let is_hover = hovered == Some(FrameHit::Tab(tab));
-
         if is_active {
+            continue;
+        }
+        let is_hover = hovered == Some(FrameHit::Tab(tab));
+        let ht = anim.map_or(if is_hover { 1.0 } else { 0.0 }, |a| {
+            a.hover_t(frame_hit_hover_id(FrameHit::Tab(tab)), is_hover)
+        });
+        if ht > 0.01 {
             shapes.push(Shape::RoundRect {
                 x: r.x,
                 y: r.y,
                 w: r.w,
                 h: r.h,
                 radius: 7.0,
-                fill: Some(Brush::Solid(c.glass_hi)),
-                stroke: Some(Stroke::solid(c.border, 1.0)),
-                blend: BlendMode::Normal,
-            });
-
-            // Glowing green 6×6 dot to the left of the active tab label (mockup line 23).
-            let dot_center = Point::new(r.x + 15.0, r.y + r.h * 0.5);
-            if !effects.is_simple() {
-                shapes.push(Shape::Circle {
-                    center: dot_center,
-                    radius: 7.5,
-                    fill: Some(Brush::RadialGradient {
-                        center: dot_center,
-                        radius: 7.5,
-                        stops: vec![
-                            GradientStop::new(0.0, c.green.with_alpha(0.65)),
-                            GradientStop::new(1.0, c.green.with_alpha(0.0)),
-                        ],
-                    }),
-                    stroke: None,
-                    blend: if dark_theme {
-                        BlendMode::Additive
-                    } else {
-                        BlendMode::Normal
-                    },
-                });
-            }
-            shapes.push(Shape::Circle {
-                center: dot_center,
-                radius: 3.0,
-                fill: Some(Brush::Solid(c.green)),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-        } else if is_hover {
-            shapes.push(Shape::RoundRect {
-                x: r.x,
-                y: r.y,
-                w: r.w,
-                h: r.h,
-                radius: 7.0,
-                fill: Some(Brush::Solid(c.glass_hover)),
+                fill: Some(Brush::Solid(c.glass_hover.mul_alpha(ht))),
                 stroke: None,
                 blend: BlendMode::Normal,
             });
         }
+    }
 
+    // 2. Sliding active tab pill + glowing green dot (tracks `AnimKey::TabIndicatorX/W`).
+    if let Some((_, active_r)) = tab_rects.iter().find(|&&(t, _)| t == active_tab) {
+        let (ind_x, ind_w) = anim
+            .and_then(|a| a.tab_indicator())
+            .filter(|&(x, w)| x >= pill_rect.x - 4.0 && x + w <= pill_rect.x + pill_rect.w + 4.0)
+            .unwrap_or((active_r.x, active_r.w));
+
+        shapes.push(Shape::RoundRect {
+            x: ind_x,
+            y: active_r.y,
+            w: ind_w,
+            h: active_r.h,
+            radius: 7.0,
+            fill: Some(Brush::Solid(c.glass_hi)),
+            stroke: Some(Stroke::solid(c.border, 1.0)),
+            blend: BlendMode::Normal,
+        });
+
+        // Glowing green 6×6 dot sliding along with the active tab pill.
+        let dot_center = Point::new(ind_x + 15.0, active_r.y + active_r.h * 0.5);
+        if !effects.is_simple() {
+            shapes.push(Shape::Circle {
+                center: dot_center,
+                radius: 7.5,
+                fill: Some(Brush::RadialGradient {
+                    center: dot_center,
+                    radius: 7.5,
+                    stops: vec![
+                        GradientStop::new(0.0, c.green.with_alpha(0.65)),
+                        GradientStop::new(1.0, c.green.with_alpha(0.0)),
+                    ],
+                }),
+                stroke: None,
+                blend: if dark_theme {
+                    BlendMode::Additive
+                } else {
+                    BlendMode::Normal
+                },
+            });
+        }
+        shapes.push(Shape::Circle {
+            center: dot_center,
+            radius: 3.0,
+            fill: Some(Brush::Solid(c.green)),
+            stroke: None,
+            blend: BlendMode::Normal,
+        });
+    }
+
+    // 3. Tab labels on top of the sliding indicator.
+    for &(tab, r) in tab_rects {
+        let is_active = tab == active_tab;
+        let is_hover = hovered == Some(FrameHit::Tab(tab));
+        let ht = anim.map_or(if is_hover { 1.0 } else { 0.0 }, |a| {
+            a.hover_t(frame_hit_hover_id(FrameHit::Tab(tab)), is_hover)
+        });
         let label_x = if is_active {
             r.x + r.w * 0.5 + 5.0
         } else {
             r.x + r.w * 0.5
+        };
+        let col = if is_active {
+            c.text
+        } else {
+            lerp_color(c.muted, c.text, ht)
         };
         shapes.push(Shape::Text {
             pos: Point::new(label_x, r.y + r.h * 0.5 + 4.2),
@@ -850,17 +914,19 @@ fn push_tab_pill(
             } else {
                 FontWeight::Normal
             },
-            color: if is_active || is_hover { c.text } else { c.muted },
+            color: col,
             align: TextAlign::Center,
         });
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_icon_buttons(
     shapes: &mut Vec<Shape>,
     rects: &[Rect; 3],
     input: &FrameInput,
     hovered: Option<FrameHit>,
+    anim: Option<&AnimBank>,
     eye_rect: Rect,
     window_size: (f32, f32),
     c: &FrameColors,
@@ -873,15 +939,22 @@ fn push_icon_buttons(
 
     for (hit, r, is_on) in items {
         let is_hover = hovered == Some(hit);
+        let ht = anim.map_or(if is_hover { 1.0 } else { 0.0 }, |a| {
+            a.hover_t(frame_hit_hover_id(hit), is_hover)
+        });
         push_glass_panel(shapes, r, 9.0, eye_rect, window_size, input.dark_theme, input.effects);
-        if is_on || is_hover {
-            let fill = if is_on { c.glass_hi } else { c.glass_hover };
+        if is_on || ht > 0.01 {
+            let fill = if is_on {
+                lerp_color(c.glass_hi, c.glass_hover, ht * 0.35)
+            } else {
+                c.glass_hover.mul_alpha(ht)
+            };
             let border = if is_on && hit == FrameHit::Pause {
                 c.amber.with_alpha(0.55)
             } else if is_on {
                 c.blue.with_alpha(0.45)
             } else {
-                c.border
+                lerp_color(c.border, c.blue.with_alpha(0.35), ht)
             };
             shapes.push(Shape::RoundRect {
                 x: r.x,
@@ -897,10 +970,10 @@ fn push_icon_buttons(
 
         let icon_col = if is_on && hit == FrameHit::Pause {
             c.amber
-        } else if is_on || is_hover {
+        } else if is_on {
             c.text
         } else {
-            c.muted
+            lerp_color(c.muted, c.text, ht)
         };
         let ctr = r.center();
 
@@ -1030,6 +1103,7 @@ fn push_caption_buttons(
     rects: &[Rect; 3],
     maximized: bool,
     hovered: Option<FrameHit>,
+    anim: Option<&AnimBank>,
     dark_theme: bool,
     c: &FrameColors,
 ) {
@@ -1050,51 +1124,44 @@ fn push_caption_buttons(
         (FrameHit::WinClose, rects[2]),
     ];
 
+    let rest_fill = if dark_theme {
+        Color::rgba8(30, 40, 52, 0.28)
+    } else {
+        Color::rgba8(255, 255, 255, 0.45)
+    };
+    let rest_border = c.border.mul_alpha(0.75);
+
     for (hit, r) in items {
         let is_hover = hovered == Some(hit);
         let is_close = hit == FrameHit::WinClose;
+        let ht = anim.map_or(if is_hover { 1.0 } else { 0.0 }, |a| {
+            a.hover_t(frame_hit_hover_id(hit), is_hover)
+        });
 
-        if is_hover {
-            let (fill, border) = if is_close {
-                (Color::rgb8(232, 47, 56), Color::rgba8(255, 110, 116, 0.55))
-            } else {
-                (c.glass_hover, c.border)
-            };
-            shapes.push(Shape::RoundRect {
-                x: r.x,
-                y: r.y,
-                w: r.w,
-                h: r.h,
-                radius: 8.0,
-                fill: Some(Brush::Solid(fill)),
-                stroke: Some(Stroke::solid(border, 1.0)),
-                blend: BlendMode::Normal,
-            });
+        let (target_fill, target_border) = if is_close {
+            (Color::rgb8(232, 47, 56), Color::rgba8(255, 110, 116, 0.55))
         } else {
-            let rest_fill = if dark_theme {
-                Color::rgba8(30, 40, 52, 0.28)
-            } else {
-                Color::rgba8(255, 255, 255, 0.45)
-            };
-            shapes.push(Shape::RoundRect {
-                x: r.x,
-                y: r.y,
-                w: r.w,
-                h: r.h,
-                radius: 8.0,
-                fill: Some(Brush::Solid(rest_fill)),
-                stroke: Some(Stroke::solid(c.border.mul_alpha(0.75), 1.0)),
-                blend: BlendMode::Normal,
-            });
-        }
-
-        let glyph_col = if is_hover && is_close {
-            Color::rgb8(255, 255, 255)
-        } else if is_hover {
-            c.text
-        } else {
-            c.muted
+            (c.glass_hover, c.border)
         };
+        let fill = lerp_color(rest_fill, target_fill, ht);
+        let border = lerp_color(rest_border, target_border, ht);
+        shapes.push(Shape::RoundRect {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            radius: 8.0,
+            fill: Some(Brush::Solid(fill)),
+            stroke: Some(Stroke::solid(border, 1.0)),
+            blend: BlendMode::Normal,
+        });
+
+        let target_glyph = if is_close {
+            Color::rgb8(255, 255, 255)
+        } else {
+            c.text
+        };
+        let glyph_col = lerp_color(c.muted, target_glyph, ht);
         let ctr = r.center();
 
         match hit {

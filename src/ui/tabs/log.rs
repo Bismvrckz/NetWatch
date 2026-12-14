@@ -9,14 +9,18 @@ use chrono::{DateTime, Local, NaiveDate};
 use crate::config::LanguageSetting;
 use crate::logger::{LogEntry, LogEventType, MAX_LOG_RESULTS};
 use crate::strings::{StrKey, t, tf1, tf2};
+use crate::ui::anim::{
+    AnimBank, HOVER_DOMAIN_LOG, HOVER_DOMAIN_LOG_ROW, SEG_LOG_RANGE, hover_id,
+};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
+    multiply_shapes_alpha,
 };
 use crate::ui::tabs::{
-    approx_text_w, push_button, push_chip, push_kv_row, push_scrollbar, push_search_box_frame,
-    push_section_header, push_segmented_control, truncate_text,
+    approx_text_w, push_button_anim, push_chip_anim, push_kv_row, push_scrollbar,
+    push_search_box_frame, push_section_header, push_segmented_control_anim, truncate_text,
 };
 
 /// Log time-range selector (`Today / 7 days / 30 days`).
@@ -466,12 +470,50 @@ pub fn export_logs_to_jsonl(entries: &[&LogEntry]) -> String {
     out
 }
 
+/// Map a [`LogHit`] to a stable hover animation ID in [`AnimBank`].
+pub fn log_hit_hover_id(hit: LogHit) -> u64 {
+    match hit {
+        LogHit::ToggleType(LogTypeChip::Alert) => hover_id(HOVER_DOMAIN_LOG, 1),
+        LogHit::ToggleType(LogTypeChip::NewDestination) => hover_id(HOVER_DOMAIN_LOG, 2),
+        LogHit::ToggleType(LogTypeChip::TrustChange) => hover_id(HOVER_DOMAIN_LOG, 3),
+        LogHit::ToggleType(LogTypeChip::Capture) => hover_id(HOVER_DOMAIN_LOG, 4),
+        LogHit::Range(LogRange::Today) => hover_id(HOVER_DOMAIN_LOG, 10),
+        LogHit::Range(LogRange::Days7) => hover_id(HOVER_DOMAIN_LOG, 11),
+        LogHit::Range(LogRange::Days30) => hover_id(HOVER_DOMAIN_LOG, 12),
+        LogHit::ExportCsv => hover_id(HOVER_DOMAIN_LOG, 20),
+        LogHit::ExportJsonl => hover_id(HOVER_DOMAIN_LOG, 21),
+        LogHit::ShowInConnections => hover_id(HOVER_DOMAIN_LOG, 22),
+        LogHit::CopyJson => hover_id(HOVER_DOMAIN_LOG, 23),
+        LogHit::SelectRow(idx) => hover_id(HOVER_DOMAIN_LOG_ROW, idx as u32),
+    }
+}
+
+#[inline]
+fn log_hover_t(anim: Option<&AnimBank>, hit: LogHit, fallback_hov: bool) -> f32 {
+    match anim {
+        Some(a) => a.hover_t(log_hit_hover_id(hit), fallback_hov),
+        None => if fallback_hov { 1.0 } else { 0.0 },
+    }
+}
+
 /// Lay out the full Log tab matching `#v-log` in `design/mockup/index.html`.
 pub fn layout_log_tab(
     input: &LogLayoutInput<'_>,
     content_rect: Rect,
     eye_rect: Rect,
     window_size: (f32, f32),
+) -> LogLayout {
+    layout_log_tab_animated(input, content_rect, eye_rect, window_size, None)
+}
+
+/// Animated variant of [`layout_log_tab`] driving eased hover highlights, sliding range control,
+/// and detail-panel fade-in from `anim`.
+pub fn layout_log_tab_animated(
+    input: &LogLayoutInput<'_>,
+    content_rect: Rect,
+    eye_rect: Rect,
+    window_size: (f32, f32),
+    anim: Option<&AnimBank>,
 ) -> LogLayout {
     if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
         let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
@@ -601,14 +643,16 @@ pub fn layout_log_tab(
 
     for (chip, idx, r) in chip_specs {
         let dot_col = chip_color(chip, &c);
-        push_chip(
+        let hit = LogHit::ToggleType(chip);
+        let ht = log_hover_t(anim, hit, hovered_toolbar == Some(hit));
+        push_chip_anim(
             &mut shapes,
             r,
             chip.label_lang(lang),
             Some(dot_col),
             Some((counts[idx], c.text)),
             input.state.enabled_types[idx],
-            hovered_toolbar == Some(LogHit::ToggleType(chip)),
+            ht,
             &c,
         );
     }
@@ -618,13 +662,17 @@ pub fn layout_log_tab(
         LogRange::Days7 => 1,
         LogRange::Days30 => 2,
     };
-    push_segmented_control(
+    let range_ht = range_hovered.map_or(0.0, |i| log_hover_t(anim, LogHit::Range(range_opts[i]), true));
+    let range_pos = anim.map_or(range_active as f32, |a| a.segment_pos(SEG_LOG_RANGE, range_active));
+    push_segmented_control_anim(
         &mut shapes,
         range_outer,
         &range_labels,
         &range_widths,
         range_active,
+        range_pos,
         range_hovered,
+        range_ht,
         &c,
     );
 
@@ -639,21 +687,35 @@ pub fn layout_log_tab(
     );
 
     let export_disabled = visible_indices.is_empty();
-    push_button(
+    let csv_ht = if export_disabled {
+        0.0
+    } else {
+        log_hover_t(anim, LogHit::ExportCsv, hovered_toolbar == Some(LogHit::ExportCsv))
+    };
+    let jsonl_ht = if export_disabled {
+        0.0
+    } else {
+        log_hover_t(
+            anim,
+            LogHit::ExportJsonl,
+            hovered_toolbar == Some(LogHit::ExportJsonl),
+        )
+    };
+    push_button_anim(
         &mut shapes,
         csv_rect,
         csv_lbl,
         false,
-        !export_disabled && hovered_toolbar == Some(LogHit::ExportCsv),
+        csv_ht,
         export_disabled,
         &c,
     );
-    push_button(
+    push_button_anim(
         &mut shapes,
         jsonl_rect,
         jsonl_lbl,
         false,
-        !export_disabled && hovered_toolbar == Some(LogHit::ExportJsonl),
+        jsonl_ht,
         export_disabled,
         &c,
     );
@@ -694,6 +756,7 @@ pub fn layout_log_tab(
         input.today,
         input.state.list_scroll,
         input.hover,
+        anim,
         input.dark_theme,
         lang,
         &c,
@@ -712,6 +775,7 @@ pub fn layout_log_tab(
         input.retention_days,
         input.state.detail_scroll,
         input.hover,
+        anim,
         input.dark_theme,
         lang,
         &c,
@@ -757,6 +821,7 @@ fn push_grouped_log_list(
     today: NaiveDate,
     scroll_y: f32,
     hover: Option<Point>,
+    anim: Option<&AnimBank>,
     dark_theme: bool,
     lang: LanguageSetting,
     c: &FrameColors,
@@ -841,12 +906,18 @@ fn push_grouped_log_list(
                     let row_rect = Rect::new(inner_x, y, inner_w, row_h);
                     let is_sel = selected_idx == Some(*entry_idx);
                     let is_hov = hover.is_some_and(|pt| list_clip.contains(pt) && row_rect.contains(pt));
+                    let row_ht = log_hover_t(anim, LogHit::SelectRow(*entry_idx), is_hov);
 
-                    if is_sel || is_hov {
+                    if is_sel || row_ht > 0.01 {
                         let bg = if is_sel {
                             c.blue.with_alpha(if dark_theme { 0.11 } else { 0.15 })
                         } else {
-                            Color::rgba8(255, 255, 255, if dark_theme { 0.03 } else { 0.28 })
+                            Color::rgba8(
+                                255,
+                                255,
+                                255,
+                                (if dark_theme { 0.04 } else { 0.30 }) * row_ht,
+                            )
                         };
                         shapes.push(Shape::RoundRect {
                             x: row_rect.x,
@@ -966,6 +1037,7 @@ fn push_log_detail_panel(
     retention_days: u64,
     scroll_y: f32,
     hover: Option<Point>,
+    anim: Option<&AnimBank>,
     dark_theme: bool,
     lang: LanguageSetting,
     c: &FrameColors,
@@ -978,6 +1050,7 @@ fn push_log_detail_panel(
         rect: panel,
         radius: 14.0,
     });
+    let detail_content_start = shapes.len();
 
     let Some(entry) = selected else {
         push_section_header(shapes, inner_x, panel.y + 26.0, t(lang, StrKey::LogEntryHeading), c);
@@ -1102,15 +1175,16 @@ fn push_log_detail_panel(
         let bw = (approx_text_w(lbl, 11.0) + 22.0).max(136.0);
         let r = Rect::new(bx, y, bw, btn_h);
         let vis = r.y + r.h > panel.y && r.y < panel.y + panel.h;
-        push_button(
-            shapes,
-            r,
-            lbl,
-            true,
-            vis && hover.is_some_and(|pt| r.contains(pt)),
-            false,
-            c,
-        );
+        let show_ht = if vis {
+            log_hover_t(
+                anim,
+                LogHit::ShowInConnections,
+                hover.is_some_and(|pt| r.contains(pt)),
+            )
+        } else {
+            0.0
+        };
+        push_button_anim(shapes, r, lbl, true, show_ht, false, c);
         if vis {
             hit_targets.push((LogHit::ShowInConnections, r));
         }
@@ -1120,15 +1194,16 @@ fn push_log_detail_panel(
     let copy_w = (approx_text_w(copy_lbl, 11.0) + 22.0).max(84.0);
     let copy_r = Rect::new(bx, y, copy_w, btn_h);
     let vis = copy_r.y + copy_r.h > panel.y && copy_r.y < panel.y + panel.h;
-    push_button(
-        shapes,
-        copy_r,
-        copy_lbl,
-        false,
-        vis && hover.is_some_and(|pt| copy_r.contains(pt)),
-        false,
-        c,
-    );
+    let copy_ht = if vis {
+        log_hover_t(
+            anim,
+            LogHit::CopyJson,
+            hover.is_some_and(|pt| copy_r.contains(pt)),
+        )
+    } else {
+        0.0
+    };
+    push_button_anim(shapes, copy_r, copy_lbl, false, copy_ht, false, c);
     if vis {
         hit_targets.push((LogHit::CopyJson, copy_r));
     }
@@ -1165,6 +1240,13 @@ fn push_log_detail_panel(
             panel.h,
             dark_theme,
         );
+    }
+
+    if let Some(a) = anim {
+        let fade = a.detail_fade();
+        if fade < 0.999 {
+            multiply_shapes_alpha(&mut shapes[detail_content_start..], fade);
+        }
     }
 
     shapes.push(Shape::PopClip);
