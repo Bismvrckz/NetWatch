@@ -171,6 +171,11 @@ impl Classifier {
             _ => "",
         };
 
+        // NetWatch itself (unsigned dev builds would otherwise flag their own traffic).
+        if !path_lower.is_empty() && own_exe_lower().is_some_and(|own| own == path_lower) {
+            return (Verdict::App, 0, vec![(Reason::simple(ReasonKey::NormalApp), 0)]);
+        }
+
         // 2. Whitelist proses (path + signer), whitelist tujuan, & default trusted publishers
         if self.is_process_whitelisted(&path_lower, signer_str) {
             return (
@@ -266,20 +271,29 @@ impl Classifier {
             }
         }
 
+        // Windows system binaries (wininit, services, spoolsv...) open RPC ports on all interfaces by
+        // design; replacing a file in System32 already needs admin, so this is no signal for them.
         if input.direction == Direction::Listen
             && input.proto == Proto::Tcp
             && is_wildcard_addr(input.local_addr)
+            && !is_in_system_dir(&path_lower)
             && !self
                 .whitelist
                 .trusted_listeners
                 .iter()
                 .any(|t| t.eq_ignore_ascii_case(&input.proc_info.name))
         {
-            let w = self.rules.weights.open_listen_untrusted;
+            // A validly signed app (a game, a sync tool) listening is unusual, not an attack sign.
+            let signed = !signer_str.is_empty();
+            let w = if signed {
+                self.rules.weights.open_listen_untrusted / 2
+            } else {
+                self.rules.weights.open_listen_untrusted
+            };
             score += w;
             reasons.push((
                 Reason::with_args(
-                    ReasonKey::OpenListenUntrusted,
+                    if signed { ReasonKey::OpenListenSigned } else { ReasonKey::OpenListenUntrusted },
                     vec![input.local_addr.to_string(), input.local_port.to_string()],
                 ),
                 w,
@@ -571,6 +585,16 @@ fn is_risky_directory(path_lower: &str) -> bool {
         }
     }
     false
+}
+
+fn own_exe_lower() -> Option<&'static str> {
+    static OWN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().to_ascii_lowercase()))
+        .as_deref()
+}
+
+fn is_in_system_dir(path_lower: &str) -> bool {
+    path_lower.starts_with(r"c:\windows\system32\") || path_lower.starts_with(r"c:\windows\syswow64\")
 }
 
 fn is_system_name_wrong_location(proc_lower: &str, path_lower: &str) -> bool {
@@ -892,6 +916,32 @@ mod tests {
         );
         let (v, _, _) = cls.classify(&input(&ps, [8, 8, 8, 8], 4444, Some("example.com")));
         assert_eq!(v, Verdict::Suspicious, "LOLBin to a known bad port");
+
+        // Real-log false alarms (15 Dec): Windows RPC listeners and a signed game listening on 443.
+        fn listen(p: &ProcInfo, port: u16) -> ClassifyInput<'_> {
+            ClassifyInput {
+                direction: Direction::Listen,
+                local_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                local_port: port,
+                remote_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                remote_port: 0,
+                ..input(p, [0, 0, 0, 0], 0, None)
+            }
+        }
+        for (name, path, sig) in [
+            ("wininit.exe", r"C:\Windows\System32\wininit.exe", SignatureStatus::Signed("Microsoft Windows Publisher".into())),
+            ("spoolsv.exe", r"C:\Windows\System32\spoolsv.exe", SignatureStatus::Unsigned),
+            ("TheCrew.exe", r"C:\Games\The Crew\TheCrew.exe", SignatureStatus::Signed("Shanghai Ubi Computer Software Co Ltd".into())),
+        ] {
+            let mut cls = test_classifier();
+            let p = proc_at(name, path, sig, true);
+            let (v, score, _) = cls.classify(&listen(&p, 49664));
+            assert_ne!(v, Verdict::Suspicious, "{name} listening must not be Suspicious (score {score})");
+        }
+        let mut cls = test_classifier();
+        let backdoor = proc_at("svc.exe", r"C:\Users\u\AppData\Local\Temp\svc.exe", SignatureStatus::Unsigned, false);
+        let (v, _, _) = cls.classify(&listen(&backdoor, 4444));
+        assert_eq!(v, Verdict::Suspicious, "unsigned Temp binary opening a port stays Suspicious");
 
         // Hash reputation: the weak-signal tool above becomes Suspicious once a provider flags its
         // hash, and a VirusTotal-clean hash lowers its score. Unknown paths are queued only when enabled.

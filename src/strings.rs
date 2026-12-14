@@ -516,6 +516,10 @@ define_strings! {
         "First-seen process",
         "Proses baru pertama kali terlihat"
     ),
+    ReasonOpenListenSigned => (
+        "Listens on all interfaces ({0}:{1}), signed app",
+        "Listen di semua interface ({0}:{1}), app bertanda tangan"
+    ),
     ReasonHashMalicious => (
         "Known malware hash ({0})",
         "Hash dikenal sebagai malware ({0})"
@@ -587,6 +591,7 @@ pub enum ReasonKey {
     UnsignedFile,
     UncommonPort,
     FirstSeenProcess,
+    OpenListenSigned,
     HashMalicious,
     HashClean,
     NormalApp,
@@ -638,6 +643,7 @@ impl ReasonKey {
         ReasonKey::UnsignedFile,
         ReasonKey::UncommonPort,
         ReasonKey::FirstSeenProcess,
+        ReasonKey::OpenListenSigned,
         ReasonKey::HashMalicious,
         ReasonKey::HashClean,
         ReasonKey::NormalApp,
@@ -666,6 +672,7 @@ impl ReasonKey {
             ReasonKey::UnsignedFile => Some(StrKey::ReasonUnsignedFile),
             ReasonKey::UncommonPort => Some(StrKey::ReasonUncommonPort),
             ReasonKey::FirstSeenProcess => Some(StrKey::ReasonFirstSeenProcess),
+            ReasonKey::OpenListenSigned => Some(StrKey::ReasonOpenListenSigned),
             ReasonKey::HashMalicious => Some(StrKey::ReasonHashMalicious),
             ReasonKey::HashClean => Some(StrKey::ReasonHashClean),
             ReasonKey::NormalApp => Some(StrKey::ReasonNormalApp),

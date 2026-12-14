@@ -1050,3 +1050,50 @@ Gemini dihentikan karena kuota mingguan, jadi D1 diselesaikan langsung.
 - Uji korpus dari data log asli milik pemilik, supaya bisa diukur "app normal = 0 toast".
 - Penjelasan alasan dalam bahasa sederhana di toast. Alasan sudah ada, tinggal dirapikan.
 - Hash/VirusTotal tetap menunggu keputusan pemilik.
+
+## Laporan 15 Des (Claude): Start with Windows, cek hash, karantina, U5 tahap 2
+
+Pemilik minta (15 Des): "lanjutin semuanya, ampe karantina sama cek hash. Bikin opsional mau ke VT atau Defender."
+
+**Start with Windows (`src/autostart.rs`):**
+- Toggle sekarang beneran mendaftarkan tugas Task Scheduler "NetWatch": jalan saat login, elevated tanpa prompt UAC, hanya tray (`--autostart`).
+- Tugasnya tanpa batas waktu dan tetap jalan pakai baterai.
+- Didaftar ulang tiap core start, jadi ikut kalau exe dipindah.
+- Mematikan toggle menghapus tugasnya.
+
+**Cek reputasi file (`src/hashcheck.rs`), Settings > Capture:**
+- Pilihan: Off (default) / Defender / VirusTotal.
+- Hanya exe yang sudah dapat skor yang di-hash (SHA-256 via Windows CNG). Tiap exe dicek sekali.
+- Defender: scan lokal via `MpCmdRun -Scan -ScanType 3 -File ... -DisableRemediation`, jadi Defender tidak menghapus apa pun.
+- VirusTotal: hanya hash yang dikirim (`GET /api/v3/files/{sha256}` via WinHTTP), pakai API key milik user. Key ditempel dari clipboard dan hanya diterima kalau 64 hex. Jarak antar-lookup minimal 16 detik (batas free tier).
+- Efek ke skor:
+  - Hash jahat (Defender threat, atau 2+ engine VirusTotal): sinyal kuat +90, bisa jadi Suspicious.
+  - Bersih menurut VirusTotal: skor −20.
+  - Tidak dikenal: tidak ada efek.
+- Kartu About menyesuaikan: kalau VirusTotal aktif, "Data dikirim" menyebut hash ke VirusTotal.
+
+**Karantina (`src/quarantine.rs`), atas permintaan user, bisa dibatalkan:**
+- Cara: klik kanan koneksi > "Karantina app…", lalu konfirmasi.
+- Yang dilakukan core:
+  - Membuat 2 aturan Windows Firewall "NetWatch quarantine" (masuk + keluar) untuk exe itu.
+  - Menghentikan proses yang sedang jalan.
+- File tidak dipindah atau dihapus. Opsi pindah file sengaja tidak dibuat: bisa merusak app yang terpasang, dan firewall + stop sudah cukup.
+- Lepas karantina: Settings > Trusted > Karantina > Lepas (menghapus aturan firewall). Daftar tersimpan di `quarantine.json`.
+- Ditolak: file di `C:\Windows\` (memblokir svchost bisa memutus seluruh jaringan) dan NetWatch sendiri.
+
+**U5 tahap 2: diukur dari log asli 15 Des (setelah U5 tahap 1):**
+- Ada 13 Suspicious, semuanya alarm palsu:
+  - `wininit.exe` / `services.exe`: listen RPC.
+  - `spoolsv.exe`: terbaca unsigned.
+  - `TheCrew.exe`: game ber-tanda-tangan, listen di 443.
+- Perbaikan:
+  - Exe di System32/SysWOW64 tidak kena aturan "listen terbuka".
+  - App dengan tanda tangan valid yang listen jadi sinyal lemah (bobot setengah, maksimal Unusual).
+  - NetWatch tidak menilai dirinya sendiri.
+- Ke-4 kasus itu masuk test `alert_precision_corpus_weak_signals_never_suspicious`, bersama kasus backdoor di Temp yang tetap Suspicious.
+- Tanggal 14 Des ada 422 Suspicious dari fdm.exe. Itu terjadi sebelum U5 tahap 1, dan hari ini sudah 0.
+
+**Belum:**
+- Kenapa `spoolsv.exe` terbaca unsigned (kemungkinan lookup katalog gagal untuk beberapa file sistem).
+- Alasan alert dalam bahasa yang lebih sederhana.
+- Animasi strand masih bisa patah-patah (catatan pemilik, nanti).
