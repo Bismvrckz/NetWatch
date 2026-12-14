@@ -545,6 +545,26 @@ pub enum ReasonKey {
 }
 
 impl ReasonKey {
+    /// Signals strong enough on their own to justify a Suspicious alert. Weak signals (unknown
+    /// vendor, unsigned file, uncommon port, first-seen process, raw IP without DNS) add up fast
+    /// for ordinary apps, so without at least one strong signal a high score stays Unusual
+    /// (owner: every alert must be really sure, not just "something new").
+    pub fn is_strong_signal(self) -> bool {
+        matches!(
+            self,
+            ReasonKey::UnsignedRiskyDir
+                | ReasonKey::SystemNameWrongLocation
+                | ReasonKey::TyposquatSystemName
+                | ReasonKey::LolbinOutbound
+                | ReasonKey::SuspiciousParentLolbin
+                | ReasonKey::OpenListenUntrusted
+                | ReasonKey::SuspiciousPort
+                | ReasonKey::RdpInboundInternet
+                | ReasonKey::Beaconing
+                | ReasonKey::WfpBlockedRepeated
+        )
+    }
+
     pub const ALL_BUILTIN: &'static [ReasonKey] = &[
         ReasonKey::Loopback,
         ReasonKey::WhitelistProcess,

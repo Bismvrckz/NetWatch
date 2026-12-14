@@ -374,7 +374,8 @@ impl Classifier {
             reasons.push((Reason::simple(ReasonKey::FirstSeenProcess), w));
         }
 
-        let verdict = if score >= self.rules.suspicious_threshold {
+        let has_strong_signal = reasons.iter().any(|(r, _)| r.key.is_strong_signal());
+        let verdict = if score >= self.rules.suspicious_threshold && has_strong_signal {
             Verdict::Suspicious
         } else if score >= self.rules.unusual_threshold {
             Verdict::Unusual
@@ -789,5 +790,71 @@ mod tests {
         assert!(s_after >= 20);
 
         let _ = std::fs::remove_file(&wl_path);
+    }
+
+    /// Owner rule (U5): every alert must be really sure. Ordinary apps that only trip weak
+    /// signals must never reach Suspicious (no toast); real attack patterns still must.
+    #[test]
+    fn alert_precision_corpus_weak_signals_never_suspicious() {
+        fn input<'a>(p: &'a ProcInfo, remote: [u8; 4], port: u16, domain: Option<&'a str>) -> ClassifyInput<'a> {
+            ClassifyInput {
+                proc_info: p,
+                parent_name: None,
+                proto: Proto::Tcp,
+                direction: Direction::Outbound,
+                local_addr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+                local_port: 50000,
+                remote_addr: IpAddr::V4(Ipv4Addr::from(remote)),
+                remote_port: port,
+                domain,
+                wfp_blocked_count: 0,
+            }
+        }
+        fn proc_at(name: &str, path: &str, sig: SignatureStatus, window: bool) -> ProcInfo {
+            ProcInfo {
+                pid: 4321,
+                name: name.to_string(),
+                path: Some(path.to_string()),
+                parent_pid: None,
+                service_name: None,
+                signature: sig,
+                has_visible_window: window,
+            }
+        }
+
+        // Normal-but-noisy: unsigned tool in Program Files, headless, raw IP, uncommon port,
+        // seen for the first time. Weak signals sum past 50 but none is strong.
+        let mut cls = test_classifier();
+        let tool = proc_at("fdm.exe", r"C:\Program Files\Softdeluxe\FDM\fdm.exe", SignatureStatus::Unsigned, false);
+        let (v, score, _) = cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
+        assert!(score >= 50, "corpus case should exceed the threshold on weak signals, got {score}");
+        assert_ne!(v, Verdict::Suspicious, "weak signals alone must not be Suspicious");
+
+        // Signed by an unknown vendor, uncommon port, first seen: still not Suspicious.
+        let mut cls = test_classifier();
+        let app = proc_at("sync.exe", r"C:\Program Files\Acme\sync.exe", SignatureStatus::Signed("Acme Ltd".into()), false);
+        let (v, _, _) = cls.classify(&input(&app, [198, 51, 100, 7], 9000, None));
+        assert_ne!(v, Verdict::Suspicious);
+
+        // Real attack patterns stay Suspicious.
+        let mut cls = test_classifier();
+        let dropper = proc_at(
+            "update.exe",
+            r"C:\Users\u\AppData\Local\Temp\update.exe",
+            SignatureStatus::Unsigned,
+            false,
+        );
+        let (v, _, _) = cls.classify(&input(&dropper, [203, 0, 113, 77], 4444, None));
+        assert_eq!(v, Verdict::Suspicious, "unsigned binary in Temp calling out");
+
+        let mut cls = test_classifier();
+        let ps = proc_at(
+            "powershell.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            SignatureStatus::Signed("Microsoft Windows".into()),
+            true,
+        );
+        let (v, _, _) = cls.classify(&input(&ps, [8, 8, 8, 8], 4444, Some("example.com")));
+        assert_eq!(v, Verdict::Suspicious, "LOLBin to a known bad port");
     }
 }

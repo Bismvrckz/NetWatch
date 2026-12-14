@@ -1032,3 +1032,21 @@ Gemini dihentikan karena kuota mingguan, jadi D1 diselesaikan langsung.
 3. Alert berulang dari proses yang sama menggantikan toast lama, tidak menumpuk.
 4. Settings → Trusted list: entri "Default" ada. Hapus satu, restart, entri itu tetap hilang.
 5. RAM core di Task Manager sebelum dan sesudah toast pertama.
+
+## Laporan U5 tahap 1 (Claude, 15 Des dini hari): presisi alert
+**Penyebab spam:**
+- Sinyal ringan bisa dijumlah sampai lewat ambang Suspicious (50). Contoh: unsigned 20 + port tidak umum 20 + proses baru 20 = 60.
+- Akibatnya app normal yang unsigned atau dari vendor tak dikenal bisa memicu toast Suspicious.
+
+**Perbaikan:**
+- Suspicious sekarang **wajib** punya minimal satu sinyal kuat. Sinyal kuat: unsigned di folder berisiko, nama sistem di lokasi salah, typosquat, LOLBin keluar, parent LOLBin mencurigakan, listen terbuka dari app tak dipercaya, port jahat yang dikenal, RDP masuk dari internet, beaconing, WFP blok berulang.
+- Tanpa sinyal kuat, skor setinggi apa pun maksimal Unusual. Unusual tetap tercatat di log dan UI, tapi tidak muncul toast (Toast on Unusual default mati).
+- "Koneksi/tujuan baru" memang sudah tidak pernah memicu toast. Itu hanya penanda "New" di UI.
+- Test korpus `alert_precision_corpus_weak_signals_never_suspicious`:
+  - App normal yang bising dengan skor ≥ 50 dari sinyal ringan → tidak Suspicious.
+  - Dropper unsigned di Temp dan powershell ke port 4444 → tetap Suspicious.
+
+**Belum dikerjakan (tahap berikutnya):**
+- Uji korpus dari data log asli milik pemilik, supaya bisa diukur "app normal = 0 toast".
+- Penjelasan alasan dalam bahasa sederhana di toast. Alasan sudah ada, tinggal dirapikan.
+- Hash/VirusTotal tetap menunggu keputusan pemilik.
