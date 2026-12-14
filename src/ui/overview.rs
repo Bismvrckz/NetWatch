@@ -16,7 +16,7 @@ use crate::strings::{StrKey, t, tf1, tf2};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::beams::{
     AlertBeam, BeamVerdict, BeamsData, BeamsLayout, ProcessStrand, StrandHoverInfo,
-    layout_beam_hover_card_lang, layout_beams_with_selection,
+    layout_beam_hover_card_lang, layout_beams_pulses, layout_beams_with_selection,
 };
 use crate::ui::layout::events::{
     ChartMark, EventsAnimParams, EventsData, EventsHoverInfo, EventsStripLayout,
@@ -703,6 +703,7 @@ pub fn layout_overview_tab_animated(
                 hovered_beam: None,
                 hover_card: None,
                 hovered_strand: None,
+                highlighted_strand_idx: None,
             },
             beams_canvas_origin: Point::new(0.0, 0.0),
         };
@@ -1150,6 +1151,40 @@ pub fn build_overview_events_strip_shapes(
         remap_shapes_for_light_theme(&mut strip_shapes);
     }
     strip_shapes
+}
+
+/// Build ONLY the lightweight travelling light pulses for the Overview "Connection activity"
+/// strands and beams (U2a), translated into window coordinates. Returns empty in Simple mode.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_overview_beams_pulses(
+    beams_data: &BeamsData,
+    content_rect: Rect,
+    hovered_beam: Option<u64>,
+    selected_beam: Option<u64>,
+    phase_secs: f32,
+    dark_theme: bool,
+    effects: EffectsMode,
+) -> Vec<Shape> {
+    if effects.is_simple() || !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
+        return Vec::new();
+    }
+    let panels = overview_panels(content_rect);
+    let beams_origin = Point::new(panels.beams_panel.x + 14.0, panels.beams_panel.y + 36.0);
+    let beams_w = (panels.beams_panel.w - 28.0).max(40.0);
+    let beams_h = (panels.beams_panel.h - 46.0).max(40.0);
+    let mut pulses = layout_beams_pulses(
+        beams_data,
+        (beams_w, beams_h),
+        hovered_beam,
+        selected_beam,
+        phase_secs,
+        effects,
+    );
+    if !dark_theme {
+        remap_shapes_for_light_theme(&mut pulses);
+    }
+    translate_shapes(&mut pulses, beams_origin.x, beams_origin.y);
+    pulses
 }
 
 // ============================================================================

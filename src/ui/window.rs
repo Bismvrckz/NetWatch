@@ -94,9 +94,10 @@ use crate::ui::layout::frame::{
     layout_frame_animated, modal_hit_hover_id,
 };
 use crate::ui::overview::{
-    OverviewHoverSig, build_overview_events_strip_shapes, layout_overview_events_overlay_only,
-    layout_overview_split, layout_overview_tab_animated, layout_overview_tab_with_selection,
-    snapshot_to_beams_lang, snapshot_to_events_lang, snapshot_to_flow_lang, snapshot_to_status,
+    OverviewHoverSig, build_overview_events_strip_shapes, layout_overview_beams_pulses,
+    layout_overview_events_overlay_only, layout_overview_split, layout_overview_tab_animated,
+    layout_overview_tab_with_selection, snapshot_to_beams_lang, snapshot_to_events_lang,
+    snapshot_to_flow_lang, snapshot_to_status,
 };
 use crate::ui::shapes::{BlendMode, Point, Shape, multiply_shapes_alpha};
 use crate::ui::tabs::connections::{
@@ -507,6 +508,7 @@ struct WindowState {
     system_animations: bool,
     last_anim_tick: Instant,
     last_ambient_paint: Instant,
+    ambient_phase_secs: f32,
     was_animating: bool,
     pending_repaint: bool,
     is_hidden: bool,
@@ -699,6 +701,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             system_animations: system_animations_enabled(),
             last_anim_tick: Instant::now(),
             last_ambient_paint: Instant::now(),
+            ambient_phase_secs: 0.0,
             was_animating: false,
             pending_repaint: false,
             is_hidden: false,
@@ -807,11 +810,21 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
                     state.last_anim_tick = now;
 
                     let tweens_changed = state.anim.tick(dt_ms);
-                    let events_changed = state.active_tab == Tab::Overview
+                    let overview_ambient = state.active_tab == Tab::Overview
                         && !state.animations_instant()
-                        && state.events_interp.tick(dt_ms, state.paused);
+                        && !state.paused
+                        && !state.disconnected
+                        && state.confirm_modal.is_none();
+                    let events_changed = overview_ambient && state.events_interp.tick(dt_ms, false);
+                    let pulses_changed = overview_ambient
+                        && (!state.beams_data.strands.is_empty()
+                            || !state.beams_data.alerts.is_empty());
+                    if pulses_changed {
+                        state.ambient_phase_secs =
+                            (state.ambient_phase_secs + dt_ms / 1000.0).rem_euclid(3600.0);
+                    }
 
-                    if tweens_changed || events_changed || state.pending_repaint {
+                    if tweens_changed || events_changed || pulses_changed || state.pending_repaint {
                         state.pending_repaint = false;
                         if paint_frame(hwnd, state) {
                             let _ = ValidateRect(Some(hwnd), None);
@@ -1446,7 +1459,9 @@ fn current_frame_pacing(hwnd: HWND, state: &WindowState) -> FramePacing {
         && !state.paused
         && !state.disconnected
         && state.confirm_modal.is_none()
-        && state.events_interp.is_scrolling();
+        && (state.events_interp.is_scrolling()
+            || !state.beams_data.strands.is_empty()
+            || !state.beams_data.alerts.is_empty());
     choose_frame_pacing(
         visible,
         state.animations_instant(),
@@ -1678,7 +1693,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
                 .as_ref()
                 .expect("checked above")
                 .content_rect;
-            let ev_strip = layout_overview_events_overlay_only(
+            let mut ev_strip = layout_overview_events_overlay_only(
                 &ev_data,
                 content_rect,
                 state.hover_pos,
@@ -1688,6 +1703,17 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
                 ev_anim,
                 legend_opt,
             );
+            if !state.animations_instant() {
+                ev_strip.overlay_shapes.extend(layout_overview_beams_pulses(
+                    &state.beams_data,
+                    content_rect,
+                    state.last_overview_hover.beam,
+                    state.selected_overview_beam,
+                    state.ambient_phase_secs,
+                    dark,
+                    state.effects_mode,
+                ));
+            }
             let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
                 strip_key,
                 clip_rect: sl.clip_rect,
@@ -1732,7 +1758,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
             Some(&state.anim),
         );
         let beam_card_t = state.anim.beam_card_appear();
-        let (ov, ev_strip) = layout_overview_split(
+        let (ov, mut ev_strip) = layout_overview_split(
             &state.flow_data,
             &state.beams_data,
             &ev_data,
@@ -1748,6 +1774,17 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
             legend_opt,
             beam_card_t,
         );
+        if !state.animations_instant() {
+            ev_strip.overlay_shapes.extend(layout_overview_beams_pulses(
+                &state.beams_data,
+                frame.content_rect,
+                ov.beams_layout.hovered_beam,
+                state.selected_overview_beam,
+                state.ambient_phase_secs,
+                dark,
+                state.effects_mode,
+            ));
+        }
         let mut base_shapes = std::mem::take(&mut frame.shapes);
         base_shapes.extend(ov.shapes);
 
