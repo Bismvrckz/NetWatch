@@ -3,6 +3,7 @@
 //!
 //! Dipisah jadi dua bagian:
 //! - `protocol`: struktur pesan dan framing (Rust murni, mudah dites tanpa Windows API).
-//! - `pipe` (ditambahkan di task I2): transport named pipe Win32 dengan pengamanan DACL & cek PID.
+//! - `pipe`: transport named pipe Win32 dengan pengamanan DACL, anti-squatting, dan cek PID.
 
+pub mod pipe;
 pub mod protocol;
