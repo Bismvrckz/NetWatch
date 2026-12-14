@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config;
 pub mod core_app;
 pub mod core_ipc;
+pub mod default_trust;
 pub mod dns;
 pub mod ipc;
 pub mod logger;

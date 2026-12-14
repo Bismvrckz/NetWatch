@@ -57,6 +57,7 @@ pub struct SharedState {
     pub event_rates: EventRateSnapshot,
     pub trusted_processes: Vec<WhitelistedProcess>,
     pub trusted_destinations: Vec<WhitelistedDestination>,
+    pub disabled_default_publishers: Vec<String>,
     /// Naik setiap kali `whitelist.toml` diubah agar thread IPC otomatis mengirim `WhitelistChanged` ke UI.
     pub whitelist_version: u64,
 }
@@ -129,6 +130,7 @@ impl Aggregator {
                     | ConnEvent::TrustDestination { .. }
                     | ConnEvent::RemoveTrustProcess { .. }
                     | ConnEvent::RemoveTrustDestination { .. }
+                    | ConnEvent::RemoveDefaultPublisher { .. }
                     | ConnEvent::ResetLearnedState
                     | ConnEvent::Clear
                     | ConnEvent::ApplySettings(_)
@@ -447,6 +449,30 @@ impl Aggregator {
                     );
                 }
             }
+            ConnEvent::RemoveDefaultPublisher { publisher_id } => {
+                // Only persist known built-in publisher IDs so untrusted IPC input cannot grow
+                // `whitelist.toml` with arbitrary strings.
+                if let Some(pub_entry) = crate::default_trust::find_default_publisher_by_id(&publisher_id) {
+                    let already_disabled = self
+                        .classifier
+                        .whitelist
+                        .disabled_default_publishers
+                        .iter()
+                        .any(|d| d.eq_ignore_ascii_case(pub_entry.id));
+                    if !already_disabled {
+                        self.classifier
+                            .whitelist
+                            .disabled_default_publishers
+                            .push(pub_entry.id.to_string());
+                        let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                        self.whitelist_version = self.whitelist_version.wrapping_add(1);
+                        self.logger.log_trust_change(
+                            "remove_default_publisher",
+                            &format!("Disabled default trusted publisher {}", pub_entry.id),
+                        );
+                    }
+                }
+            }
             ConnEvent::ResetLearnedState => {
                 self.classifier.reset_learned_state();
                 save_state(&self.state_path, &self.classifier.export_state());
@@ -679,6 +705,8 @@ impl Aggregator {
             if guard.whitelist_version != self.whitelist_version {
                 guard.trusted_processes = self.classifier.whitelist.processes.clone();
                 guard.trusted_destinations = self.classifier.whitelist.destinations.clone();
+                guard.disabled_default_publishers =
+                    self.classifier.whitelist.disabled_default_publishers.clone();
                 guard.whitelist_version = self.whitelist_version;
             }
             if !self.pending_alerts.is_empty() {
@@ -970,6 +998,58 @@ mod tests {
 
         agg.handle_event(ConnEvent::Clear);
         assert!(agg.map.is_empty());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn remove_default_publisher_persists_to_whitelist_toml_and_updates_shared_state() {
+        use crate::config::load_whitelist;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("netwatch_agg_u4b_{}", nanos));
+        let logs_dir = temp_dir.join("logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let wl_path = temp_dir.join("whitelist.toml");
+
+        let rules = load_rules(&temp_dir.join("missing_rules.toml"));
+        let wl = load_whitelist(&wl_path);
+        let classifier = Classifier::new(rules, wl, PersistentState::default());
+        let logger = JsonlLogger::new(logs_dir, 30);
+        let paused = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(RwLock::new(SharedState::default()));
+
+        let mut agg = Aggregator::new(
+            classifier,
+            logger,
+            temp_dir.join("state.json"),
+            wl_path.clone(),
+            paused,
+        );
+
+        // Removing a built-in default publisher saves to disk and publishes to SharedState.
+        agg.handle_event(ConnEvent::RemoveDefaultPublisher {
+            publisher_id: "Google LLC".to_string(),
+        });
+        // Unknown IDs must be ignored cleanly.
+        agg.handle_event(ConnEvent::RemoveDefaultPublisher {
+            publisher_id: "Not A Real Default Publisher".to_string(),
+        });
+        agg.publish(&shared);
+
+        let reloaded = load_whitelist(&wl_path);
+        assert_eq!(
+            reloaded.disabled_default_publishers,
+            vec!["Google LLC".to_string()]
+        );
+        let guard = shared.read().unwrap();
+        assert_eq!(
+            guard.disabled_default_publishers,
+            vec!["Google LLC".to_string()]
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

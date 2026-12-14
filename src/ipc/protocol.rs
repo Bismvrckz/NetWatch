@@ -45,7 +45,8 @@ use crate::strings::{Reason, format_reasons_list};
 /// - v8: ubah `ConnectionDto::reasons` & `AlertDto::reasons` ke struktur `Reason { key, args }` untuk i18n EN/ID (B8)
 /// - v9: tambah `CoreToUi::FocusConnection(Option<ConnectionKey>)` untuk buka tab Connections saat klik toast (P1)
 /// - v10: tambah `SettingsConfig::open_dashboard_on_start` untuk pengaturan buka dashboard saat mulai (U3a)
-pub const VERSION: u32 = 10;
+/// - v11: tambah `WhitelistDto::disabled_default_publishers` dan `UiToCore::RemoveDefaultPublisher` (U4b)
+pub const VERSION: u32 = 11;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -381,13 +382,16 @@ impl SnapshotDto {
     }
 }
 
-/// Daftar whitelist user (proses & tujuan) yang dikirim core ke UI untuk tab Settings.
+/// Daftar whitelist user (proses & tujuan) serta default publisher yang dinonaktifkan,
+/// dikirim core ke UI untuk tab Settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhitelistDto {
     #[serde(default)]
     pub processes: Vec<WhitelistedProcess>,
     #[serde(default)]
     pub destinations: Vec<WhitelistedDestination>,
+    #[serde(default)]
+    pub disabled_default_publishers: Vec<String>,
 }
 
 /// Pesan yang dikirim dari proses **core** ke proses **UI**.
@@ -429,6 +433,8 @@ pub enum UiToCore {
     RemoveTrustProcess { path: String, signer: String },
     /// Hapus tujuan dari whitelist (hanya jika benar-benar ada di `whitelist.toml`).
     RemoveTrustDestination { host: String, port: Option<u16> },
+    /// Hapus/nonaktifkan satu default trusted publisher bawaan (persisted di `whitelist.toml`).
+    RemoveDefaultPublisher { publisher_id: String },
     /// Jeda atau lanjutkan pencatatan event baru di aggregator.
     Pause(bool),
     /// Bersihkan daftar koneksi di tampilan/memori core.
@@ -701,6 +707,7 @@ mod tests {
                     host: "example.com".to_string(),
                     port: Some(443),
                 }],
+                disabled_default_publishers: vec!["Opera Norway AS".to_string()],
             }),
             CoreToUi::Focus,
             CoreToUi::FocusConnection(Some(alert_key)),
@@ -749,6 +756,9 @@ mod tests {
             UiToCore::RemoveTrustDestination {
                 host: "api.example.com".to_string(),
                 port: Some(443),
+            },
+            UiToCore::RemoveDefaultPublisher {
+                publisher_id: "Google LLC".to_string(),
             },
             UiToCore::Pause(true),
             UiToCore::Pause(false),

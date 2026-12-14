@@ -66,6 +66,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::{
     DashboardEffects, LanguageSetting, SettingsConfig, ThemeSetting, sanitize_settings,
 };
+use crate::default_trust::active_default_publishers;
 use crate::ipc::pipe::ClientConnection;
 use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use crate::model::ConnectionKey;
@@ -501,6 +502,7 @@ struct WindowState {
     conn_table_scroll: f32,
     dragging_conn_scrollbar: bool,
     dragging_settings_scrollbar: bool,
+    dragging_trusted_scrollbar: bool,
     conn_detail_scroll: f32,
     procs_state: ProcessesTabState,
     log_state: LogTabState,
@@ -694,6 +696,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             conn_table_scroll: 0.0,
             dragging_conn_scrollbar: false,
             dragging_settings_scrollbar: false,
+            dragging_trusted_scrollbar: false,
             conn_detail_scroll: 0.0,
             procs_state: ProcessesTabState::default(),
             log_state: LogTabState::default(),
@@ -1240,6 +1243,10 @@ unsafe extern "system" fn wnd_proc(
                             state.dragging_settings_scrollbar = true;
                             apply_settings_scrollbar_drag(hwnd, state, pt.y);
                         }
+                        SettingsHit::TrustedScrollbar => {
+                            state.dragging_trusted_scrollbar = true;
+                            apply_trusted_scrollbar_drag(hwnd, state, pt.y);
+                        }
                         _ => {}
                     }
                 }
@@ -1269,6 +1276,11 @@ unsafe extern "system" fn wnd_proc(
             if state.dragging_settings_scrollbar {
                 state.dragging_settings_scrollbar = false;
                 apply_settings_scrollbar_drag(hwnd, state, pt.y);
+                return LRESULT(0);
+            }
+            if state.dragging_trusted_scrollbar {
+                state.dragging_trusted_scrollbar = false;
+                apply_trusted_scrollbar_drag(hwnd, state, pt.y);
                 return LRESULT(0);
             }
             if let Some(kind) = state.settings_state.dragging_slider.take() {
@@ -1953,6 +1965,19 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
     // even before the pointer moves over the cards.
     if state.active_tab == Tab::Settings {
         if let Some(layout) = &state.last_settings_layout {
+            // If hovering inside the Trusted List card and it overflows, scroll that inner list first.
+            let over_trusted = state
+                .hover_pos
+                .is_some_and(|pt| layout.trusted_list_rect.contains(pt));
+            if over_trusted && layout.trusted_max_scroll > 0.5 {
+                let next_t = (state.settings_state.trusted_scroll + step)
+                    .clamp(0.0, layout.trusted_max_scroll.max(0.0));
+                if (next_t - state.settings_state.trusted_scroll).abs() > 0.1 {
+                    state.settings_state.trusted_scroll = next_t;
+                    request_repaint(hwnd);
+                    return;
+                }
+            }
             if layout.body_max_scroll > 0.5 {
                 let next = (state.settings_state.body_scroll + step)
                     .clamp(0.0, layout.body_max_scroll.max(0.0));
@@ -2176,6 +2201,9 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
         Tab::Settings => {
             if state.dragging_settings_scrollbar {
                 apply_settings_scrollbar_drag(hwnd, state, pt.y);
+                clickable = true;
+            } else if state.dragging_trusted_scrollbar {
+                apply_trusted_scrollbar_drag(hwnd, state, pt.y);
                 clickable = true;
             } else if let Some(kind) = state.settings_state.dragging_slider {
                 apply_slider_drag(hwnd, state, kind, pt.x);
@@ -2785,6 +2813,7 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
                 let old = usize::from(state.settings_state.trusted_tab == TrustedSubTab::Destinations);
                 let new = usize::from(tab == TrustedSubTab::Destinations);
                 state.settings_state.trusted_tab = tab;
+                state.settings_state.trusted_scroll = 0.0;
                 trigger_segment_anim(hwnd, state, SEG_SET_TRUSTED, old, new);
                 request_repaint(hwnd);
             }
@@ -2797,6 +2826,18 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
                     UiToCore::RemoveTrustProcess {
                         path: entry.path,
                         signer: entry.signer,
+                    },
+                );
+            }
+        }
+        SettingsHit::RemoveDefaultPublisher(idx) => {
+            let active = active_default_publishers(&state.whitelist.disabled_default_publishers);
+            if let Some(pub_entry) = active.get(idx) {
+                send_command(
+                    hwnd,
+                    state,
+                    UiToCore::RemoveDefaultPublisher {
+                        publisher_id: pub_entry.id.to_string(),
                     },
                 );
             }
@@ -2893,6 +2934,9 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
         SettingsHit::Scrollbar => {
             apply_settings_scrollbar_drag(hwnd, state, pt.y);
         }
+        SettingsHit::TrustedScrollbar => {
+            apply_trusted_scrollbar_drag(hwnd, state, pt.y);
+        }
     }
 }
 
@@ -2979,6 +3023,20 @@ fn apply_settings_scrollbar_drag(hwnd: HWND, state: &mut WindowState, y_dip: f32
     let next = table_scroll_from_y(track, y_dip, layout.body_max_scroll);
     if (next - state.settings_state.body_scroll).abs() > 0.1 {
         state.settings_state.body_scroll = next;
+        request_repaint(hwnd);
+    }
+}
+
+fn apply_trusted_scrollbar_drag(hwnd: HWND, state: &mut WindowState, y_dip: f32) {
+    let Some(layout) = &state.last_settings_layout else {
+        return;
+    };
+    let Some(track) = layout.trusted_scrollbar_track else {
+        return;
+    };
+    let next = table_scroll_from_y(track, y_dip, layout.trusted_max_scroll);
+    if (next - state.settings_state.trusted_scroll).abs() > 0.1 {
+        state.settings_state.trusted_scroll = next;
         request_repaint(hwnd);
     }
 }
@@ -3844,6 +3902,7 @@ mod tests {
                 host: "api.example.org".into(),
                 port: Some(443),
             }],
+            disabled_default_publishers: Vec::new(),
         };
         let settings_state = SettingsTabState::default();
         let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();

@@ -176,6 +176,10 @@ pub enum ConnEvent {
         host: String,
         port: Option<u16>,
     },
+    /// Nonaktifkan/hapus satu penerbit tepercaya bawaan (disimpan ke `whitelist.toml`).
+    RemoveDefaultPublisher {
+        publisher_id: String,
+    },
     /// Bersihkan state pembelajaran (`seen_processes`, `seen_destinations`, `beacon_history`).
     ResetLearnedState,
     /// Bersihkan daftar koneksi yang tersimpan di memori aggregator.

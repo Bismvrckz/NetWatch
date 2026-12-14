@@ -170,6 +170,7 @@ define_strings! {
     TagNew => ("new", "baru"),
     TagSystem => ("system", "sistem"),
     TagTrusted => ("trusted", "dipercaya"),
+    TagDefault => ("Default", "Bawaan"),
     ChipAll => ("All", "Semua"),
     ChipSus => ("Sus", "Sus"),
     ChipUnusual => ("Unusual", "Tak biasa"),
@@ -359,8 +360,8 @@ define_strings! {
     TrustedNoDestinations => ("No user-trusted destinations yet.", "Belum ada tujuan tepercaya."),
     BtnRemove => ("Remove", "Hapus"),
     NoteTrustMatch => (
-        "Trust matches path + signer, so a renamed copy elsewhere is still flagged.",
-        "Kepercayaan mencocokkan path + signer, jadi salinan di folder lain tetap ditandai."
+        "User entries match path + signer; defaults match signed publisher.",
+        "Entri Anda cocokkan path + signer; bawaan cocokkan penerbit bertanda tangan."
     ),
     SetEtwKernel => ("ETW kernel network", "ETW kernel jaringan"),
     SetDnsCache => ("DNS client cache", "Cache DNS client"),
@@ -403,6 +404,10 @@ define_strings! {
     ReasonLoopback => ("Loopback", "Loopback"),
     ReasonWhitelistProcess => ("Trusted process (whitelist)", "Proses dipercaya (whitelist)"),
     ReasonWhitelistDestination => ("Trusted destination (whitelist)", "Tujuan dipercaya (whitelist)"),
+    ReasonDefaultTrustedPublisher => (
+        "Trusted publisher ({0})",
+        "Penerbit tepercaya ({0})"
+    ),
     ReasonUnsignedRiskyDir => (
         "Unsigned in risky folder",
         "Tidak ditandatangani di folder berisiko"
@@ -516,6 +521,7 @@ pub enum ReasonKey {
     Loopback,
     WhitelistProcess,
     WhitelistDestination,
+    DefaultTrustedPublisher,
     UnsignedRiskyDir,
     SystemNameWrongLocation,
     TyposquatSystemName,
@@ -543,6 +549,7 @@ impl ReasonKey {
         ReasonKey::Loopback,
         ReasonKey::WhitelistProcess,
         ReasonKey::WhitelistDestination,
+        ReasonKey::DefaultTrustedPublisher,
         ReasonKey::UnsignedRiskyDir,
         ReasonKey::SystemNameWrongLocation,
         ReasonKey::TyposquatSystemName,
@@ -568,6 +575,7 @@ impl ReasonKey {
             ReasonKey::Loopback => Some(StrKey::ReasonLoopback),
             ReasonKey::WhitelistProcess => Some(StrKey::ReasonWhitelistProcess),
             ReasonKey::WhitelistDestination => Some(StrKey::ReasonWhitelistDestination),
+            ReasonKey::DefaultTrustedPublisher => Some(StrKey::ReasonDefaultTrustedPublisher),
             ReasonKey::UnsignedRiskyDir => Some(StrKey::ReasonUnsignedRiskyDir),
             ReasonKey::SystemNameWrongLocation => Some(StrKey::ReasonSystemNameWrongLocation),
             ReasonKey::TyposquatSystemName => Some(StrKey::ReasonTyposquatSystemName),

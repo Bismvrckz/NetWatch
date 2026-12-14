@@ -39,3 +39,6 @@ processes = []
 # port = 443
 
 destinations = []
+
+# Built-in default trusted publishers removed by the user in Settings:
+disabled_default_publishers = []
