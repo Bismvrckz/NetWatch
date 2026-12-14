@@ -184,6 +184,20 @@ pub const DEFAULT_TRUST_BLOCKED_LOLBINS: &[&str] = &[
     "diskshadow.exe",
     "vssadmin.exe",
     "wbadmin.exe",
+    // Microsoft-signed admin and developer tools often used to run or fetch attacker code.
+    "psexec.exe",
+    "psexec64.exe",
+    "procdump.exe",
+    "procdump64.exe",
+    "dotnet.exe",
+    "csc.exe",
+    "vbc.exe",
+    "jsc.exe",
+    "msdt.exe",
+    "msxsl.exe",
+    "ieexec.exe",
+    "mpcmdrun.exe",
+    "control.exe",
 ];
 
 /// Look up a built-in default publisher by canonical `id` (case-insensitive).
