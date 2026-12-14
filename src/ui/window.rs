@@ -21,7 +21,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT,
-    InvalidateRect, PAINTSTRUCT, SetBkColor, SetTextColor,
+    InvalidateRect, PAINTSTRUCT, ScreenToClient, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
@@ -29,26 +29,31 @@ use windows::Win32::UI::Controls::{
     WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
-    SystemParametersInfoForDpi,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi,
+    SetProcessDpiAwarenessContext, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_END, VK_HOME, VK_NEXT,
-    VK_PRIOR, VK_UP,
+    SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_END, VK_HOME,
+    VK_NEXT, VK_PRIOR, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA,
     GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW,
-    HMENU, IDC_ARROW, IDC_HAND, IsIconic, KillTimer, LoadCursorW, LoadIconW, MF_STRING, MINMAXINFO,
-    MSG, MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
-    SM_CXSCREEN, SM_CYSCREEN, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_STYLE,
-    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IsIconic, IsZoomed, KillTimer,
+    LoadCursorW, LoadIconW, MF_STRING, MINMAXINFO, MSG, MoveWindow, NCCALCSIZE_PARAMS,
+    NONCLIENTMETRICSW, PostMessageW, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
+    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SM_CYSIZEFRAME,
+    SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN,
+    TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
@@ -67,7 +72,8 @@ use crate::ui::layout::beams::BeamsData;
 use crate::ui::layout::events::EventsData;
 use crate::ui::layout::flow::FlowData;
 use crate::ui::layout::frame::{
-    FrameHit, FrameInput, FrameLayout, Tab, frame_colors, hit_test_frame, layout_frame,
+    FrameHit, FrameInput, FrameLayout, NcHitZone, RESIZE_BORDER_DIP, Tab, classify_nc_hit,
+    frame_colors, hit_test_frame, layout_frame,
 };
 use crate::ui::overview::{
     OverviewHoverSig, layout_overview_tab, snapshot_to_beams_lang, snapshot_to_events_lang,
@@ -131,6 +137,7 @@ pub struct DashboardSceneInput<'a> {
     pub dark_theme: bool,
     pub effects: EffectsMode,
     pub paused: bool,
+    pub maximized: bool,
     pub disconnected: bool,
     pub hover: Option<Point>,
     pub conn_filter: &'a ConnectionsFilterState,
@@ -181,6 +188,7 @@ pub fn build_dashboard_scene(
             effects: input.effects,
             lang,
             paused: input.paused,
+            maximized: input.maximized,
             status,
             hover: input.hover,
         },
@@ -381,6 +389,9 @@ struct WindowState {
     whitelist: WhitelistDto,
     active_tab: Tab,
     paused: bool,
+    maximized: bool,
+    nc_max_pressed: bool,
+    tracking_nc_mouse: bool,
     theme_mode: ThemeMode,
     remote_session: bool,
     hw_d2d_ok: bool,
@@ -533,6 +544,9 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             whitelist: WhitelistDto::default(),
             active_tab: Tab::Overview,
             paused: false,
+            maximized: false,
+            nc_max_pressed: false,
+            tracking_nc_mouse: false,
             theme_mode,
             remote_session: is_remote_session(),
             hw_d2d_ok: false,
@@ -605,7 +619,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             0,
             init_w,
             init_h,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_FRAMECHANGED,
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
 
@@ -632,6 +646,8 @@ unsafe extern "system" fn wnd_proc(
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
         let state = unsafe { &mut *state_ptr };
         state.dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        state.maximized = unsafe { IsZoomed(hwnd).as_bool() };
+        theme::apply_custom_window_frame(hwnd);
         update_client_dip(hwnd, state);
 
         // Initialize Direct2D renderer (inside UI process only).
@@ -659,8 +675,33 @@ unsafe extern "system" fn wnd_proc(
         return LRESULT(0);
     }
 
-    // `WM_GETMINMAXINFO` can arrive before `WM_CREATE` (while `GWLP_USERDATA` is still null),
-    // so enforce the DPI-scaled minimum track size before checking `state_ptr`.
+    // `WM_NCCALCSIZE` and `WM_GETMINMAXINFO` can arrive before `WM_CREATE` (while `GWLP_USERDATA`
+    // is still null), so handle both before checking `state_ptr`.
+    if msg == WM_NCCALCSIZE {
+        if wparam.0 != 0 {
+            let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
+            // When maximized, Windows extends the window rect past the monitor work area by the
+            // resize frame thickness; inset `rgrc[0]` so our custom top bar never clips off-screen.
+            if unsafe { IsZoomed(hwnd).as_bool() } {
+                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                let pad_x = unsafe {
+                    GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                };
+                let pad_y = unsafe {
+                    GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                };
+                params.rgrc[0].left += pad_x;
+                params.rgrc[0].right -= pad_x;
+                params.rgrc[0].top += pad_y;
+                params.rgrc[0].bottom -= pad_y;
+            }
+            return LRESULT(0);
+        }
+        return LRESULT(0);
+    }
+
     if msg == WM_GETMINMAXINFO {
         let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
@@ -681,10 +722,123 @@ unsafe extern "system" fn wnd_proc(
             // Direct2D paints the entire client area on WM_PAINT; skipping GDI erase removes flicker.
             LRESULT(1)
         }
+        WM_NCACTIVATE => {
+            // Passing `-1` as lParam tells Windows not to repaint the legacy native caption bar
+            // when the window gains or loses focus, avoiding white-bar flashes.
+            if unsafe { IsIconic(hwnd).as_bool() } {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(-1)) }
+            }
+        }
+        WM_NCHITTEST => {
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut pt_px = POINT { x: sx, y: sy };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt_px);
+            }
+            let scale = (state.dpi as f32 / 96.0).max(0.5);
+            let pt = Point::new(pt_px.x as f32 / scale, pt_px.y as f32 / scale);
+            let maximized = unsafe { IsZoomed(hwnd).as_bool() };
+            state.maximized = maximized;
+
+            let zone = if let Some(fl) = &state.last_frame_layout {
+                classify_nc_hit(fl, state.client_dip, pt, maximized, RESIZE_BORDER_DIP)
+            } else {
+                let fl = layout_frame(
+                    &FrameInput {
+                        active_tab: state.active_tab,
+                        dark_theme: state.is_dark(),
+                        effects: state.effects_mode,
+                        lang: state.settings.language,
+                        paused: state.paused,
+                        maximized,
+                        status: snapshot_to_status(&state.last_snapshot, state.disconnected),
+                        hover: None,
+                    },
+                    state.client_dip,
+                );
+                classify_nc_hit(&fl, state.client_dip, pt, maximized, RESIZE_BORDER_DIP)
+            };
+            let ht = match zone {
+                NcHitZone::Client => HTCLIENT,
+                NcHitZone::Caption => HTCAPTION,
+                NcHitZone::MaxButton => HTMAXBUTTON,
+                NcHitZone::Left => HTLEFT,
+                NcHitZone::Right => HTRIGHT,
+                NcHitZone::Top => HTTOP,
+                NcHitZone::Bottom => HTBOTTOM,
+                NcHitZone::TopLeft => HTTOPLEFT,
+                NcHitZone::TopRight => HTTOPRIGHT,
+                NcHitZone::BottomLeft => HTBOTTOMLEFT,
+                NcHitZone::BottomRight => HTBOTTOMRIGHT,
+            };
+            LRESULT(ht as isize)
+        }
+        WM_NCMOUSEMOVE => {
+            let hit = wparam.0 as u32;
+            if hit == HTMAXBUTTON {
+                if !state.tracking_nc_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    if unsafe { TrackMouseEvent(&mut tme) }.is_ok() {
+                        state.tracking_nc_mouse = true;
+                    }
+                }
+                let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+                let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut pt_px = POINT { x: sx, y: sy };
+                unsafe {
+                    let _ = ScreenToClient(hwnd, &mut pt_px);
+                }
+                let scale = (state.dpi as f32 / 96.0).max(0.5);
+                let pt = Point::new(pt_px.x as f32 / scale, pt_px.y as f32 / scale);
+                handle_mouse_move(hwnd, state, pt);
+            } else if state.hover_pos.take().is_some() {
+                state.hovered_clickable = false;
+                state.last_frame_hit = None;
+                request_repaint(hwnd);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCMOUSELEAVE => {
+            state.tracking_nc_mouse = false;
+            state.nc_max_pressed = false;
+            if state.last_frame_hit == Some(FrameHit::WinMaximize) {
+                state.hover_pos = None;
+                state.hovered_clickable = false;
+                state.last_frame_hit = None;
+                request_repaint(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_NCLBUTTONDOWN => {
+            if wparam.0 as u32 == HTMAXBUTTON {
+                // Swallow `WM_NCLBUTTONDOWN` on `HTMAXBUTTON` so Windows never draws a ghost
+                // native caption button while still keeping Windows 11 Snap Layouts active.
+                state.nc_max_pressed = true;
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCLBUTTONUP => {
+            if wparam.0 as u32 == HTMAXBUTTON {
+                state.nc_max_pressed = false;
+                toggle_window_maximize(hwnd, state);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_SIZE => {
             let width = (lparam.0 & 0xFFFF) as u32;
             let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
             let minimized = wparam.0 == SIZE_MINIMIZED as usize;
+            state.maximized = unsafe { IsZoomed(hwnd).as_bool() };
             if !minimized && width > 0 && height > 0 {
                 if let Some(d2d) = state.renderer.as_mut() {
                     let _ = d2d.resize(width, height);
@@ -838,6 +992,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            state.nc_max_pressed = false;
             let mx = (lparam.0 & 0xFFFF) as i16 as f32;
             let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let scale = state.dpi as f32 / 96.0;
@@ -1010,6 +1165,15 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+fn toggle_window_maximize(hwnd: HWND, state: &mut WindowState) {
+    let is_max = unsafe { IsZoomed(hwnd).as_bool() };
+    unsafe {
+        let _ = ShowWindow(hwnd, if is_max { SW_RESTORE } else { SW_MAXIMIZE });
+    }
+    state.maximized = !is_max;
+    request_repaint(hwnd);
+}
+
 fn request_repaint(hwnd: HWND) {
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1062,6 +1226,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         dark_theme: dark,
         effects: state.effects_mode,
         paused: state.paused,
+        maximized: state.maximized,
         disconnected: state.disconnected,
         hover: state.hover_pos,
         conn_filter: &state.conn_filter,
@@ -1362,6 +1527,15 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 send_command(hwnd, state, UiToCore::SetSettings(state.settings.clone()));
                 request_repaint(hwnd);
             }
+            FrameHit::WinMinimize => unsafe {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            },
+            FrameHit::WinMaximize => {
+                toggle_window_maximize(hwnd, state);
+            }
+            FrameHit::WinClose => unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
         }
         return;
     }
@@ -2274,6 +2448,7 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
             effects: state.effects_mode,
             lang,
             paused: state.paused,
+            maximized: state.maximized,
             status: snapshot_to_status(&state.last_snapshot, state.disconnected),
             hover: None,
         },
@@ -2834,6 +3009,7 @@ mod tests {
                         effects: EffectsMode::Full,
                         lang: settings.language,
                         paused: false,
+                        maximized: false,
                         status: StatusBarData::default(),
                         hover: direct_hover,
                     },
@@ -2854,6 +3030,7 @@ mod tests {
                         dark_theme: true,
                         effects: EffectsMode::Full,
                         paused: false,
+                        maximized: false,
                         disconnected: false,
                         hover: direct_hover,
                         conn_filter: &conn_filter,

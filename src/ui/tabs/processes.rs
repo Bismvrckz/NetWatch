@@ -1489,6 +1489,7 @@ mod tests {
                 effects: EffectsMode::Full,
                 lang: LanguageSetting::En,
                 paused: false,
+                maximized: false,
                 status: StatusBarData::default(),
                 hover: None,
             },
