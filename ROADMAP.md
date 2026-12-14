@@ -71,7 +71,7 @@ Referensi bentuk data: fungsi JS di `design/mockup/index.html` (cari `alerts`, `
 | S1 | C/G ◐ | **Pisah proses.** Core: tanpa jendela utama (cukup message-only window untuk tray), jalankan pipe server, menu tray "Open" / double-click → spawn `netwatch.exe --ui` (kalau UI sudah jalan → fokuskan saja). UI: jendela sekarang dipindah ke mode `--ui`, ambil data dari pipe, kirim perintah lewat pipe, **exit saat jendela ditutup**. Core mati → UI tampilkan "Disconnected". UI crash → core tidak terpengaruh. | I2 | ◐ Kode & unit test lulus di `gemini/S1`; menunggu uji manual admin (buka/tutup UI 20× → RAM core ≤ 20 MB; semua fitur jalan). |
 | R2 | C+G ◐ | Modul `ui/d2d.rs` (hanya di proses UI): factory, render target, DirectWrite (font), device lost (`D2DERR_RECREATE_TARGET`). Ambil dari kode R1. | S1 | ☑ Backend `src/ui/d2d.rs` + preview PNG selesai (G); menunggu S1 untuk sambung ke jendela UI dengan data asli dari pipe. |
 | R3 | C+G | **Lapisan bentuk (portable):** `ui/shapes.rs` (`Shape::Line/Curve/Rect/Text/Glow`) + backend Direct2D. Fungsi layout grafik = Rust murni → **G** bisa port layout dari JS mockup (beams, bundles, ribbon) ke fungsi yang mengembalikan `Vec<Shape>`, dengan test. **C** mengerjakan backend gambarnya. | R2 | Test layout (G): jumlah serat = f(koneksi), titik ujung = f(skor). Gambar sama dengan mockup (C, dicek pemilik). |
-| R4 | C | Kerangka jendela baru: top bar (logo NETWATCH, tab, ikon), ganti tab, DPI, tema gelap/terang, background kaca (Mica/Acrylic DWM) + mata blur di belakang. | R2 | Bisa pindah 5 view (kosong dulu); DPI 100/150% rapi. |
+| R4 | C/G ◐ | Kerangka jendela baru: top bar (logo NETWATCH, tab, ikon), ganti tab, DPI, tema gelap/terang, background kaca (Mica/Acrylic DWM) + mata blur di belakang. | R2 | ◐ Selesai di `gemini/R4` (kode, test, dumpbin, preview PNG 1440×900); menunggu uji manual admin (DPI 100/150%, live pipe). |
 
 ### Hasil pengukuran R1 (`cargo run --release --example d2d_proto -- --bench`)
 
@@ -115,8 +115,8 @@ Teknologi gambar: `ID2D1Factory` + `ID2D1HwndRenderTarget` di-cast ke `ID2D1Devi
 
 | ID | Siapa | Task | Butuh | Selesai kalau |
 |---|---|---|---|---|
-| V1 | C | **Overview:** flow proses→tujuan, grafik sapu (alert beams) + kartu saat hover, pita proses + hover, grafik events/s. | R3, R4, B1–B4 | Sama dengan mockup; hover jalan; data asli. |
-| V2 | C | **Connections:** ListView owner-draw gelap, chip verdict + jumlah, Live/History, In/Out, cari, sembunyikan loopback, panel detail + "Why flagged" (bobot), tombol Trust/Open location/Copy. | R4, B1, B2 | Ribuan baris tetap mulus; detail sesuai baris dipilih. |
+| V1 | C/G ◐ | **Overview:** flow proses→tujuan, grafik sapu (alert beams) + kartu saat hover, pita proses + hover, grafik events/s. | R3, R4, B1–B4 | ◐ Selesai di `gemini/R4` (konverter snapshot→Flow/Beams/Events, hover card tidak lagi menimpa label, preview PNG); menunggu uji live admin. |
+| V2 | C ◐ | **Connections:** ListView owner-draw gelap, chip verdict + jumlah, Live/History, In/Out, cari, sembunyikan loopback, panel detail + "Why flagged" (bobot), tombol Trust/Open location/Copy. | R4, B1, B2 | ◐ V2-light selesai di `gemini/R4` (ListView gelap di dalam frame baru + chip filter + Live/History + Hide loopback + klik kanan Trust); panel detail & search penuh menyusul di V2. |
 | V3 | C | **Processes:** daftar per program (urut risk/traffic/name), header identitas, grafik trafik 60 menit, tujuan, listening ports. | R4, B3, B6 | Sesuai mockup. |
 | V4 | C | **Log:** chip tipe, Today/7/30 hari, cari, detail + JSON mentah, "Show in Connections", Export CSV/JSONL. | R4, B5 | Export menghasilkan file valid. |
 | V5 | C | **Settings:** semua bagian di mockup, tersambung ke `settings.toml`. | R4, B7 | Ubah setting → tersimpan & berlaku tanpa restart (kecuali yang ditandai). |
@@ -374,3 +374,79 @@ Jalankan `target\release\netwatch.exe` (UAC admin) lalu cek urutan ini:
   1. Cek visual 5 PNG di `design/layout-preview/*.png` (terutama `beams-hover.png`): apakah gaya kartu kaca `Suspicious connection` dan jarak posisinya terhadap label beam sudah pas, atau sebaiknya `build_hover_card` nanti menggeser kartu sedikit lebih ke kanan/atas supaya label `203.0.113.77` tidak tertutup?
   2. Saat menyambungkan `D2dRenderer` ke jendela UI (R4/V1) yang punya efek DWM Mica/Acrylic di belakang panel, apakah `clear_color` perlu mendukung `alpha = 0.0` (transparan di atas kompositor DWM / `DirectComposition`) atau cukup `HwndRenderTarget` opaque dulu untuk tahap awal?
   3. Untuk mode **Simple** di V6 (RDP / tanpa GPU), apakah `D2dRenderer::new_with_software(true)` sudah cukup atau perlu opsi tambahan di `D2dRenderer` untuk mematikan `glow_halo`?
+
+---
+
+## Laporan Gemini (R4+V1)
+
+- **Status:** Implementasi **R4** (kerangka jendela baru Direct2D + kaca buram), **V1** (tab Overview tersambung ke snapshot + perbaikan posisi hover card beam), dan **V2-light** (tab Connections memakai ListView gelap di dalam frame baru + tab Processes/Log/Settings *"Coming soon"*) selesai dibangun, diuji, dan diverifikasi `dumpbin` serta screenshot 1440×900 (`◐` menunggu uji manual pemilik sebagai Administrator karena `netwatch.exe` butuh hak admin).
+- **Branch:** `gemini/R4` (dibuat dari `devel`, belum di-push; `main` dan history lama tidak disentuh).
+- **Commits:**
+  - `c9e8e88` — `R4: rebuild --ui window frame with D2D frosted glass, core RAM IPC, V1 Overview, and V2-light Connections`
+  - `be99ce9` — `V1: add offline ui_preview example and 1440x900 UI preview PNGs`
+  - *(commit laporan ini di `ROADMAP.md` menyusul tepat setelahnya)*
+
+### File baru & berubah
+- **Baru:**
+  - `src/ui/layout/frame.rs` — layout murni + hit-test kerangka jendela (latar radial gelap/terang, mata latar `eye-bg.png`, top bar logo + **NET** tebal / **WATCH** tipis, pil tab `Overview · Connections · Processes · Log` dengan titik hijau aktif, tombol ikon vektor Pause / Tema / Settings, helper panel kaca buram `push_glass_panel`, stub *"Coming soon"*, dan status bar bawah) + 4 unit test.
+  - `src/ui/overview.rs` — konverter murni `SnapshotDto -> FlowData / BeamsData / EventsData / StatusBarData` (batas 4 proses, 8 tujuan, 7 beam, 10 strand, prioritas SUS/UNUSUAL, pengelompokan burst) + kompositor grid Overview 3 panel + tooltip hover pita proses & events/s + 4 unit test.
+  - `src/ui/panels.rs` — layout murni toolbar tab Connections (chip filter All/SUS/UNUSUAL/WIN/APP dengan jumlah, Mode Live/History, Hide loopback, posisi kotak ListView) + renderer tabel offscreen untuk `--png` + 1 unit test.
+  - `src/ui/data_source.rs` — trait `UiDataSource` (`PipeDataSource` untuk `--ui` produksi, dan bisa diisi demo oleh `examples/ui_preview.rs`).
+  - `examples/ui_preview.rs` — preview mandiri tanpa admin/pipe memakai kode jendela yang sama dengan `--ui`, mendukung mode interaktif dan `--png <dir>` (1440×900) + 1 test.
+  - `design/ui-preview/overview.png`, `overview-hover.png`, `connections.png`, `processes.png`, `overview-light.png` — 5 screenshot Direct2D 1440×900.
+- **Berubah:**
+  - `src/ipc/protocol.rs`, `src/core_ipc.rs` — protokol IPC naik ke `VERSION = 3`, tambah `SnapshotDto.core_ram_bytes` (diisi working set proses **core** lewat `GetProcessMemoryInfo` agar status bar menampilkan RAM core yang paling dipedulikan pemilik).
+  - `src/ui/shapes.rs` — tambah `ImageAsset { Logo, EyeBg }`, `Shape::Image`, `Shape::PushClipRoundRect`, `Shape::PopClip`, `translate_shapes`, dan `remap_shapes_for_light_theme`.
+  - `src/ui/d2d.rs` — embed `design/mockup/logo.png` & `eye-bg.png` dengan `include_bytes!`, decode via WIC (hanya di proses `--ui`), terapkan filter warna CSS mockup (`invert`/`sepia`/`hue-rotate`/`saturate`/`brightness`) pada buffer PBGRA, dukung blur kaca sungguhan via `CLSID_D2D1GaussianBlur` (`ID2D1DeviceContext`) + clip rounded rect `PushLayer`, + 1 unit test baru.
+  - `src/ui/layout/beams.rs` — perbaiki `build_hover_card` supaya kartu hover memilih posisi (prioritas kanan/atas, di-clamp di dalam panel) yang **tidak menutupi label 3 baris milik beam yang di-hover** + unit test untuk semua posisi beam.
+  - `src/ui/theme.rs` — tambah DWM Mica title bar (`DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW`, fallback ke `DWMWA_CAPTION_COLOR` di Windows 10) dan selaraskan warna baris ListView gelap dengan tint mockup.
+  - `src/ui/window.rs` — rombak total memakai `D2dRenderer` + `UiDataSource`, per-monitor DPI v2, pindah 5 tab, ListView virtual gelap muncul hanya di tab Connections (tersembunyi di tab lain), redraw hanya saat snapshot baru (1×/dtk) atau hover berubah (tanpa loop 60 fps), teks UI bahasa Inggris.
+  - `src/ui/mod.rs`, `Cargo.toml` (tambah feature flag `Win32_UI_Input_KeyboardAndMouse` untuk `TrackMouseEvent`, tanpa crate baru), `build.rs` (hapus `/DELAYLOAD:windowscodecs.dll` karena WIC dipanggil via COM `CoCreateInstance` sehingga tidak punya PE import — warning `LNK4199` hilang 100%), `examples/layout_svg.rs` (tangani varian `Shape` baru).
+
+### Verifikasi build, test & cek memori (`dumpbin`)
+- `cargo test` — **66/66 lulus** (0 gagal, 0 warning; termasuk 10 unit test baru untuk R4/V1).
+- `cargo test --examples` — **5/5 lulus** (`d2d_proto` 2, `layout_png` 1, `layout_svg` 1, `ui_preview` 1).
+- `cargo build --release` — lulus, **0 warning** (semua warning `LNK4199` sudah bersih).
+- `cargo build --release --examples` — lulus, **0 warning**.
+- **`dumpbin /dependents` & `dumpbin /imports` pada `target\release\netwatch.exe`:**
+  - **Normal imports:** hanya DLL standar OS/capture (`kernel32.dll`, `user32.dll`, `comctl32.dll`, `gdi32.dll`, `tdh.dll`, `iphlpapi.dll`, `wevtapi.dll`, `wintrust.dll`, `crypt32.dll`, `ole32.dll`, `shell32.dll`, `dwmapi.dll`, `uxtheme.dll`, `psapi.dll`, dll.). **Tidak ada** `d2d1.dll`, `dwrite.dll`, `windowscodecs.dll`, `d3d11.dll`, maupun `dxgi.dll`.
+  - **Delay load imports:** hanya `d2d1.dll` dan `dwrite.dll`.
+  - **WIC (`windowscodecs.dll`):** diaktifkan murni lewat COM `CoCreateInstance(&CLSID_WICImagingFactory)` di dalam `src/ui/d2d.rs` (hanya dipanggil proses `--ui`), sehingga tidak pernah dimuat ke proses core.
+
+### Preview PNG (1440×900, tanpa admin)
+- `design/ui-preview/overview.png` — Tab Overview (tema gelap, kaca buram di atas mata biru blur, 4 proses → 8 tujuan, 7 beam, grafik events/s, status bar bawah).
+- `design/ui-preview/overview-hover.png` — Tab Overview saat hover beam `updater_x.exe` (kartu `Suspicious connection` tampil bersih di kanan/atas tanpa menutupi label `203.0.113.77`).
+- `design/ui-preview/connections.png` — Tab Connections (toolbar filter chip + warna tint baris per verdict).
+- `design/ui-preview/processes.png` — Tab Processes (panel kaca buram + `"Coming soon"`).
+- `design/ui-preview/overview-light.png` — Tab Overview tema terang (verifikasi kontras & keterbacaan).
+
+### Perbedaan jujur dibanding `design/mockup/index.html`
+1. **Posisi status bar:** metrik `"Events lost N (60 s) · WFP active · RAM x.x MB · Active connections N"` diletakkan di status bar bawah agar selalu terlihat di semua tab (di mockup HTML hanya ada di kanan header panel Events/s pada tab Overview dan footer terpisah di Connections).
+2. **Tab Connections (V2-light):** saat dijalankan langsung (`--ui` / `ui_preview`), tabel memakai **Win32 virtual ListView** native di dalam panel kaca (belum ada kolom pencarian inline maupun panel detail kanan "Why flagged" — memang masuk tahap V2 penuh). Khusus pada screenshot `design/ui-preview/connections.png`, isi tabel dirender dengan Direct2D karena render offscreen WIC tidak menangkap child HWND ListView.
+3. **Mica DWM di title bar:** menggunakan `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW` untuk area title bar Windows 11 (dengan fallback warna caption `#0b1016` di Windows 10), sedangkan kanvas utama tetap digambar penuh oleh Direct2D (`opaque`) agar efek kaca buram di atas mata biru persis seperti mockup.
+4. **Ikon top bar:** tombol Pause, Tema (bulan/matahari), dan Settings (gerigi) digambar dengan vektor murni (bukan karakter Unicode `⏸`/`☾`/`⚙`) supaya tajam di semua DPI tanpa tergantung font simbol Windows.
+5. **Tab Processes, Log, Settings:** sementara menampilkan panel kaca buram *"Coming soon"* sesuai ruang lingkup R4+V1 (implementasi penuh di V3–V5).
+
+### Checklist uji manual untuk pemilik
+**A. Uji cepat tanpa admin (interaktif, data demo):**
+```powershell
+cargo run --release --example ui_preview
+```
+1. Cek tampilan awal tab **Overview** (logo **NET**WATCH, mata biru blur di balik panel kaca, Flow, Beams, Events/s, status bar `RAM 14.2 MB`).
+2. Arahkan mouse ke beam `updater_x.exe` → kartu `Suspicious connection` muncul di atas/kanan tanpa menutupi label `203.0.113.77`; arahkan ke pita atas & grafik Events/s → tooltip muncul dan CPU kembali 0% saat mouse diam.
+3. Klik tab **Connections** → ListView gelap muncul dengan warna baris SUS/UNUSUAL/NEW/WIN/APP; klik chip filter (`SUS`, `UNUSUAL`, `Hide loopback`) & klik kanan baris untuk menu Trust.
+4. Klik tab **Processes**, **Log**, dan ikon **⚙ Settings** → ListView tersembunyi, muncul panel kaca *"Coming soon"*.
+5. Klik ikon **Pause** (berubah kuning + ikon play) dan ikon **Tema** (berpindah gelap ↔ terang dengan teks tetap mudah dibaca).
+6. Resize jendela & pindah antar monitor 100% / 150% DPI (jika ada) → layout tetap rapi tanpa buram/flicker.
+
+**B. Uji produksi sebagai Administrator (`target\release\netwatch.exe`):**
+1. Jalankan `target\release\netwatch.exe` (UAC admin) → cek Task Manager / Process Explorer bahwa hanya proses core yang berjalan (~15 MB) dan `d2d1.dll` / `dwrite.dll` / `windowscodecs.dll` **tidak** dimuat di proses core.
+2. Klik ikon tray untuk membuka UI (`netwatch.exe --ui`) → tab Overview menampilkan koneksi live, flow, beam, grafik events/s, dan status bar menampilkan **RAM proses core** secara real-time.
+3. Klik tombol Pause & Tema di top bar → cek efeknya tersinkron ke core (status tray ikut pause / `settings.toml` tersimpan).
+4. Klik kanan baris di tab Connections → *Trust this process* / *Trust this destination* → verdict berubah jadi `APP` dan tersimpan ke `whitelist.toml`.
+5. Tutup jendela (`X`) → proses `netwatch.exe --ui` langsung keluar, proses core tetap di tray dengan RAM tetap rendah.
+
+### Pertanyaan terbuka untuk pemilik
+1. **Visual 5 PNG di `design/ui-preview/*.png`:** apakah intensitas mata biru blur di balik panel kaca, proporsi 3 panel Overview, dan posisi kartu hover beam sudah cocok, atau ada yang ingin diperhalus sebelum lanjut ke **V2** (Connections penuh)?
+2. **Status bar vs header Events/s:** apakah status bar bawah yang selalu tampil di semua tab sudah sesuai keinginan, atau pemilik lebih suka metrik itu hanya ada di kanan atas panel *Events per second*?
+3. **Tema default:** saat `settings.toml` bernilai `theme = "system"`, UI baru saat ini memprioritaskan tema gelap mockup di startup awal kecuali user memilih `light` di settings. Apakah sebaiknya `theme = "system"` tetap mengikuti `AppsUseLightTheme` Windows secara otomatis?
