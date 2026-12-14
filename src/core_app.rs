@@ -106,6 +106,11 @@ pub fn run_core_process(autostart: bool) -> Result<()> {
     let paths = AppPaths::init()?;
     let settings = load_settings(&paths.settings_path);
     let open_dashboard_on_start = settings.open_dashboard_on_start;
+    if settings.start_with_windows {
+        // Re-register every start so the task follows the exe if it was moved or updated.
+        let p = paths.settings_path.clone();
+        std::thread::spawn(move || crate::core_ipc::sync_autostart(true, &p));
+    }
     let mut rules = load_rules(&paths.rules_path);
     rules.suspicious_threshold = settings.suspicious_threshold;
     rules.unusual_threshold = settings.unusual_threshold;

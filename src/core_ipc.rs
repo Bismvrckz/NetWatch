@@ -508,6 +508,10 @@ fn handle_ui_command(
             true
         }
         CoreAction::ApplyAndSaveSettings(new_settings) => {
+            let was_autostart = ctx.settings.read().map(|s| s.start_with_windows).unwrap_or(false);
+            if was_autostart != new_settings.start_with_windows {
+                sync_autostart(new_settings.start_with_windows, &ctx.settings_path);
+            }
             let _ = save_settings(&ctx.settings_path, &new_settings);
             if let Ok(mut guard) = ctx.settings.write() {
                 *guard = new_settings.clone();
@@ -963,5 +967,16 @@ mod tests {
         assert!(matches!(&events[3], ConnEvent::ApplySettings(s) if s.suspicious_threshold == 70));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+}
+
+/// Register or remove the logon task. Failures are logged, never fatal: monitoring must go on.
+pub fn sync_autostart(enable: bool, settings_path: &std::path::Path) {
+    let scratch = settings_path.parent().unwrap_or(std::path::Path::new("."));
+    let result = std::env::current_exe()
+        .map_err(anyhow::Error::from)
+        .and_then(|exe| crate::autostart::set_enabled(enable, &exe, scratch));
+    if let Err(err) = result {
+        eprintln!("NetWatch: Start with Windows ({enable}) failed: {err:#}");
     }
 }

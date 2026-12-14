@@ -1,4 +1,5 @@
 pub mod aggregator;
+pub mod autostart;
 pub mod capture;
 pub mod classify;
 pub mod cli;
