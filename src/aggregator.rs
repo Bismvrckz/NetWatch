@@ -103,6 +103,8 @@ impl Aggregator {
                     | ConnEvent::DnsQuery { .. }
                     | ConnEvent::TrustProcess { .. }
                     | ConnEvent::TrustDestination { .. }
+                    | ConnEvent::Clear
+                    | ConnEvent::ApplySettings(_)
             )
         {
             return;
@@ -376,6 +378,19 @@ impl Aggregator {
                         self.logger.log_connection(conn, "verdict_change");
                     }
                 }
+            }
+            ConnEvent::Clear => {
+                self.map.clear();
+                self.map.shrink_to(64);
+                self.wfp_blocked_counts.clear();
+                self.wfp_blocked_counts.shrink_to(32);
+            }
+            ConnEvent::ApplySettings(settings) => {
+                self.classifier.rules.suspicious_threshold = settings.suspicious_threshold;
+                self.classifier.rules.unusual_threshold = settings.unusual_threshold;
+                self.classifier.rules.flag_new_destination = settings.flag_new_destination;
+                self.classifier.rules.log_retention_days = settings.log_retention_days;
+                self.logger.set_retention_days(settings.log_retention_days);
             }
         }
 
@@ -748,5 +763,72 @@ pub fn run_aggregator(
             agg.publish(&shared);
             last_publish = Instant::now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classify::PersistentState;
+    use crate::config::{load_rules, SettingsConfig, WhitelistConfig};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn clear_and_apply_settings_work_even_when_paused() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!("netwatch_agg_test_{}", nanos));
+        let logs_dir = temp_dir.join("logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+
+        let rules = load_rules(&temp_dir.join("missing_rules.toml"));
+        let classifier = Classifier::new(rules, WhitelistConfig::default(), PersistentState::default());
+        let logger = JsonlLogger::new(logs_dir, 30);
+        let paused = Arc::new(AtomicBool::new(false));
+        let mut agg = Aggregator::new(
+            classifier,
+            logger,
+            temp_dir.join("state.json"),
+            temp_dir.join("whitelist.toml"),
+            Arc::clone(&paused),
+        );
+
+        agg.handle_event(ConnEvent::Network {
+            pid: 999999,
+            proto: Proto::Tcp,
+            is_send: true,
+            is_connect: true,
+            is_accept: false,
+            is_disconnect: false,
+            saddr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+            sport: 50000,
+            daddr: IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            dport: 443,
+            size: 512,
+            at: Instant::now(),
+        });
+        assert_eq!(agg.map.len(), 1);
+
+        // Saat dijeda, Clear dan ApplySettings harus tetap diproses.
+        paused.store(true, Ordering::Relaxed);
+        let mut new_settings = SettingsConfig::default();
+        new_settings.suspicious_threshold = 77;
+        new_settings.unusual_threshold = 33;
+        new_settings.flag_new_destination = false;
+        new_settings.log_retention_days = 14;
+
+        agg.handle_event(ConnEvent::ApplySettings(new_settings));
+        assert_eq!(agg.classifier.rules.suspicious_threshold, 77);
+        assert_eq!(agg.classifier.rules.unusual_threshold, 33);
+        assert!(!agg.classifier.rules.flag_new_destination);
+        assert_eq!(agg.classifier.rules.log_retention_days, 14);
+
+        agg.handle_event(ConnEvent::Clear);
+        assert!(agg.map.is_empty());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

@@ -57,7 +57,9 @@ use windows::Win32::System::Threading::{
     WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
 
-use crate::ipc::protocol::{read_frame, write_frame, CoreToUi, ProtocolError, UiToCore};
+use crate::ipc::protocol::{
+    read_frame, write_frame, write_frame_with_buf, CoreToUi, ProtocolError, UiToCore,
+};
 
 /// Ukuran buffer I/O kernel untuk named pipe (64 KiB).
 const PIPE_BUFFER_SIZE: u32 = 64 * 1024;
@@ -511,6 +513,15 @@ where
             .lock()
             .map_err(|_| io::Error::new(io::ErrorKind::Other, "IPC writer lock poisoned"))?;
         write_frame(&mut *writer, msg)
+    }
+
+    /// Kirim satu pesan memakai buffer serialisasi yang dapat dipakai ulang.
+    pub fn send_with_buf(&self, msg: &Tx, buf: &mut Vec<u8>) -> Result<(), ProtocolError> {
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "IPC writer lock poisoned"))?;
+        write_frame_with_buf(&mut *writer, msg, buf)
     }
 
     /// Tunggu (blocking) sampai pesan berikutnya diterima dari sisi lawan.
@@ -1123,6 +1134,8 @@ mod tests {
                 conn2
                     .send(&CoreToUi::Snapshot(SnapshotDto::default()))
                     .expect("send snapshot to client 2");
+                // Tunggu client 2 selesai membaca dan menutup koneksi sebelum `DisconnectNamedPipe`.
+                assert!(conn2.recv_timeout(Duration::from_secs(2)).is_err());
             }
         });
 

@@ -4,6 +4,8 @@ use std::time::{Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::SettingsConfig;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Proto {
     Tcp,
@@ -163,6 +165,10 @@ pub enum ConnEvent {
         host: String,
         port: Option<u16>,
     },
+    /// Bersihkan daftar koneksi yang tersimpan di memori aggregator.
+    Clear,
+    /// Terapkan konfigurasi settings terbaru ke classifier & logger tanpa restart.
+    ApplySettings(SettingsConfig),
 }
 
 /// Data koneksi hasil agregasi yang ditampilkan ke user.

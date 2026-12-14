@@ -31,7 +31,11 @@ use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 
 /// Versi protokol IPC. Core menolak `Hello` jika versi UI berbeda agar struktur
 /// pesan tidak salah tafsir saat binary core dan UI tidak sinkron.
-pub const VERSION: u32 = 1;
+///
+/// Riwayat versi:
+/// - v1: protokol awal (I1)
+/// - v2: tambah `CoreToUi::Focus`, `CoreToUi::Shutdown`, dan `UiToCore::SetWfpAudit` (S1)
+pub const VERSION: u32 = 2;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -304,26 +308,40 @@ pub struct SnapshotDto {
 }
 
 impl SnapshotDto {
-    /// Buat `SnapshotDto` dari `SharedState` milik aggregator.
+    /// Buat `SnapshotDto` baru dari `SharedState` milik aggregator.
     pub fn from_shared_state(state: &SharedState, core_start: Instant, paused: bool) -> Self {
-        let connections = state
-            .connections
-            .iter()
-            .map(|c| ConnectionDto::from_connection(c, core_start))
-            .collect();
+        let mut snap = Self::default();
+        snap.fill_from_shared_state(state, core_start, paused);
+        snap
+    }
 
-        Self {
-            connections,
-            event_rates: state.event_rates.clone(),
-            process_bytes: state.process_bytes.clone(),
-            events_processed: state.events_processed,
-            events_per_sec: state.events_per_sec,
-            events_lost: state.events_lost,
-            buffers_lost: state.buffers_lost,
-            snapshot_only_count: state.snapshot_only_count,
-            wfp_active: state.wfp_active,
-            paused,
+    /// Isi ulang `SnapshotDto` yang sudah ada dari `SharedState` tanpa alokasi ulang `Vec`
+    /// yang tidak perlu, lalu susutkan kapasitas jika daftar koneksi menyusut drastis
+    /// (misalnya setelah `Clear`).
+    pub fn fill_from_shared_state(&mut self, state: &SharedState, core_start: Instant, paused: bool) {
+        self.connections.clear();
+        self.connections.reserve(state.connections.len());
+        for c in &state.connections {
+            self.connections
+                .push(ConnectionDto::from_connection(c, core_start));
         }
+
+        // Susutkan buffer koneksi jika kapasitas membengkak jauh di atas kebutuhan saat ini.
+        const MIN_KEEP_CAP: usize = 128;
+        if self.connections.capacity() > self.connections.len().saturating_mul(4).max(MIN_KEEP_CAP) {
+            self.connections
+                .shrink_to(self.connections.len().max(MIN_KEEP_CAP));
+        }
+
+        self.event_rates = state.event_rates.clone();
+        self.process_bytes = state.process_bytes.clone();
+        self.events_processed = state.events_processed;
+        self.events_per_sec = state.events_per_sec;
+        self.events_lost = state.events_lost;
+        self.buffers_lost = state.buffers_lost;
+        self.snapshot_only_count = state.snapshot_only_count;
+        self.wfp_active = state.wfp_active;
+        self.paused = paused;
     }
 }
 
@@ -338,6 +356,10 @@ pub enum CoreToUi {
     LogResult { entries: Vec<LogEntry> },
     /// Pemberitahuan bahwa konfigurasi settings berubah (atau kirim nilai awal saat connect).
     SettingsChanged(SettingsConfig),
+    /// Minta jendela UI tampil di depan (dipakai saat user klik Open di tray / jalankan exe lagi).
+    Focus,
+    /// Minta proses UI menutup jendela dan keluar dengan bersih (saat user klik Keluar di tray).
+    Shutdown,
 }
 
 /// Pesan yang dikirim dari proses **UI** ke proses **core**.
@@ -361,6 +383,8 @@ pub enum UiToCore {
         types: Option<Vec<LogEventType>>,
         query: String,
     },
+    /// Aktifkan atau nonaktifkan audit WFP (ICMP & raw socket) di core.
+    SetWfpAudit(bool),
     /// Penutupan sopan sebelum UI keluar.
     Bye,
 }
@@ -385,10 +409,23 @@ pub fn validate_hello(msg: &UiToCore) -> Result<(), ProtocolError> {
 /// Menulis header + body dalam satu `write_all` agar di atas named pipe tidak
 /// terpecah menjadi dua syscall terpisah.
 pub fn write_frame<W: Write, M: Serialize>(writer: &mut W, msg: &M) -> Result<(), ProtocolError> {
-    // Sisakan 4 byte di awal untuk panjang frame, lalu tulis JSON langsung di belakangnya.
     let mut buf = Vec::with_capacity(256);
+    write_frame_with_buf(writer, msg, &mut buf)
+}
+
+/// Sama seperti `write_frame`, tetapi memakai ulang `buf` agar pengiriman berkala
+/// (seperti snapshot 1×/detik saat UI terbuka) tidak berulang kali alloc/free.
+/// Jika kapasitas buffer membengkak jauh melebihi ukuran frame terakhir, buffer
+/// otomatis disusutkan agar tidak menahan RAM berlebihan.
+pub fn write_frame_with_buf<W: Write, M: Serialize>(
+    writer: &mut W,
+    msg: &M,
+    buf: &mut Vec<u8>,
+) -> Result<(), ProtocolError> {
+    buf.clear();
+    // Sisakan 4 byte di awal untuk panjang frame, lalu tulis JSON langsung di belakangnya.
     buf.extend_from_slice(&[0u8; 4]);
-    serde_json::to_writer(&mut buf, msg)?;
+    serde_json::to_writer(&mut *buf, msg)?;
 
     let body_len = buf.len() - 4;
     if body_len == 0 {
@@ -404,8 +441,15 @@ pub fn write_frame<W: Write, M: Serialize>(writer: &mut W, msg: &M) -> Result<()
     let len_bytes = (body_len as u32).to_le_bytes();
     buf[..4].copy_from_slice(&len_bytes);
 
-    writer.write_all(&buf)?;
+    writer.write_all(buf)?;
     writer.flush()?;
+
+    // Susutkan buffer scratch jika kapasitas pernah melonjak besar (mis. ribuan koneksi) lalu turun.
+    const SHRINK_FLOOR: usize = 64 * 1024;
+    if buf.capacity() > buf.len().saturating_mul(4).max(SHRINK_FLOOR) {
+        buf.clear();
+        buf.shrink_to(SHRINK_FLOOR);
+    }
     Ok(())
 }
 
@@ -576,6 +620,8 @@ mod tests {
                 entries: vec![sample_log_entry()],
             },
             CoreToUi::SettingsChanged(settings),
+            CoreToUi::Focus,
+            CoreToUi::Shutdown,
         ];
 
         // Tulis semua pesan berturut-turut dalam satu stream untuk sekaligus menguji batas antar-frame.
@@ -626,6 +672,8 @@ mod tests {
                 types: None,
                 query: String::new(),
             },
+            UiToCore::SetWfpAudit(true),
+            UiToCore::SetWfpAudit(false),
             UiToCore::Bye,
         ];
 
