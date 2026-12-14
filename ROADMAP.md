@@ -61,10 +61,48 @@ Referensi bentuk data: fungsi JS di `design/mockup/index.html` (cari `alerts`, `
 
 | ID | Siapa | Task | Butuh | Selesai kalau |
 |---|---|---|---|---|
-| R1 | C | **Prototipe:** satu grafik events/s (gaya "glow bundles") digambar Direct2D di jendela sekarang. Ukur RAM: jendela terbuka, disembunyikan, di tray. | A1 | Angka RAM tertulis di sini; pemilik setuju lanjut. |
+| R1 | C ⛔ | **Prototipe:** satu grafik events/s (gaya "glow bundles") digambar Direct2D di jendela sekarang. Ukur RAM: jendela terbuka, disembunyikan, di tray. | A1 | ⛔ Prototipe & angka RAM tertulis di bawah (`examples/d2d_proto.rs`, `design/r1-proto.png`); menunggu pemilik setuju lanjut. |
 | R2 | C | Modul `ui/d2d.rs`: factory, render target, DirectWrite (font), resource hilang (device lost), **lepas semua saat jendela disembunyikan**. | R1 | Buka/tutup jendela 20× → RAM kembali ke angka tray. |
 | R3 | C+G | **Lapisan bentuk (portable):** `ui/shapes.rs` (`Shape::Line/Curve/Rect/Text/Glow`) + backend Direct2D. Fungsi layout grafik = Rust murni → **G** bisa port layout dari JS mockup (beams, bundles, ribbon) ke fungsi yang mengembalikan `Vec<Shape>`, dengan test. **C** mengerjakan backend gambarnya. | R2 | Test layout (G): jumlah serat = f(koneksi), titik ujung = f(skor). Gambar sama dengan mockup (C, dicek pemilik). |
 | R4 | C | Kerangka jendela baru: top bar (logo NETWATCH, tab, ikon), ganti tab, DPI, tema gelap/terang, background kaca (Mica/Acrylic DWM) + mata blur di belakang. | R2 | Bisa pindah 5 view (kosong dulu); DPI 100/150% rapi. |
+
+### Hasil pengukuran R1 (`cargo run --release --example d2d_proto -- --bench`)
+
+Teknologi gambar: `ID2D1Factory` + `ID2D1HwndRenderTarget` di-cast ke `ID2D1DeviceContext` dengan additive blending asli (`D2D1_PRIMITIVE_BLEND_ADD` = `true`), kurva Catmull-Rom → Cubic Bezier (`ID2D1PathGeometry`), halo berlapis di atas garis rata-rata (tanpa bitmap Gaussian blur offscreen), radial flare (`ID2D1RadialGradientBrush`), dan DirectWrite untuk teks. Screenshot offscreen: `design/r1-proto.png`.
+
+**Mode default (Hardware GPU — `D2D1_RENDER_TARGET_TYPE_DEFAULT`):**
+
+| State | Private Bytes | Working Set |
+|---|---:|---:|
+| (a) Before creating any D2D object | 1.57 MB | 8.89 MB |
+| (b) Window shown + 120 frames drawn | 60.99 MB | 47.17 MB |
+| (c) After hide + release all D2D/DWrite | 26.91 MB | 28.35 MB |
+| (d) After 20 show/hide cycles (30f each), hidden | 29.16 MB | 42.86 MB |
+
+*(Progresi siklus hide: siklus 5 = 28.48 MB, siklus 10 = 28.61 MB, siklus 15 = 29.68 MB, siklus 20 = 29.16 MB → stabil/plateau, tidak ada leak linear.)*
+
+**Perbandingan mode Software (`--software` — `D2D1_RENDER_TARGET_TYPE_SOFTWARE` / WARP):**
+
+| State | Private Bytes | Working Set |
+|---|---:|---:|
+| (a) Before creating any D2D object | 1.53 MB | 8.86 MB |
+| (b) Window shown + 120 frames drawn | 16.02 MB | 27.17 MB |
+| (c) After hide + release all D2D/DWrite | 8.66 MB | 21.13 MB |
+| (d) After 20 show/hide cycles (30f each), hidden | 12.57 MB | 25.48 MB |
+
+**CPU saat jendela terbuka (10 detik animasi):**
+
+| Mode & laju redraw | Frames | CPU time (user + kernel) | CPU % (1 core) |
+|---|---:|---:|---:|
+| Hardware — 1 redraw/sec | 10 | 15.6 ms | 0.16% |
+| Hardware — 30 redraws/sec | 300 | 1281.2 ms | 12.80% |
+| Software (WARP) — 1 redraw/sec | 10 | 156.2 ms | 1.56% |
+| Software (WARP) — 30 redraws/sec | 300 | 7421.9 ms | 74.16% |
+
+**Catatan jujur R1:**
+- **Kemiripan dengan mockup (`design/r1-proto.png`):** sangat dekat. Additive blending (`D2D1_PRIMITIVE_BLEND_ADD`) bekerja mulus baik di `HwndRenderTarget` maupun WIC offscreen; 3 tipe Versi B (UDP send/recv, TCP connect, WFP 5156) membentuk serat cahaya biru-putih dengan halo lembut dan kilau radial di puncak, 4 tipe lain (DNS query, TCP accept, WFP 5157, Process start) berupa garis tunggal tipis, pita merah + penanda `12 events lost` jelas, dan legend kanan menampilkan semua 7 tipe.
+- **Temuan penting / hal yang sulit:** meskipun **semua** objek COM Direct2D dan DirectWrite sudah dilepas saat jendela disembunyikan (`device = None; independent = None`), pada mode **Hardware GPU** driver GPU user-mode + pool allocator DXGI/D3D11 tetap tinggal di proses sehingga Private Bytes hanya turun dari 60.99 MB ke **26.91–29.16 MB** (tidak kembali ke 1.57 MB). Pada mode **Software (WARP)** tanpa driver GPU, RAM jauh lebih kecil (16.02 MB saat tampil → 8.66–12.57 MB saat disembunyikan), tetapi CPU naik dari 0.16% menjadi 1.56% pada 1 redraw/detik (dan 74% pada 30 redraw/detik).
+- **Yang belum ada di prototipe ini (memang di luar scope R1):** tooltip hover angka per detik, efek kaca background panel (Mica/Acrylic — masuk R4), serta integrasi data live dari `SharedState` (masuk V1).
 
 ## Fase V — Halaman (pakai data Fase B)
 
@@ -125,3 +163,36 @@ Semua task malam 1 (**A1**, **A2** di `devel`, dan **B1–B7** di `gemini/night-
 - Review dan merge `gemini/night-1` ke `devel` jika sudah cocok.
 - Task **A3** (acceptance test sebagai admin) dan **B10** (keputusan GeoIP) masih menunggu pemilik.
 - Task **B8** (tabel terjemahan EN/ID) & **B9** (`CaptureSource` trait) sengaja belum disentuh sesuai jadwal roadmap (setelah R4 / setelah B1–B7 merge).
+
+---
+
+## Laporan Gemini (R1)
+
+- **Status:** Prototipe R1 selesai dibangun, diuji, dan diukur (`⛔` menunggu pemilik melihat hasil gambar & memutuskan arah RAM sebelum lanjut ke R2).
+- **Branch:** `gemini/R1` (dari `devel`, belum di-push, `main` dan `src/ui/*` tidak disentuh).
+- **Commit:**
+  - `7ffca7b` — `R1: add Direct2D glow bundles prototype, PNG export, and RAM/CPU benchmark`
+  - *(commit laporan ini di `ROADMAP.md` menyusul tepat setelahnya)*
+- **File berubah / baru:**
+  - `Cargo.toml` — tambah feature flag `windows` untuk Direct2D, DirectWrite, DXGI Common, WIC Imaging, COM, dan `Foundation_Numerics` (tanpa crate baru).
+  - `examples/d2d_proto.rs` — contoh mandiri (tidak butuh admin/UAC) dengan struktur rapi untuk dipelajari: data sintetis memakai `netwatch::stats::EventRateTracker`, modul `layout` murni (tanpa tipe Win32/D2D, siap pindah ke `src/ui/shapes.rs` di R3, plus 2 unit test + `self_check`), lifecycle resource D2D/DWrite dengan lepas total saat hide/minimize, DPI per-monitor v2, handling `D2DERR_RECREATE_TARGET`, mode `--bench`, dan mode `--png`.
+  - `design/r1-proto.png` — hasil render offscreen 900×260 via WIC.
+  - `ROADMAP.md` — tabel angka RAM/CPU, catatan jujur R1, dan laporan ini.
+- **Verifikasi build & test:**
+  - `cargo build --release` — lulus
+  - `cargo build --release --examples` — lulus
+  - `cargo test` — **11/11 lulus**
+  - `cargo test --examples` — **2/2 lulus** (`layout_catmull_rom_and_version_b_counts`, `layout_handles_small_window_without_panic`)
+- **Ringkasan angka utama (`--bench`):**
+  - **Hardware GPU (default):** baseline 1.57 MB → tampil 120 frame 60.99 MB → setelah hide & lepas semua D2D/DWrite 26.91 MB → setelah 20 siklus show/hide (ending hidden) 29.16 MB (plateau, tidak leak). CPU saat tampil: **0.16%** @ 1 redraw/detik, **12.80%** @ 30 redraw/detik.
+  - **Software WARP (`--software`):** baseline 1.53 MB → tampil 16.02 MB → setelah hide 8.66 MB → setelah 20 siklus 12.57 MB. CPU saat tampil: **1.56%** @ 1 redraw/detik, **74.16%** @ 30 redraw/detik.
+- **Screenshot untuk dilihat pemilik:** `design/r1-proto.png` (dan bisa coba jalankan langsung `cargo run --release --example d2d_proto`, lalu minimize/restore jendela).
+
+### Yang perlu dicek / diputuskan pemilik
+1. **Cek visual `design/r1-proto.png`:** apakah tampilan glow bundles Direct2D ini sudah cukup cocok untuk lanjut ke R2–R4?
+2. **Keputusan target RAM di tray (penting sebelum R2):**
+   - Pada Direct2D **Hardware GPU** di dalam proses yang sama dengan tray, setelah jendela pernah dibuka lalu disembunyikan, driver GPU Windows tetap menahan ~25–28 MB Private Bytes di proses (sehingga total tray NetWatch nanti kemungkinan ~35–42 MB, melebihi target ≤ 20 MB di P2, walaupun CPU-nya sangat ringan 0.16%).
+   - Tiga opsi untuk dipilih pemilik:
+     - **Opsi A (paling sederhana):** Pakai Hardware Direct2D di proses yang sama, dan naikkan target RAM tray setelah jendela pernah dibuka menjadi ~35–45 MB (CPU super ringan 0.16%, hover 30–60 fps mulus).
+     - **Opsi B (hemat RAM di proses yang sama):** Pakai Software Direct2D (`D2D1_RENDER_TARGET_TYPE_SOFTWARE`) untuk chart (~16 MB saat buka, ~9–12.5 MB ekstra saat hide, 1.56% CPU @ 1 fps; cocok jika grafik hanya redraw 1×/detik + cache bitmap untuk hover).
+     - **Opsi C (tray benar-benar ~15 MB + GPU penuh):** Pisahkan proses UI dari proses capture/tray; saat jendela ditutup/disembunyikan, proses UI benar-benar exit sehingga driver GPU ikut hilang 100% dari RAM (arsitektur sedikit lebih kompleks karena perlu IPC).
