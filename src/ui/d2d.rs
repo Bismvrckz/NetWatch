@@ -30,34 +30,37 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
     D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
-    D2D_RECT_F, D2D_SIZE_U,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
-    D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
+    CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_BITMAP_PROPERTIES,
+    D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
     D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS_NONE,
     D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
+    D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
     D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_TYPE_HARDWARE, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1Bitmap, ID2D1Brush, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory, ID2D1Factory1,
-    ID2D1Geometry, ID2D1HwndRenderTarget, ID2D1LinearGradientBrush, ID2D1PathGeometry,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1Bitmap, ID2D1BitmapRenderTarget, ID2D1Brush, ID2D1DeviceContext, ID2D1Effect,
+    ID2D1Factory, ID2D1Factory1, ID2D1Geometry, ID2D1HwndRenderTarget, ID2D1Layer,
+    ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_LIGHT,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_LINE_METRICS,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -103,11 +106,65 @@ pub const DEFAULT_CLEAR_COLOR: Color = Color::rgb8(11, 16, 22);
 /// Upper bound on cached gradient brushes per target so dynamic colors never grow unbounded.
 const MAX_GRADIENT_CACHE: usize = 128;
 
+/// Upper bound on cached pre-blurred bitmaps per target (each ~1.2 MB VRAM at half-res).
+const MAX_BLUR_CACHE: usize = 6;
+
+/// Quantize a bitmap-space Gaussian blur sigma (in pixels) into coarse tenths-of-a-pixel buckets
+/// so live window resizing reuses pre-blurred bitmaps instead of running `CLSID_D2D1GaussianBlur`
+/// on every panel on every resize step.
+pub(crate) fn quantize_blur_sigma(local_sigma: f32) -> u32 {
+    if !local_sigma.is_finite() || local_sigma <= 0.0 {
+        return 0;
+    }
+    let clamped = local_sigma.clamp(0.1, 250.0);
+    if clamped < 4.0 {
+        ((clamped * 2.0).round() * 5.0).max(5.0) as u32
+    } else {
+        // Step by 3.0 px above sigma=4: visually identical to continuous sigma while reducing
+        // the entire 960..1440 DIP resize range to just 3-4 cached GPU bitmaps.
+        (((clamped / 3.0).round() * 3.0).max(3.0) * 10.0).round() as u32
+    }
+}
+
+/// Pre-blurred bitmap baked once via `CreateCompatibleRenderTarget` + `CLSID_D2D1GaussianBlur`,
+/// with normalized padding fractions so soft blur halos expand smoothly outside the source rect.
+#[derive(Clone)]
+struct CachedBlurredBitmap {
+    bmp: ID2D1Bitmap,
+    pad_u: f32,
+    pad_v: f32,
+}
+
+/// Upper bound on hot cached `IDWriteTextLayout` objects before rotating into the warm bucket.
+/// Keeping two generations prevents active on-screen labels from thrashing while bounding memory.
+const MAX_TEXT_LAYOUTS_HOT: usize = 600;
+
+/// Virtual layout box width used for all cached single-line `IDWriteTextLayout` objects.
+const TEXT_BOX_W: f32 = 2000.0;
+
 /// Cache key for `IDWriteTextFormat`, quantized to 0.1 DIP so minor float jitter reuses formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct TextFormatKey {
     size_tenths: u32,
     weight: FontWeightKey,
+    align: TextAlignKey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum TextAlignKey {
+    Left,
+    Center,
+    Right,
+}
+
+impl From<TextAlign> for TextAlignKey {
+    fn from(a: TextAlign) -> Self {
+        match a {
+            TextAlign::Left => Self::Left,
+            TextAlign::Center => Self::Center,
+            TextAlign::Right => Self::Right,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -132,7 +189,7 @@ impl From<FontWeight> for FontWeightKey {
 /// Exact bit-pattern key for gradient stops so brushes with identical stops are reused across
 /// strokes/shapes (for example, all 62 fibres of an alert beam share one linear gradient brush
 /// and simply move its start/end points).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct StopKey {
     offset: u32,
     r: u32,
@@ -153,6 +210,31 @@ impl From<&GradientStop> for StopKey {
     }
 }
 
+/// Stack-allocated gradient stop key for up to 4 stops (avoids a heap `Vec` allocation per
+/// gradient brush lookup when rendering hundreds of beam fibres every frame).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum GradientCacheKey {
+    Small { len: u8, stops: [StopKey; 4] },
+    Large(Vec<StopKey>),
+}
+
+impl GradientCacheKey {
+    fn from_stops(stops: &[GradientStop]) -> Self {
+        if stops.len() <= 4 {
+            let mut arr = [StopKey::default(); 4];
+            for (dst, src) in arr.iter_mut().zip(stops.iter()) {
+                *dst = StopKey::from(src);
+            }
+            Self::Small {
+                len: stops.len() as u8,
+                stops: arr,
+            }
+        } else {
+            Self::Large(stops.iter().map(StopKey::from).collect())
+        }
+    }
+}
+
 /// Device-independent Direct2D + DirectWrite resources.
 ///
 /// Why separated from [`HwndTarget`]? When a GPU reset triggers `D2DERR_RECREATE_TARGET`,
@@ -161,8 +243,13 @@ struct DeviceIndependent {
     d2d_factory: ID2D1Factory1,
     dwrite_factory: IDWriteFactory,
     text_formats: HashMap<TextFormatKey, IDWriteTextFormat>,
-    /// Ratio `baseline_y / font_size` measured once for Segoe UI so `DrawText` aligns to the
-    /// exact baseline expected by `Shape::Text` without creating a `TextLayout` per string.
+    /// Two-generation cache of shaped `IDWriteTextLayout` objects, nested by format key so
+    /// lookups by `&str` perform zero heap allocation on cache hits.
+    text_layouts_hot: HashMap<TextFormatKey, HashMap<String, IDWriteTextLayout>>,
+    text_layouts_warm: HashMap<TextFormatKey, HashMap<String, IDWriteTextLayout>>,
+    text_layouts_hot_count: usize,
+    /// Ratio `baseline_y / font_size` measured once for Segoe UI so `DrawTextLayout` aligns to
+    /// the exact baseline expected by `Shape::Text`.
     baseline_ratio: f32,
     stroke_solid: ID2D1StrokeStyle,
     stroke_grid: ID2D1StrokeStyle,
@@ -216,6 +303,9 @@ impl DeviceIndependent {
                 d2d_factory,
                 dwrite_factory,
                 text_formats: HashMap::new(),
+                text_layouts_hot: HashMap::new(),
+                text_layouts_warm: HashMap::new(),
+                text_layouts_hot_count: 0,
                 baseline_ratio,
                 stroke_solid,
                 stroke_grid,
@@ -246,8 +336,13 @@ impl DeviceIndependent {
         }
     }
 
-    /// Return a cached `IDWriteTextFormat` for `(size, weight)`, creating it on first use.
-    fn text_format(&mut self, size: f32, weight: FontWeight) -> Result<&IDWriteTextFormat> {
+    /// Return a cached `IDWriteTextFormat` for `(size, weight, align)`, creating it on first use.
+    fn text_format(
+        &mut self,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+    ) -> Result<(TextFormatKey, f32, &IDWriteTextFormat)> {
         let safe_size = if size.is_finite() && size > 0.0 {
             size
         } else {
@@ -257,19 +352,81 @@ impl DeviceIndependent {
         let key = TextFormatKey {
             size_tenths: (clamped_size * 10.0).round() as u32,
             weight: weight.into(),
+            align: align.into(),
         };
         if !self.text_formats.contains_key(&key) {
-            let fmt = create_text_format(&self.dwrite_factory, key.size_tenths as f32 / 10.0, weight)?;
+            let fmt = create_text_format(
+                &self.dwrite_factory,
+                key.size_tenths as f32 / 10.0,
+                weight,
+                align,
+            )?;
             self.text_formats.insert(key, fmt);
         }
-        Ok(self.text_formats.get(&key).expect("just inserted"))
+        Ok((key, clamped_size, self.text_formats.get(&key).expect("just inserted")))
+    }
+
+    /// Return a cached shaped `IDWriteTextLayout` for `(size, weight, align, text)`.
+    /// Layouts are position- and window-size-independent, so caching them removes DirectWrite
+    /// font shaping and layout allocation from every live-resize and animation frame.
+    fn text_layout(
+        &mut self,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+        text: &str,
+        scratch_utf16: &mut Vec<u16>,
+    ) -> Result<IDWriteTextLayout> {
+        let (key, clamped_size, _) = self.text_format(size, weight, align)?;
+        if let Some(layout) = self
+            .text_layouts_hot
+            .get(&key)
+            .and_then(|bucket| bucket.get(text))
+        {
+            return Ok(layout.clone());
+        }
+        if let Some(layout) = self
+            .text_layouts_warm
+            .get_mut(&key)
+            .and_then(|bucket| bucket.remove(text))
+        {
+            if self.text_layouts_hot_count >= MAX_TEXT_LAYOUTS_HOT {
+                self.text_layouts_warm = std::mem::take(&mut self.text_layouts_hot);
+                self.text_layouts_hot_count = 0;
+            }
+            self.text_layouts_hot
+                .entry(key)
+                .or_default()
+                .insert(text.to_string(), layout.clone());
+            self.text_layouts_hot_count += 1;
+            return Ok(layout);
+        }
+
+        scratch_utf16.clear();
+        scratch_utf16.extend(text.encode_utf16());
+        let fmt = self.text_formats.get(&key).expect("format just ensured");
+        let layout = unsafe {
+            self.dwrite_factory
+                .CreateTextLayout(scratch_utf16, fmt, TEXT_BOX_W, clamped_size * 2.0)
+                .context("CreateTextLayout failed")?
+        };
+        if self.text_layouts_hot_count >= MAX_TEXT_LAYOUTS_HOT {
+            self.text_layouts_warm = std::mem::take(&mut self.text_layouts_hot);
+            self.text_layouts_hot_count = 0;
+        }
+        self.text_layouts_hot
+            .entry(key)
+            .or_default()
+            .insert(text.to_string(), layout.clone());
+        self.text_layouts_hot_count += 1;
+        Ok(layout)
     }
 }
 
 /// Measure Segoe UI's baseline offset relative to font size once at startup.
 /// Falls back to `1.05` if DirectWrite layout query fails for any reason.
 fn measure_segoe_baseline_ratio(dwrite: &IDWriteFactory) -> f32 {
-    let Ok(fmt) = create_text_format(dwrite, 100.0, FontWeight::Normal) else {
+    let Ok(fmt) = create_text_format(dwrite, 100.0, FontWeight::Normal, TextAlign::Left) else {
         return 1.05;
     };
     let sample: Vec<u16> = "Hg".encode_utf16().collect();
@@ -293,12 +450,18 @@ fn create_text_format(
     dwrite: &IDWriteFactory,
     size_dip: f32,
     weight: FontWeight,
+    align: TextAlign,
 ) -> Result<IDWriteTextFormat> {
     let dw_weight: DWRITE_FONT_WEIGHT = match weight {
         FontWeight::Light => DWRITE_FONT_WEIGHT_LIGHT,
         FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
         FontWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
         FontWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+    };
+    let dw_align = match align {
+        TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+        TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+        TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
     };
     unsafe {
         let fmt = dwrite
@@ -312,6 +475,7 @@ fn create_text_format(
                 w!("en-US"),
             )
             .context("CreateTextFormat failed")?;
+        fmt.SetTextAlignment(dw_align)?;
         fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         Ok(fmt)
@@ -326,9 +490,21 @@ struct TargetResources {
     dc: Option<ID2D1DeviceContext>,
     blur_effect: Option<ID2D1Effect>,
     solid: ID2D1SolidColorBrush,
-    linear_cache: HashMap<Vec<StopKey>, ID2D1LinearGradientBrush>,
-    radial_cache: HashMap<Vec<StopKey>, ID2D1RadialGradientBrush>,
+    linear_cache: HashMap<GradientCacheKey, ID2D1LinearGradientBrush>,
+    radial_cache: HashMap<GradientCacheKey, ID2D1RadialGradientBrush>,
     bitmap_cache: HashMap<ImageKey, ID2D1Bitmap>,
+    blurred_cache: HashMap<(ImageKey, u32), CachedBlurredBitmap>,
+    /// Reusable Direct2D layer pool indexed by clip nesting depth (avoids per-panel layer alloc).
+    layer_pool: Vec<ID2D1Layer>,
+    /// Cached full-frame static base bitmap (`(base_key, pixel_size, bitmap)`) used by
+    /// `D2dRenderer::draw_with_cached_base` so 30 fps Overview ambient motion blits the static
+    /// chrome/Flow/Beams in ~0.02 ms and redraws only the dynamic overlay.
+    cached_base: Option<(u64, (u32, u32), ID2D1Bitmap)>,
+    /// Reusable compatible render target for the horizontally-scrolling Events/s curve strip
+    /// (`(pixel_size, compat_rt, strip_resources)`), allocated once per window size.
+    strip_target: Option<((u32, u32), ID2D1BitmapRenderTarget, Box<TargetResources>)>,
+    /// Cached Events/s strip key matching the contents currently baked inside `strip_target`.
+    cached_strip_key: Option<(u64, (u32, u32))>,
 }
 
 impl TargetResources {
@@ -367,8 +543,137 @@ impl TargetResources {
                 linear_cache: HashMap::new(),
                 radial_cache: HashMap::new(),
                 bitmap_cache: HashMap::new(),
+                blurred_cache: HashMap::new(),
+                layer_pool: Vec::new(),
+                cached_base: None,
+                strip_target: None,
+                cached_strip_key: None,
             })
         }
+    }
+
+    /// Return (or lazily bake) a pre-blurred `ID2D1Bitmap` for `(key, local_sigma)`.
+    /// Baking once into a compatible render target turns every frosted glass panel from a full
+    /// 1024x1024 GPU Gaussian blur + opacity layer switch into a single `DrawBitmap` call.
+    fn resolve_blurred_bitmap(
+        &mut self,
+        indep: &mut DeviceIndependent,
+        key: ImageKey,
+        local_sigma: f32,
+    ) -> Option<CachedBlurredBitmap> {
+        let sigma_tenths = quantize_blur_sigma(local_sigma);
+        if sigma_tenths == 0 {
+            return None;
+        }
+        let cache_key = (key, sigma_tenths);
+        if let Some(existing) = self.blurred_cache.get(&cache_key) {
+            return Some(existing.clone());
+        }
+        if self.dc.is_none() {
+            return None;
+        }
+        let bmp = self.resolve_bitmap(indep, key)?;
+        let sigma = sigma_tenths as f32 / 10.0;
+
+        let baked = unsafe {
+            let bmp_size = bmp.GetSize();
+            if bmp_size.width <= 0.0 || bmp_size.height <= 0.0 {
+                return None;
+            }
+            // Heavy blur (sigma >= 6 px) removes all high-frequency detail, so half-res caching
+            // looks identical while cutting GPU memory and first-bake cost by 4x.
+            let bake_scale =
+                if bmp_size.width > 512.0 && bmp_size.height > 512.0 && sigma >= 6.0 {
+                    0.5_f32
+                } else {
+                    1.0_f32
+                };
+            let scaled_w = (bmp_size.width * bake_scale).round().max(1.0);
+            let scaled_h = (bmp_size.height * bake_scale).round().max(1.0);
+            let pad = (sigma * bake_scale * 2.5).ceil().clamp(4.0, 96.0);
+            let out_w = (scaled_w + pad * 2.0).round().max(1.0) as u32;
+            let out_h = (scaled_h + pad * 2.0).round().max(1.0) as u32;
+
+            let pixel_fmt = D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            };
+            let compat = self
+                .rt
+                .CreateCompatibleRenderTarget(
+                    Some(&D2D_SIZE_F {
+                        width: out_w as f32,
+                        height: out_h as f32,
+                    }),
+                    Some(&D2D_SIZE_U {
+                        width: out_w,
+                        height: out_h,
+                    }),
+                    Some(&pixel_fmt),
+                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+                )
+                .ok()?;
+            let compat_dc: ID2D1DeviceContext = compat.cast().ok()?;
+            let eff = compat_dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok()?;
+            let border_mode = 0u32.to_le_bytes();
+            let _ = eff.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+                D2D1_PROPERTY_TYPE_ENUM,
+                &border_mode,
+            );
+            eff.SetInput(0, &bmp, true);
+            let _ = eff.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &sigma.to_le_bytes(),
+            );
+            let output = eff.GetOutput().ok()?;
+
+            compat.BeginDraw();
+            compat.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            let xform = Matrix3x2 {
+                m11: bake_scale,
+                m12: 0.0,
+                m21: 0.0,
+                m22: bake_scale,
+                m31: pad,
+                m32: pad,
+            };
+            compat.SetTransform(&xform);
+            compat_dc.DrawImage(
+                &output,
+                None,
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+            compat.EndDraw(None, None).ok()?;
+            let out_bmp = compat.GetBitmap().ok()?;
+            CachedBlurredBitmap {
+                bmp: out_bmp,
+                pad_u: pad / scaled_w,
+                pad_v: pad / scaled_h,
+            }
+        };
+
+        if self.blurred_cache.len() >= MAX_BLUR_CACHE {
+            self.blurred_cache.clear();
+        }
+        self.blurred_cache.insert(cache_key, baked.clone());
+        Some(baked)
+    }
+
+    fn layer_for_depth(&mut self, depth: usize) -> Option<ID2D1Layer> {
+        while self.layer_pool.len() <= depth {
+            let layer = unsafe { self.rt.CreateLayer(None).ok()? };
+            self.layer_pool.push(layer);
+        }
+        self.layer_pool.get(depth).cloned()
     }
 
     /// Return a cached `ID2D1Bitmap` uploaded to this render target, decoding via WIC on first use.
@@ -420,7 +725,7 @@ impl TargetResources {
                         return self.solid.cast().ok();
                     }
                 }
-                let key: Vec<StopKey> = stops.iter().map(StopKey::from).collect();
+                let key = GradientCacheKey::from_stops(stops);
                 if !self.linear_cache.contains_key(&key) {
                     if self.linear_cache.len() >= MAX_GRADIENT_CACHE {
                         self.linear_cache.clear();
@@ -449,7 +754,7 @@ impl TargetResources {
                         return self.solid.cast().ok();
                     }
                 }
-                let key: Vec<StopKey> = stops.iter().map(StopKey::from).collect();
+                let key = GradientCacheKey::from_stops(stops);
                 if !self.radial_cache.contains_key(&key) {
                     if self.radial_cache.len() >= MAX_GRADIENT_CACHE {
                         self.radial_cache.clear();
@@ -533,6 +838,8 @@ struct HwndTarget {
     /// `true` if `CreateHwndRenderTarget` succeeded with hardware GPU acceleration;
     /// `false` if running on software WARP fallback.
     hardware_accelerated: bool,
+    /// Last physical pixel size applied to `hwnd_rt` so redundant `Resize()` calls are skipped.
+    pixel_size: (u32, u32),
 }
 
 /// Reusable scratch buffers kept across frames to avoid per-frame heap churn.
@@ -541,6 +848,20 @@ struct DrawScratch {
     utf16: Vec<u16>,
     points: Vec<Vector2>,
     stops: Vec<D2D1_GRADIENT_STOP>,
+    /// Active clip stack: `true` = hardware axis-aligned clip, `false` = rounded `PushLayer`.
+    clip_stack: Vec<bool>,
+}
+
+/// Specification for a GPU-cached horizontally scrolling strip (used for the Overview Events/s
+/// glow-bundle curves so all 60+ additive Catmull-Rom fibres rasterize once per 1-second snapshot
+/// and translate smoothly at 30 fps with sub-millisecond CPU).
+pub struct ScrollingStripParams<F> {
+    pub strip_key: u64,
+    pub clip_rect: Rect,
+    pub strip_size_dip: (f32, f32),
+    pub draw_origin: Point,
+    pub blend: BlendMode,
+    pub build_strip: F,
 }
 
 /// Direct2D + DirectWrite renderer for `&[Shape]` slices.
@@ -640,12 +961,222 @@ impl D2dRenderer {
         let Some(target) = self.target.as_mut() else {
             return Ok(());
         };
+        if target.pixel_size == (width, height) {
+            return Ok(());
+        }
         let hwnd = target.hwnd;
         let res = unsafe { target.hwnd_rt.Resize(&D2D_SIZE_U { width, height }) };
         match res {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                target.pixel_size = (width, height);
+                target.resources.cached_base = None;
+                target.resources.strip_target = None;
+                target.resources.cached_strip_key = None;
+                Ok(())
+            }
             Err(err) if err.code() == D2DERR_RECREATE_TARGET => self.attach(hwnd),
             Err(err) => Err(err).context("ID2D1HwndRenderTarget::Resize failed"),
+        }
+    }
+
+    /// Drop any cached static base/strip bitmaps (e.g. when leaving Overview) so VRAM stays small.
+    pub fn clear_base_cache(&mut self) {
+        if let Some(target) = self.target.as_mut() {
+            target.resources.cached_base = None;
+            target.resources.strip_target = None;
+            target.resources.cached_strip_key = None;
+        }
+    }
+
+    /// Returns `true` if `base_key` already matches the cached static base bitmap for the current
+    /// target size (callers can skip rebuilding static base shapes on cache hit).
+    pub fn has_cached_base(&self, base_key: u64) -> bool {
+        self.target.as_ref().is_some_and(|t| {
+            t.resources
+                .cached_base
+                .as_ref()
+                .is_some_and(|(k, sz, _)| *k == base_key && *sz == t.pixel_size)
+        })
+    }
+
+    /// Draw a frame split into a cached static base layer, an optional GPU-cached scrolling strip
+    /// (for the Overview Events/s curves), and a lightweight dynamic overlay.
+    pub fn draw_overview_cached<FB, FS>(
+        &mut self,
+        base_key: u64,
+        build_base: FB,
+        strip: Option<ScrollingStripParams<FS>>,
+        overlay_shapes: &[Shape],
+    ) -> Result<()>
+    where
+        FB: FnOnce() -> Vec<Shape>,
+        FS: FnOnce() -> Vec<Shape>,
+    {
+        let hwnd = self
+            .target
+            .as_ref()
+            .ok_or_else(|| anyhow!("D2dRenderer::draw_overview_cached called before attach(hwnd)"))?
+            .hwnd;
+
+        let mut build_base_opt = Some(build_base);
+        let mut built_base: Option<Vec<Shape>> = None;
+        if !self.has_cached_base(base_key) {
+            if let Some(f) = build_base_opt.take() {
+                built_base = Some(f());
+            }
+        }
+
+        let scale = (self.dpi / 96.0).max(0.5);
+        let (strip_meta, mut build_strip_opt) = match strip {
+            Some(s) => (
+                Some((
+                    s.strip_key,
+                    s.clip_rect,
+                    s.strip_size_dip,
+                    (
+                        (s.strip_size_dip.0 * scale).ceil().max(1.0) as u32,
+                        (s.strip_size_dip.1 * scale).ceil().max(1.0) as u32,
+                    ),
+                    s.draw_origin,
+                    s.blend,
+                )),
+                Some(s.build_strip),
+            ),
+            None => (None, None),
+        };
+        let mut built_strip: Option<Vec<Shape>> = None;
+        if let Some((strip_key, _, _, strip_px, _, _)) = strip_meta {
+            let strip_hit = self.target.as_ref().is_some_and(|t| {
+                t.resources.cached_strip_key == Some((strip_key, strip_px))
+                    && t.resources.strip_target.is_some()
+            });
+            if !strip_hit {
+                if let Some(f) = build_strip_opt.take() {
+                    built_strip = Some(f());
+                }
+            }
+        }
+
+        let res = {
+            let target = self.target.as_mut().expect("target present");
+            draw_frame_overview_cached(
+                &mut self.indep,
+                &mut target.resources,
+                &mut self.scratch,
+                self.clear_color,
+                target.pixel_size,
+                self.dpi,
+                base_key,
+                built_base.as_deref().unwrap_or(&[]),
+                strip_meta,
+                built_strip.as_deref().unwrap_or(&[]),
+                overlay_shapes,
+            )
+        };
+
+        match res {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+                self.attach(hwnd)?;
+                if built_base.is_none() {
+                    if let Some(f) = build_base_opt.take() {
+                        built_base = Some(f());
+                    }
+                }
+                if strip_meta.is_some() && built_strip.is_none() {
+                    if let Some(f) = build_strip_opt.take() {
+                        built_strip = Some(f());
+                    }
+                }
+                let target = self.target.as_mut().expect("recreated target present");
+                draw_frame_overview_cached(
+                    &mut self.indep,
+                    &mut target.resources,
+                    &mut self.scratch,
+                    self.clear_color,
+                    target.pixel_size,
+                    self.dpi,
+                    base_key,
+                    built_base.as_deref().unwrap_or(&[]),
+                    strip_meta,
+                    built_strip.as_deref().unwrap_or(&[]),
+                    overlay_shapes,
+                )
+                .context("Direct2D overview cached draw failed after target recreation")
+            }
+            Err(err) => Err(err).context("Direct2D overview cached draw failed"),
+        }
+    }
+
+    /// Draw a frame split into a cached static base layer and a lightweight dynamic overlay.
+    ///
+    /// On cache hit (`base_key` matches the cached GPU bitmap), `build_base` is NOT called at all:
+    /// the static layer is blitted with a single 1:1 `DrawBitmap` and only `overlay_shapes` are
+    /// rendered on top. On cache miss, `build_base()` is rendered directly onto the HWND target,
+    /// copied to the reusable GPU bitmap via `CopyFromRenderTarget`, and `overlay_shapes` are
+    /// drawn on top in the same `BeginDraw`/`EndDraw` pass.
+    pub fn draw_with_cached_base<F>(
+        &mut self,
+        base_key: u64,
+        build_base: F,
+        overlay_shapes: &[Shape],
+    ) -> Result<()>
+    where
+        F: FnOnce() -> Vec<Shape>,
+    {
+        let hwnd = self
+            .target
+            .as_ref()
+            .ok_or_else(|| anyhow!("D2dRenderer::draw_with_cached_base called before attach(hwnd)"))?
+            .hwnd;
+
+        let mut build_opt = Some(build_base);
+        let mut built_base: Option<Vec<Shape>> = None;
+        if !self.has_cached_base(base_key) {
+            if let Some(f) = build_opt.take() {
+                built_base = Some(f());
+            }
+        }
+
+        let res = {
+            let target = self.target.as_mut().expect("target present");
+            draw_frame_with_cached_base(
+                &mut self.indep,
+                &mut target.resources,
+                &mut self.scratch,
+                self.clear_color,
+                target.pixel_size,
+                self.dpi,
+                base_key,
+                built_base.as_deref().unwrap_or(&[]),
+                overlay_shapes,
+            )
+        };
+
+        match res {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+                self.attach(hwnd)?;
+                if built_base.is_none() {
+                    if let Some(f) = build_opt.take() {
+                        built_base = Some(f());
+                    }
+                }
+                let target = self.target.as_mut().expect("recreated target present");
+                draw_frame_with_cached_base(
+                    &mut self.indep,
+                    &mut target.resources,
+                    &mut self.scratch,
+                    self.clear_color,
+                    target.pixel_size,
+                    self.dpi,
+                    base_key,
+                    built_base.as_deref().unwrap_or(&[]),
+                    overlay_shapes,
+                )
+                .context("Direct2D cached-base draw failed after target recreation")
+            }
+            Err(err) => Err(err).context("Direct2D cached-base draw failed"),
         }
     }
 
@@ -848,7 +1379,9 @@ fn create_hwnd_target(
         let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
             hwnd,
             pixelSize: pixel_size,
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            // Present immediately without stalling `WM_SIZE` or double-waiting with `DwmFlush()`;
+            // DWM desktop composition on Windows 10/11 prevents tearing automatically.
+            presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
         };
 
         // Try explicit hardware acceleration first so Auto effects mode can distinguish a real
@@ -892,6 +1425,7 @@ fn create_hwnd_target(
             hwnd_rt,
             resources,
             hardware_accelerated,
+            pixel_size: (pixel_size.width, pixel_size.height),
         })
     }
 }
@@ -973,19 +1507,22 @@ fn draw_frame(
         res.rt.Clear(Some(&to_d2d_color(clear_color)));
 
         let mut current_blend = BlendMode::Normal;
-        let mut clip_depth = 0usize;
+        scratch.clip_stack.clear();
         if let Some(ctx) = &res.dc {
             ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
 
         for shape in shapes {
-            draw_shape(indep, res, scratch, shape, &mut current_blend, &mut clip_depth);
+            draw_shape(indep, res, scratch, shape, &mut current_blend);
         }
 
-        // Balance any unclosed clip layers before EndDraw so the target never faults.
-        while clip_depth > 0 {
-            res.rt.PopLayer();
-            clip_depth -= 1;
+        // Balance any unclosed clips before EndDraw so the target never faults.
+        while let Some(axis_aligned) = scratch.clip_stack.pop() {
+            if axis_aligned {
+                res.rt.PopAxisAlignedClip();
+            } else {
+                res.rt.PopLayer();
+            }
         }
 
         // Always restore SOURCE_OVER before EndDraw so the target stays in a clean state.
@@ -995,6 +1532,229 @@ fn draw_frame(
 
         res.rt.EndDraw(None, None)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_frame_overview_cached(
+    indep: &mut DeviceIndependent,
+    res: &mut TargetResources,
+    scratch: &mut DrawScratch,
+    clear_color: Color,
+    pixel_size: (u32, u32),
+    dpi: f32,
+    base_key: u64,
+    base_shapes: &[Shape],
+    strip_meta: Option<(u64, Rect, (f32, f32), (u32, u32), Point, BlendMode)>,
+    strip_shapes: &[Shape],
+    overlay_shapes: &[Shape],
+) -> windows::core::Result<()> {
+    // 1. Update the offscreen Events/s scrolling strip BEFORE BeginDraw on the main target
+    //    (only runs once per 1-second snapshot when `strip_key` changes).
+    let mut strip_bmp_to_draw: Option<(Rect, (f32, f32), Point, BlendMode, ID2D1Bitmap)> = None;
+    if let Some((strip_key, clip_rect, strip_dip, strip_px, draw_origin, blend)) = strip_meta {
+        let needs_rebake = res.cached_strip_key != Some((strip_key, strip_px))
+            || res
+                .strip_target
+                .as_ref()
+                .is_none_or(|(sz, _, _)| *sz != strip_px);
+        if needs_rebake && strip_px.0 > 0 && strip_px.1 > 0 {
+            let need_new_rt = res
+                .strip_target
+                .as_ref()
+                .is_none_or(|(sz, _, _)| *sz != strip_px);
+            if need_new_rt {
+                let pixel_fmt = D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                };
+                if let Ok(compat) = unsafe {
+                    res.rt.CreateCompatibleRenderTarget(
+                        Some(&D2D_SIZE_F {
+                            width: strip_dip.0,
+                            height: strip_dip.1,
+                        }),
+                        Some(&D2D_SIZE_U {
+                            width: strip_px.0,
+                            height: strip_px.1,
+                        }),
+                        Some(&pixel_fmt),
+                        D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+                    )
+                } {
+                    if let Ok(base_rt) = compat.cast::<ID2D1RenderTarget>() {
+                        if let Ok(strip_res) = TargetResources::new(base_rt) {
+                            res.strip_target = Some((strip_px, compat, Box::new(strip_res)));
+                        }
+                    }
+                }
+            }
+            if let Some((_, _, strip_res)) = res.strip_target.as_mut() {
+                let transparent = Color::rgba8(0, 0, 0, 0.0);
+                if draw_frame(indep, strip_res, scratch, transparent, strip_shapes).is_ok() {
+                    res.cached_strip_key = Some((strip_key, strip_px));
+                }
+            }
+        }
+        if let Some((_, compat, _)) = res.strip_target.as_ref() {
+            if let Ok(bmp) = unsafe { compat.GetBitmap() } {
+                strip_bmp_to_draw = Some((clip_rect, strip_dip, draw_origin, blend, bmp));
+            }
+        }
+    }
+
+    let hit_bmp = res
+        .cached_base
+        .as_ref()
+        .filter(|(k, sz, _)| *k == base_key && *sz == pixel_size)
+        .map(|(_, _, b)| b.clone());
+
+    unsafe {
+        res.rt.BeginDraw();
+        res.rt.SetTransform(&Matrix3x2::identity());
+
+        let mut current_blend = BlendMode::Normal;
+        scratch.clip_stack.clear();
+        if let Some(ctx) = &res.dc {
+            ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+
+        if let Some(bmp) = hit_bmp {
+            let sz_dip = res.rt.GetSize();
+            let dest = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: sz_dip.width,
+                bottom: sz_dip.height,
+            };
+            res.rt.DrawBitmap(
+                &bmp,
+                Some(&dest),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                None,
+            );
+        } else {
+            res.rt.Clear(Some(&to_d2d_color(clear_color)));
+            for shape in base_shapes {
+                draw_shape(indep, res, scratch, shape, &mut current_blend);
+            }
+            while let Some(axis_aligned) = scratch.clip_stack.pop() {
+                if axis_aligned {
+                    res.rt.PopAxisAlignedClip();
+                } else {
+                    res.rt.PopLayer();
+                }
+            }
+            if let Some(ctx) = &res.dc {
+                ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            }
+            current_blend = BlendMode::Normal;
+
+            if pixel_size.0 > 0 && pixel_size.1 > 0 && res.rt.Flush(None, None).is_ok() {
+                let reuse_bmp = res
+                    .cached_base
+                    .as_ref()
+                    .filter(|(_, sz, _)| *sz == pixel_size)
+                    .map(|(_, _, b)| b.clone());
+                let bmp_opt = reuse_bmp.or_else(|| {
+                    let props = D2D1_BITMAP_PROPERTIES {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                        },
+                        dpiX: dpi,
+                        dpiY: dpi,
+                    };
+                    res.rt
+                        .CreateBitmap(
+                            D2D_SIZE_U {
+                                width: pixel_size.0,
+                                height: pixel_size.1,
+                            },
+                            None,
+                            0,
+                            &props,
+                        )
+                        .ok()
+                });
+                if let Some(bmp) = bmp_opt {
+                    if bmp.CopyFromRenderTarget(None, &res.rt, None).is_ok() {
+                        res.cached_base = Some((base_key, pixel_size, bmp));
+                    }
+                }
+            }
+        }
+
+        // 2. Blit the cached Events/s scrolling strip clipped to plot_rect (hardware scissor).
+        if let Some((clip_rect, strip_dip, draw_origin, blend, bmp)) = strip_bmp_to_draw {
+            let clip = D2D_RECT_F {
+                left: clip_rect.x,
+                top: clip_rect.y,
+                right: clip_rect.x + clip_rect.w,
+                bottom: clip_rect.y + clip_rect.h,
+            };
+            res.rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            set_blend(res, blend, &mut current_blend);
+            let dest = D2D_RECT_F {
+                left: draw_origin.x,
+                top: draw_origin.y,
+                right: draw_origin.x + strip_dip.0,
+                bottom: draw_origin.y + strip_dip.1,
+            };
+            res.rt.DrawBitmap(
+                &bmp,
+                Some(&dest),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+            res.rt.PopAxisAlignedClip();
+        }
+
+        // 3. Draw lightweight dynamic overlay shapes (lost bands, marks, legend, pulses, hover).
+        for shape in overlay_shapes {
+            draw_shape(indep, res, scratch, shape, &mut current_blend);
+        }
+        while let Some(axis_aligned) = scratch.clip_stack.pop() {
+            if axis_aligned {
+                res.rt.PopAxisAlignedClip();
+            } else {
+                res.rt.PopLayer();
+            }
+        }
+        if let Some(ctx) = &res.dc {
+            ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+
+        res.rt.EndDraw(None, None)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_frame_with_cached_base(
+    indep: &mut DeviceIndependent,
+    res: &mut TargetResources,
+    scratch: &mut DrawScratch,
+    clear_color: Color,
+    pixel_size: (u32, u32),
+    dpi: f32,
+    base_key: u64,
+    base_shapes: &[Shape],
+    overlay_shapes: &[Shape],
+) -> windows::core::Result<()> {
+    draw_frame_overview_cached(
+        indep,
+        res,
+        scratch,
+        clear_color,
+        pixel_size,
+        dpi,
+        base_key,
+        base_shapes,
+        None,
+        &[],
+        overlay_shapes,
+    )
 }
 
 fn set_blend(res: &TargetResources, target: BlendMode, current: &mut BlendMode) {
@@ -1019,7 +1779,6 @@ fn draw_shape(
     scratch: &mut DrawScratch,
     shape: &Shape,
     current_blend: &mut BlendMode,
-    clip_depth: &mut usize,
 ) {
     match shape {
         Shape::Line {
@@ -1229,16 +1988,33 @@ fn draw_shape(
             if rect.w <= 0.0 || rect.h <= 0.0 {
                 return;
             }
-            if push_round_rect_clip(&indep.d2d_factory, &res.rt, *rect, *radius) {
-                *clip_depth += 1;
+            if *radius <= 0.01 {
+                let bounds = D2D_RECT_F {
+                    left: rect.x,
+                    top: rect.y,
+                    right: rect.x + rect.w,
+                    bottom: rect.y + rect.h,
+                };
+                unsafe {
+                    res.rt.PushAxisAlignedClip(&bounds, D2D1_ANTIALIAS_MODE_ALIASED);
+                }
+                scratch.clip_stack.push(true);
+            } else {
+                let layer_depth = scratch.clip_stack.iter().filter(|&&aa| !aa).count();
+                if push_round_rect_clip(&indep.d2d_factory, res, layer_depth, *rect, *radius) {
+                    scratch.clip_stack.push(false);
+                }
             }
         }
         Shape::PopClip => {
-            if *clip_depth > 0 {
+            if let Some(axis_aligned) = scratch.clip_stack.pop() {
                 unsafe {
-                    res.rt.PopLayer();
+                    if axis_aligned {
+                        res.rt.PopAxisAlignedClip();
+                    } else {
+                        res.rt.PopLayer();
+                    }
                 }
-                *clip_depth -= 1;
             }
         }
     }
@@ -1389,7 +2165,8 @@ fn tint_pbgra(pbgra: &mut [u8], asset: ImageAsset, dark_theme: bool) {
 
 fn push_round_rect_clip(
     factory: &ID2D1Factory1,
-    rt: &ID2D1RenderTarget,
+    res: &mut TargetResources,
+    clip_depth: usize,
     rect: Rect,
     radius: f32,
 ) -> bool {
@@ -1405,6 +2182,7 @@ fn push_round_rect_clip(
         radiusX: r,
         radiusY: r,
     };
+    let pooled_layer = res.layer_for_depth(clip_depth);
     unsafe {
         let Ok(geo) = factory.CreateRoundedRectangleGeometry(&rr) else {
             return false;
@@ -1421,7 +2199,7 @@ fn push_round_rect_clip(
             opacityBrush: ManuallyDrop::new(None),
             layerOptions: D2D1_LAYER_OPTIONS_NONE,
         };
-        rt.PushLayer(&params, None);
+        res.rt.PushLayer(&params, pooled_layer.as_ref());
         // Drop the ManuallyDrop COM interface wrapper now that Direct2D has copied/ref-counted it.
         drop(ManuallyDrop::into_inner(params.geometricMask));
         drop(ManuallyDrop::into_inner(params.opacityBrush));
@@ -1449,14 +2227,39 @@ fn draw_image(
     };
 
     if blur_sigma > 0.0 {
-        if let (Some(dc), Some(blur)) = (&res.dc, &res.blur_effect) {
-            unsafe {
-                let bmp_size = bmp.GetSize();
-                if bmp_size.width > 0.0 && bmp_size.height > 0.0 {
-                    let sx = rect.w / bmp_size.width;
+        let bmp_size = unsafe { bmp.GetSize() };
+        if bmp_size.width > 0.0 && bmp_size.height > 0.0 {
+            let sx = rect.w / bmp_size.width;
+            // Convert desired blur radius in screen DIP into bitmap pixel space.
+            let local_sigma = (blur_sigma / sx.max(0.05)).clamp(0.1, 250.0);
+
+            // Fast path: draw a cached pre-blurred bitmap directly with native `opacity`
+            // (zero per-frame Gaussian blur work and zero nested opacity `PushLayer`).
+            if let Some(cached) = res.resolve_blurred_bitmap(indep, key, local_sigma) {
+                let pad_x = cached.pad_u * rect.w;
+                let pad_y = cached.pad_v * rect.h;
+                let expanded_dest = D2D_RECT_F {
+                    left: rect.x - pad_x,
+                    top: rect.y - pad_y,
+                    right: rect.x + rect.w + pad_x,
+                    bottom: rect.y + rect.h + pad_y,
+                };
+                unsafe {
+                    res.rt.DrawBitmap(
+                        &cached.bmp,
+                        Some(&expanded_dest),
+                        opacity,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    );
+                }
+                return;
+            }
+
+            // Fallback path if compatible render target creation is unavailable.
+            if let (Some(dc), Some(blur)) = (&res.dc, &res.blur_effect) {
+                unsafe {
                     let sy = rect.h / bmp_size.height;
-                    // Convert desired blur radius in screen DIP into bitmap pixel space.
-                    let local_sigma = (blur_sigma / sx.max(0.05)).clamp(0.1, 250.0);
                     blur.SetInput(0, &bmp, true);
                     let _ = blur.SetValue(
                         D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
@@ -1705,43 +2508,24 @@ fn draw_text(
     align: TextAlign,
 ) {
     let baseline_ratio = indep.baseline_ratio;
-    let Ok(fmt) = indep.text_format(size, weight) else {
+    let Ok(layout) = indep.text_layout(size, weight, align, text, scratch_utf16) else {
         return;
     };
-    let dw_align = match align {
-        TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-        TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-        TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-    };
 
-    scratch_utf16.clear();
-    scratch_utf16.extend(text.encode_utf16());
-
-    // Wide virtual layout box anchored to `pos.x` so alignment is exact and never wraps.
-    const BOX_W: f32 = 2000.0;
-    let (left, right) = match align {
-        TextAlign::Left => (pos.x, pos.x + BOX_W),
-        TextAlign::Center => (pos.x - BOX_W * 0.5, pos.x + BOX_W * 0.5),
-        TextAlign::Right => (pos.x - BOX_W, pos.x),
+    let left = match align {
+        TextAlign::Left => pos.x,
+        TextAlign::Center => pos.x - TEXT_BOX_W * 0.5,
+        TextAlign::Right => pos.x - TEXT_BOX_W,
     };
     let top = pos.y - size * baseline_ratio;
-    let rect = D2D_RECT_F {
-        left,
-        top,
-        right,
-        bottom: top + size * 2.0,
-    };
 
     unsafe {
-        let _ = fmt.SetTextAlignment(dw_align);
         res.solid.SetColor(&to_d2d_color(color));
-        res.rt.DrawText(
-            scratch_utf16,
-            fmt,
-            &rect,
+        res.rt.DrawTextLayout(
+            Vector2 { x: left, y: top },
+            &layout,
             &res.solid,
             D2D1_DRAW_TEXT_OPTIONS_NONE,
-            DWRITE_MEASURING_MODE_NATURAL,
         );
     }
 }
@@ -1864,12 +2648,23 @@ mod tests {
     #[test]
     fn text_format_cache_reuses_same_size_and_weight() {
         let mut renderer = D2dRenderer::new().expect("D2dRenderer::new");
-        assert!(renderer.indep.text_format(11.0, FontWeight::Normal).is_ok());
-        assert!(renderer.indep.text_format(11.02, FontWeight::Normal).is_ok());
+        assert!(renderer.indep.text_format(11.0, FontWeight::Normal, TextAlign::Left).is_ok());
+        assert!(renderer.indep.text_format(11.02, FontWeight::Normal, TextAlign::Left).is_ok());
         assert_eq!(renderer.indep.text_formats.len(), 1);
 
-        assert!(renderer.indep.text_format(11.0, FontWeight::SemiBold).is_ok());
+        assert!(renderer.indep.text_format(11.0, FontWeight::SemiBold, TextAlign::Left).is_ok());
         assert_eq!(renderer.indep.text_formats.len(), 2);
+
+        let mut scratch = Vec::new();
+        assert!(renderer
+            .indep
+            .text_layout(11.0, FontWeight::Normal, TextAlign::Left, "NetWatch", &mut scratch)
+            .is_ok());
+        assert!(renderer
+            .indep
+            .text_layout(11.02, FontWeight::Normal, TextAlign::Left, "NetWatch", &mut scratch)
+            .is_ok());
+        assert_eq!(renderer.indep.text_layouts_hot_count, 1);
     }
 
     #[test]
@@ -1953,5 +2748,24 @@ mod tests {
         assert!(bytes.len() > 200);
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn quantize_blur_sigma_buckets_resize_range_into_few_cache_keys() {
+        assert_eq!(quantize_blur_sigma(0.0), 0);
+        assert_eq!(quantize_blur_sigma(-2.0), 0);
+        assert_eq!(quantize_blur_sigma(f32::NAN), 0);
+        // Across the entire 960..1440 DIP resize range (local_sigma ~13.4..20.0), only a few
+        // quantized buckets should be produced so live resize stays cache-hot.
+        let mut buckets = std::collections::HashSet::new();
+        for step in 0..=40 {
+            let sigma = 13.36 + (step as f32 / 40.0) * (20.03 - 13.36);
+            buckets.insert(quantize_blur_sigma(sigma));
+        }
+        assert!(
+            buckets.len() <= 4,
+            "expected <= 4 blur cache buckets across resize range, got {}",
+            buckets.len()
+        );
     }
 }

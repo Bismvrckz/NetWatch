@@ -783,3 +783,94 @@ Saat tidak ada gerakan mouse / transisi selesai, timer 60 fps otomatis mati dan 
 1. **Strands Overview ngebosenin**, dan beam yang naik ke atas gak jelas nyambung ke mana (ujung atasnya pudar, gak keliatan nempel ke strand proses di ribbon). → U2a.
 2. **Animasi masih patah-patah**: modal muncul, ganti tab, highlight, grafik events per second. → U2b.
 3. **Resize jendela masih clunky** di semua tab. → U2c.
+
+---
+
+## Laporan Gemini (U2)
+
+Seluruh paket **U2 (U2c, U2b, U2a)** selesai dikerjakan berurutan di branch **`gemini/U2`** (dibuat dari `devel`, belum di-push; `main` dan riwayat lama tidak disentuh). Semua commit membangun bersih dengan **0 warning** dan lulus semua unit test serta verifikasi `dumpbin`.
+
+### Status & Commit per Sub-Task
+
+| Sub-task | Status | Commit | Ringkasan |
+|---|---|---|---|
+| **U2c** | ◐ | `3ede5a4` | **Live resize halus di semua tab:** `WM_SIZE` & `WM_DPICHANGED` kini menggambar secara sinkron (`paint_frame` + `ValidateRect`) sehingga tidak ada lagi pita kosong/gambar melar saat jendela ditarik; posisi kotak cari di-update langsung dari layout yang baru dihitung tanpa re-layout ganda atau reset teks; pil tab aktif otomatis dilepas setelah selesai geser sehingga tidak pernah tertinggal 1 frame saat resize; menambahkan cache bitmap mata yang sudah di-blur (`CreateCompatibleRenderTarget` + `quantize_blur_sigma`, menghapus 6–11× Gaussian blur 1024×1024 per frame), cache dua-generasi `IDWriteTextLayout` tanpa alokasi saat hit (menghapus shaping ulang DirectWrite tiap frame), pool `ID2D1Layer`, kunci cache gradien di stack, dan melewati `Resize()` bila ukuran piksel tidak berubah. |
+| **U2b** | ◐ | `f7c9795` | **Frame pacing sinkron layar & animasi mulus:** menghapus timer `WM_TIMER` 16 ms yang bentrok dengan vsync; menggantinya dengan loop pesan berbasis `FramePacing` (`Idle` → `GetMessageW` 0% CPU; `DisplaySync` → `PeekMessageW` + `DwmFlush()` dengan `dt` dari `Instant` dan `D2D1_PRESENT_OPTIONS_IMMEDIATELY`; `AmbientCapped` → 25 fps dengan `MsgWaitForMultipleObjects` agar input bangun instan). Menambahkan modal konfirmasi kaca buram untuk *"Reset learned state…"* (fade + geser naik 160 ms ease-out, mendukung `Esc`/`Enter`), animasi muncul kartu hover beam Overview (fade + geser naik 160 ms), dan grafik **Events per second** yang mengalir mulus (`EventsInterpolator`: geser sumbu waktu terus-menerus + nilai baru & skala Y masuk halus) memakai cache lapisan statis + strip kurva GPU 1 Hz agar CPU Overview Full tetap < 3%. Mode `Simple` dan Windows *"Animation effects"* nonaktif tetap instan. |
+| **U2a** | ◐ | `c1b8622` | **Strands & beams Overview lebih hidup dan jelas:** tiap alert beam kini terhubung jelas dari titik simpul bercahaya (*anchor node*) tepat di atas strand proses sumbernya pada menit alert, dengan tulang kurva S lembut yang tetap terlihat sejak dari strand (tidak lagi pudar hilang di atas) serta berkas serat yang mekar keluar dari titik simpul menuju bintang risiko. Strand ribbon memakai kurva halus Catmull-Rom dengan variasi ketebalan mengikuti trafik dan variasi rona biru, plus pulsa cahaya lembut yang berjalan pelan di sepanjang strand & turun mengikuti kurva beam (hanya di Overview + efek `Full`, memakai frame pacing U2b; statis di `Simple`). Hover sebuah beam kini ikut menyalakan seluruh strand proses sumbernya di ribbon atas. Semua 10 PNG `design/ui-preview/*.png` dirender ulang dan dicek visual. |
+
+*(Status `◐` menunggu uji interaksi langsung oleh pemilik sebagai Administrator.)*
+
+### File Berubah
+- `src/ui/d2d.rs` — cache bitmap mata blur (`quantize_blur_sigma`), cache dua-generasi `IDWriteTextLayout`, pool `ID2D1Layer`, kunci cache gradien stack, `PushAxisAlignedClip` untuk clip kotak, `D2D1_PRESENT_OPTIONS_IMMEDIATELY`, serta `draw_overview_cached` (cache lapisan statis + strip kurva Events/s GPU 1 Hz).
+- `src/ui/anim.rs` — `FramePacing`, `choose_frame_pacing`, `AMBIENT_OVERVIEW_INTERVAL_MS` (40 ms / 25 fps), `AnimKey::ModalAppear`, `AnimKey::BeamCardAppear`, dan `clear_tab_indicator` agar pil tab tidak tertinggal saat resize.
+- `src/ui/layout/frame.rs` — modal konfirmasi kaca buram (`layout_confirm_modal`, `hit_test_confirm_modal`) dengan fade + slide 160 ms ease-out.
+- `src/ui/layout/events.rs` — `EventsInterpolator`, `layout_events_animated`, dan `layout_events_strip_parts` untuk scroll sumbu waktu mulus + easing nilai baru & skala Y.
+- `src/ui/layout/beams.rs` — strand Catmull-Rom halus dengan bobot ketebalan trafik (`strand_traffic_weights`), pencocokan strand sumber case-insensitive, simpul bercahaya di strand, tulang kurva S + serat mekar dari simpul, highlight strand sumber saat hover beam, dan pulsa cahaya ambient (`layout_beams_pulses`).
+- `src/ui/overview.rs` — integrasi animasi kartu hover beam, split render Overview untuk cache GPU, dan overlay pulsa beam/strand.
+- `src/ui/window.rs` — sinkron `WM_SIZE`/`WM_DPICHANGED`, reposisi kotak cari ringan, loop pesan `DwmFlush()` / `MsgWaitForMultipleObjects` / `GetMessageW`, modal konfirmasi in-window, dan fast path Overview cached-base.
+- `src/strings.rs` — tambah label terlokalisasi `BtnCancel` dan `BtnConfirmReset` (EN/ID).
+- `examples/ui_preview.rs` — benchmark resize (`--bench-resize`), benchmark CPU U2b/U2a (`--bench`), dan render ulang seluruh PNG preview.
+- `design/ui-preview/*.png` — 10 file PNG diperbarui (`overview.png`, `overview-hover.png`, `overview-light.png`, `overview-simple.png`, `connections.png`, `connections-wide.png`, `processes.png`, `log.png`, `settings.png`, `settings-small.png`).
+
+### Verifikasi Build & Test
+- `cargo build --release`: **lulus, 0 warning**.
+- `cargo build --release --examples`: **lulus, 0 warning**.
+- `cargo test`: **107/107 lulus** (0 gagal, 0 warning), termasuk 8 unit test baru:
+  - **U2c:** `ui::d2d::tests::quantize_blur_sigma_buckets_resize_range_into_few_cache_keys`, `ui::anim::tests::tab_indicator_returns_some_only_while_animating_and_clears_on_resize`, serta verifikasi reuse `text_layout` di `ui::d2d::tests::text_format_cache_reuses_same_size_and_weight`.
+  - **U2b:** `ui::anim::tests::choose_frame_pacing_respects_visibility_instant_mode_tweens_and_ambient`, `ui::anim::tests::modal_and_beam_card_appear_ease_from_zero_to_one_over_160ms`, `ui::layout::events::tests::events_interpolator_scrolls_continuously_and_respects_instant_mode`, `ui::layout::frame::tests::confirm_modal_fades_slides_and_hit_tests_buttons_and_backdrop`.
+  - **U2a:** `ui::layout::beams::tests::beams_connect_visibly_to_strand_anchor_nodes_and_never_fade_to_zero_at_top`, `ui::layout::beams::tests::traffic_weights_scale_strands_and_pulses_move_only_in_full_mode`, ditambah cek `highlighted_strand_idx` pada `hover_inside_beam_selects_it_dims_others_and_populates_card`.
+- `cargo test --examples`: **5/5 lulus** (0 warning, memverifikasi seluruh 10 PNG).
+
+### Angka Terukur
+
+#### 1. Waktu frame saat live resize (`--bench-resize`, 40 langkah 1440×900 ↔ 960×600, `hw_d2d=true`)
+
+| Tab | Sebelum avg (p95) | Sesudah avg (p95) | Peningkatan | CPU 40 frame (sebelum → sesudah) |
+|---|---:|---:|---:|---:|
+| **Overview** | 7,95 ms (10,31 ms) | **6,51 ms (8,58 ms)** | -18% | 328,1 ms → 296,9 ms |
+| **Connections** | 5,75 ms (6,62 ms) | **2,54 ms (3,18 ms)** | **-56% (2,26×)** | 265,6 ms → 140,6 ms |
+| **Processes** | 4,78 ms (6,47 ms) | **3,36 ms (4,30 ms)** | **-30% (1,42×)** | 171,9 ms → 125,0 ms |
+| **Log** | 2,87 ms (3,29 ms) | **1,77 ms (2,52 ms)** | **-38% (1,62×)** | 156,2 ms → 78,1 ms |
+| **Settings** | 4,34 ms (4,87 ms) | **2,36 ms (3,41 ms)** | **-46% (1,84×)** | 171,9 ms → 78,1 ms |
+
+*(Selain percepatan waktu render per frame, rendering sinkron langsung di `WM_SIZE` + `ValidateRect` dan `D2D1_PRESENT_OPTIONS_IMMEDIATELY` menghilangkan jeda `WM_PAINT` dan pita kosong/melar selama drag resize.)*
+
+#### 2. CPU proses UI (`--bench`, 1440×900, `hw_d2d=true`, % dari 1 core)
+
+| Skenario | Sebelum (U1e / awal U2b) | Sesudah (U2b + U2a) | Catatan |
+|---|---:|---:|---|
+| **Idle (1 snapshot/dtk, 0 animasi)** | 0,94% (5 frame / 5 dtk) | **0,62%** (5 frame / 5 dtk) | Blok penuh di `GetMessageW`, 0 timer animasi. |
+| **Ganti tab (2×/dtk, `DwmFlush`)** | 13,18% @ ~55 fps (U1e timer 16 ms) | **19,97%** @ **342 frame / 5 dtk** (~170 Hz monitor vsync selama burst 200 ms, lalu balik idle) | Mengikuti penuh refresh rate monitor selama transisi singkat 160–200 ms tanpa beat timer. |
+| **Overview terbuka (efek Full, 25 fps Events/s scroll + pulsa U2a)** | 11,19% (tanpa strip cache) | **2,79%** (125 frame / 5,03 dtk, 140,6 ms CPU) | Di bawah target **< 3%** dari 1 core berkat cache lapisan statis + strip kurva GPU 1 Hz. |
+
+### Verifikasi `dumpbin` pada `target\release\netwatch.exe`
+- **`dumpbin /dependents`:**
+  - **Normal imports:** hanya DLL OS & capture standar — **tidak ada** `d2d1.dll`, `dwrite.dll`, `d3d11.dll`, `dxgi.dll`, atau `windowscodecs.dll`.
+  - **Delay load imports:** tetap hanya **`d2d1.dll`** dan **`dwrite.dll`**.
+- **`dumpbin /headers`:**
+  - **Resource Directory:** `26A000 [37F68]` (`.rsrc = 0x38000` — ikon aplikasi, ikon tray, dan manifest tetap utuh; `build.rs` tidak diubah).
+
+### Preview PNG yang Diperbarui (`design/ui-preview/`)
+- `design/ui-preview/overview.png` — strand Catmull-Rom halus berbobot trafik, simpul bercahaya di strand, tulang kurva beam yang jelas terhubung ke strand, dan pulsa cahaya.
+- `design/ui-preview/overview-hover.png` — hover beam `updater_x.exe` (SUS, risk 87) kini menerangi seluruh strand proses sumbernya di ribbon atas + simpul merah menyala + label & kartu kaca tanpa tumpang tindih.
+- `design/ui-preview/overview-light.png` & `overview-simple.png` — tema terang dan mode Simple (statis, tanpa glow/pulsa, tetap jelas terhubung ke strand).
+- `connections.png`, `connections-wide.png`, `processes.png`, `log.png`, `settings.png`, `settings-small.png` — dirender ulang dan diverifikasi tajam.
+
+### Checklist Uji Manual untuk Pemilik (jalankan sebagai Administrator)
+*(Tutup dulu `netwatch.exe` yang mungkin masih jalan di tray sebelum `cargo build --release` setelah merge `gemini/U2`.)*
+1. **Live resize di semua tab (U2c):** tarik sudut & keempat sisi jendela perlahan maupun cepat di tab *Overview*, *Connections*, *Processes*, *Log*, dan *Settings* → jendela mengikuti kursor mulus tanpa pita kosong/gambar melar, pil tab aktif tidak tertinggal, dan kotak pencarian ikut bergeser bersih tanpa kedip.
+2. **Animasi sinkron layar (U2b):**
+   - Pindah-pindah tab → pil tab bergeser dan isi tab fade halus sesuai refresh rate monitor tanpa patah-patah.
+   - Arahkan mouse cepat melintasi tombol, chip, baris Connections, dan beam Overview → highlight & kartu hover kaca muncul mulus (fade + slide naik halus 160 ms).
+   - Buka *Settings → Data & performance* → klik **Reset learned state…** → muncul modal kaca buram di dalam jendela dengan animasi fade + slide naik 160 ms; tekan `Esc` atau klik area gelap untuk batal.
+   - Buka **Overview** dan amati grafik **Events per second** beberapa detik → grafik bergulir halus ke kiri tanpa loncat tiap detik; cek Task Manager → CPU proses `--ui` tetap ringan (< ~3% dari 1 core, ~0,2–0,4% total CPU multi-core).
+   - Ganti *Dashboard effects* ke **Simple** (atau matikan Windows *Animation effects*) → semua transisi langsung instan dan grafik Events/s kembali ke update langkah (step) tanpa pulsa, CPU turun mendekati 0%.
+3. **Overview strands & beams (U2a):**
+   - Amati panel *Connection activity · 60 min* → setiap beam terlihat jelas berasal dari simpul bercahaya pada strand proses di ribbon atas menuju titik risiko di bawah, dengan pulsa cahaya lembut berjalan pelan.
+   - Arahkan mouse ke salah satu beam → seluruh strand proses sumbernya di ribbon atas ikut menyala terang sementara strand lain meredup, dan label 3 baris + kartu kaca tampil rapi.
+4. **Cek RAM core:** tutup jendela UI (`X`) → proses `--ui` hilang total, proses core tetap di tray dengan RAM kecil (~3–15 MB) tanpa `d2d1.dll` / `dwrite.dll`.
+
+### Pertanyaan Terbuka untuk Pemilik
+1. **Laju animasi ambient Overview (25 fps):** saat ini scroll grafik Events/s dan pulsa strand/beam dibatasi 25 fps (40 ms) agar CPU tetap nyaman di **2,79%** (< 3% target). Jika ingin sedikit lebih cepat (30 fps ≈ ~3,4% CPU) atau lebih hemat daya lagi (20 fps ≈ ~2,1% CPU), cukup ubah satu konstanta `AMBIENT_OVERVIEW_INTERVAL_MS` di `src/ui/anim.rs`.
+2. **Intensitas pulsa cahaya di Overview (U2a):** apakah kilau simpul strand dan pulsa cahaya yang turun di sepanjang beam sudah pas dilihat langsung di layar, atau mau dibuat lebih halus / lebih terang lagi?
+3. **Modal konfirmasi kaca buram:** saat ini modal kaca in-window dipakai untuk *"Reset learned state…"* di Settings. Apakah pemilik ingin dialog lain (seperti dialog *"NetWatch core is not running"* saat `--ui` dibuka tanpa core) tetap memakai `MessageBoxW` native OS (karena jendela utama belum ada) — sudah pas seperti sekarang?

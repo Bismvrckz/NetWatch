@@ -14,15 +14,16 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use chrono::NaiveDate;
 use windows::core::{HSTRING, PCWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT,
-    InvalidateRect, PAINTSTRUCT, ScreenToClient, SetBkColor, SetTextColor,
+    InvalidateRect, PAINTSTRUCT, ScreenToClient, SetBkColor, SetTextColor, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
@@ -34,8 +35,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_END, VK_HOME,
-    VK_NEXT, VK_PRIOR, VK_UP,
+    SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -44,8 +45,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON,
     HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IsIconic, IsWindowVisible,
     IsZoomed, KillTimer,
-    LoadCursorW, LoadIconW, MF_STRING, MINMAXINFO, MSG, MoveWindow, NCCALCSIZE_PARAMS,
-    NONCLIENTMETRICSW, PostMessageW, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
+    LoadCursorW, LoadIconW, MF_STRING, MINMAXINFO, MSG, MoveWindow, MsgWaitForMultipleObjects,
+    NCCALCSIZE_PARAMS, NONCLIENTMETRICSW, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
+    QS_ALLINPUT, RegisterClassW, SIZE_MINIMIZED,
     SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SM_CYSIZEFRAME,
     SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
@@ -55,8 +57,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
     WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE,
+    WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP,
 };
 
 use crate::config::{
@@ -67,13 +70,14 @@ use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use crate::model::ConnectionKey;
 use crate::strings::{StrKey, t};
 use crate::ui::anim::{
-    AnimBank, AnimKey, DUR_DETAIL_FADE_MS, DUR_SEGMENT_MS, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS,
-    DUR_TOGGLE_MS, SEG_CONN_DIR, SEG_CONN_MODE, SEG_LOG_RANGE, SEG_PROCS_SORT, SEG_SET_EFFECTS,
-    SEG_SET_KEEP_LOG, SEG_SET_LANG, SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST,
-    TOGGLE_NOTIFY_LOST, TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_QUIET_HOURS,
-    TOGGLE_START_WITH_WINDOWS, TOGGLE_WFP_AUDIT,
+    AMBIENT_OVERVIEW_INTERVAL_MS, AnimBank, AnimKey, DUR_BEAM_CARD_MS, DUR_DETAIL_FADE_MS,
+    DUR_MODAL_MS, DUR_SEGMENT_MS, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS, DUR_TOGGLE_MS, FramePacing,
+    SEG_CONN_DIR, SEG_CONN_MODE, SEG_LOG_RANGE, SEG_PROCS_SORT, SEG_SET_EFFECTS, SEG_SET_KEEP_LOG,
+    SEG_SET_LANG, SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST, TOGGLE_NOTIFY_LOST,
+    TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_QUIET_HOURS, TOGGLE_START_WITH_WINDOWS,
+    TOGGLE_WFP_AUDIT, choose_frame_pacing,
 };
-use crate::ui::d2d::D2dRenderer;
+use crate::ui::d2d::{D2dRenderer, ScrollingStripParams};
 use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
 use crate::ui::effects::{
     EffectsMode, animations_enabled, choose_effects, is_remote_session,
@@ -81,17 +85,21 @@ use crate::ui::effects::{
     unregister_wts_session_notification,
 };
 use crate::ui::layout::beams::{BEAM_HIT_RADIUS_X, BeamHit, BeamsData, hit_test_beam};
-use crate::ui::layout::events::EventsData;
+use crate::ui::layout::events::{EventsAnimParams, EventsData, EventsInterpolator};
 use crate::ui::layout::flow::FlowData;
 use crate::ui::layout::frame::{
-    FrameHit, FrameInput, FrameLayout, NcHitZone, RESIZE_BORDER_DIP, Tab, classify_nc_hit,
-    frame_colors, frame_hit_hover_id, hit_test_frame, layout_frame, layout_frame_animated,
+    ConfirmModalHit, ConfirmModalInput, ConfirmModalLayout, FrameHit, FrameInput, FrameLayout,
+    NcHitZone, RESIZE_BORDER_DIP, Tab, classify_nc_hit, frame_colors, frame_hit_hover_id,
+    hit_test_confirm_modal, hit_test_frame, layout_confirm_modal, layout_frame,
+    layout_frame_animated, modal_hit_hover_id,
 };
 use crate::ui::overview::{
-    OverviewHoverSig, layout_overview_tab_with_selection, snapshot_to_beams_lang,
-    snapshot_to_events_lang, snapshot_to_flow_lang, snapshot_to_status,
+    OverviewHoverSig, build_overview_events_strip_shapes, layout_overview_beams_pulses,
+    layout_overview_events_overlay_only, layout_overview_split, layout_overview_tab_animated,
+    layout_overview_tab_with_selection, snapshot_to_beams_lang, snapshot_to_events_lang,
+    snapshot_to_flow_lang, snapshot_to_status,
 };
-use crate::ui::shapes::{Point, Shape, multiply_shapes_alpha};
+use crate::ui::shapes::{BlendMode, Point, Shape, multiply_shapes_alpha};
 use crate::ui::tabs::connections::{
     CONN_TABLE_ROW_H, ConnectionsFilterState, ConnectionsHit, ConnectionsLayout,
     ConnectionsLayoutInput, DirectionFilter, conn_hit_hover_id, count_verdicts,
@@ -117,9 +125,6 @@ pub const WINDOW_CLASS_NAME: &str = "NetWatchMainWindow";
 
 const IDT_IPC_POLL: usize = 1;
 const IPC_POLL_MS: u32 = 100;
-const IDT_ANIM_TICK: usize = 2;
-/// ~60 fps tick interval used ONLY while `WindowState.anim.is_animating()` is `true`.
-const ANIM_TICK_MS: u32 = 16;
 
 const IDC_SEARCH_EDIT: i32 = 210;
 const IDM_CTX_TRUST_PROC: usize = 3001;
@@ -209,7 +214,7 @@ pub fn build_dashboard_scene_animated(
 ) -> DashboardScene {
     let lang = input.settings.language;
     let status = snapshot_to_status(input.snapshot, input.disconnected);
-    let frame = layout_frame_animated(
+    let mut frame = layout_frame_animated(
         &FrameInput {
             active_tab: input.active_tab,
             dark_theme: input.dark_theme,
@@ -224,7 +229,7 @@ pub fn build_dashboard_scene_animated(
         anim,
     );
 
-    let mut shapes = frame.shapes.clone();
+    let mut shapes = std::mem::take(&mut frame.shapes);
     let mut conn_layout = None;
     let mut procs_layout = None;
     let mut log_layout = None;
@@ -257,7 +262,8 @@ pub fn build_dashboard_scene_animated(
 
     match input.active_tab {
         Tab::Overview => {
-            let ov = layout_overview_tab_with_selection(
+            let beam_card_t = anim.map_or(1.0, AnimBank::beam_card_appear);
+            let ov = layout_overview_tab_animated(
                 input.flow,
                 input.beams,
                 input.events,
@@ -269,6 +275,8 @@ pub fn build_dashboard_scene_animated(
                 input.dark_theme,
                 input.effects,
                 lang,
+                EventsAnimParams::default(),
+                beam_card_t,
             );
             overview_hover = ov.hover_sig;
             has_strand_hover = ov.beams_layout.hovered_strand.is_some();
@@ -301,7 +309,7 @@ pub fn build_dashboard_scene_animated(
                 .selected_conn
                 .or_else(|| sel_idx.and_then(|i| row_refs.get(i).copied()));
 
-            let layout = layout_connections_tab_animated(
+            let mut layout = layout_connections_tab_animated(
                 &ConnectionsLayoutInput {
                     filter: input.conn_filter,
                     counts: input.conn_counts,
@@ -324,11 +332,11 @@ pub fn build_dashboard_scene_animated(
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(layout.shapes.clone());
+            shapes.append(&mut layout.shapes);
             conn_layout = Some(layout);
         }
         Tab::Processes => {
-            let layout = layout_processes_tab_animated(
+            let mut layout = layout_processes_tab_animated(
                 &ProcessesLayoutInput {
                     processes: &input.snapshot.processes,
                     process_bytes: &input.snapshot.process_bytes,
@@ -347,11 +355,11 @@ pub fn build_dashboard_scene_animated(
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(layout.shapes.clone());
+            shapes.append(&mut layout.shapes);
             procs_layout = Some(layout);
         }
         Tab::Log => {
-            let layout = layout_log_tab_animated(
+            let mut layout = layout_log_tab_animated(
                 &LogLayoutInput {
                     state: input.log_state,
                     retention_days: input.log_retention_days,
@@ -370,11 +378,11 @@ pub fn build_dashboard_scene_animated(
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(layout.shapes.clone());
+            shapes.append(&mut layout.shapes);
             log_layout = Some(layout);
         }
         Tab::Settings => {
-            let layout = layout_settings_tab_animated(
+            let mut layout = layout_settings_tab_animated(
                 &SettingsLayoutInput {
                     settings: input.settings,
                     whitelist: input.whitelist,
@@ -392,7 +400,7 @@ pub fn build_dashboard_scene_animated(
             if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(layout.shapes.clone());
+            shapes.append(&mut layout.shapes);
             settings_layout = Some(layout);
         }
     }
@@ -428,6 +436,11 @@ pub fn count_connections_by_verdict(
     count_verdicts(conns, history_mode, hide_loopback)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveModal {
+    ResetLearnedState,
+}
+
 struct WindowState {
     source: Box<dyn UiDataSource>,
     disconnected: bool,
@@ -435,6 +448,8 @@ struct WindowState {
     flow_data: FlowData,
     beams_data: BeamsData,
     events_data: EventsData,
+    events_interp: EventsInterpolator,
+    overview_base_gen: u64,
     settings: SettingsConfig,
     whitelist: WhitelistDto,
     active_tab: Tab,
@@ -469,8 +484,13 @@ struct WindowState {
     last_procs_layout: Option<ProcessesLayout>,
     last_log_layout: Option<LogLayout>,
     last_settings_layout: Option<SettingsLayout>,
+    confirm_modal: Option<ActiveModal>,
+    last_modal_layout: Option<ConfirmModalLayout>,
+    last_modal_hit: Option<ConfirmModalHit>,
     renderer: Option<D2dRenderer>,
     hwnd_search: HWND,
+    last_search_px: Option<(i32, i32, i32, i32)>,
+    last_search_visible: bool,
     updating_search_text: bool,
     font: HFONT,
     conn_filter: ConnectionsFilterState,
@@ -486,8 +506,11 @@ struct WindowState {
     settings_state: SettingsTabState,
     anim: AnimBank,
     system_animations: bool,
-    anim_timer_active: bool,
     last_anim_tick: Instant,
+    last_ambient_paint: Instant,
+    ambient_phase_secs: f32,
+    was_animating: bool,
+    pending_repaint: bool,
     is_hidden: bool,
     cursor_arrow: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
     cursor_hand: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
@@ -509,16 +532,16 @@ impl WindowState {
     fn refresh_animation_policy(&mut self) {
         if self.animations_instant() {
             self.anim.finish_all();
+            self.events_interp.finish();
         }
     }
 
+    fn bump_overview_base(&mut self) {
+        self.overview_base_gen = self.overview_base_gen.wrapping_add(1);
+    }
+
     fn snap_tab_indicator_to_current(&mut self) {
-        if let Some(fl) = &self.last_frame_layout {
-            if let Some((_, rect)) = fl.tab_rects.iter().find(|(t, _)| *t == self.active_tab) {
-                self.anim.restart(AnimKey::TabIndicatorX, rect.x, rect.x, 0.0, true);
-                self.anim.restart(AnimKey::TabIndicatorW, rect.w, rect.w, 0.0, true);
-            }
-        }
+        self.anim.clear_tab_indicator();
     }
 
     fn recompute_effects(&mut self) -> bool {
@@ -618,6 +641,8 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             flow_data: FlowData::default(),
             beams_data: BeamsData::default(),
             events_data: EventsData::default(),
+            events_interp: EventsInterpolator::new(),
+            overview_base_gen: 1,
             settings,
             whitelist: WhitelistDto::default(),
             active_tab: Tab::Overview,
@@ -652,8 +677,13 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             last_procs_layout: None,
             last_log_layout: None,
             last_settings_layout: None,
+            confirm_modal: None,
+            last_modal_layout: None,
+            last_modal_hit: None,
             renderer: None,
             hwnd_search: HWND::default(),
+            last_search_px: None,
+            last_search_visible: false,
             updating_search_text: false,
             font: HFONT::default(),
             conn_filter: ConnectionsFilterState::default(),
@@ -669,8 +699,11 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             settings_state: SettingsTabState::default(),
             anim: AnimBank::new(),
             system_animations: system_animations_enabled(),
-            anim_timer_active: false,
             last_anim_tick: Instant::now(),
+            last_ambient_paint: Instant::now(),
+            ambient_phase_secs: 0.0,
+            was_animating: false,
+            pending_repaint: false,
             is_hidden: false,
             cursor_arrow,
             cursor_hand,
@@ -709,10 +742,103 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
         );
         let _ = ShowWindow(hwnd, SW_SHOW);
 
+        // Display-driven message loop (U2b):
+        // - When nothing is animating (`FramePacing::Idle`), block inside `GetMessageW` (~0% CPU).
+        // - When an interactive transition is running (`DisplaySync`), drain input via `PeekMessageW`,
+        //   paint with true `Instant` `dt`, and pace cleanly to the DWM compositor via `DwmFlush()`.
+        // - When only continuous Overview motion is running (`AmbientCapped`), cap redraws at ~30 fps
+        //   and sleep interruptibly in `MsgWaitForMultipleObjects` so user input wakes instantly.
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).into() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        loop {
+            let pacing = current_frame_pacing(hwnd, &*state_ptr);
+            match pacing {
+                FramePacing::Idle => {
+                    (*state_ptr).was_animating = false;
+                    let gm = GetMessageW(&mut msg, None, 0, 0);
+                    if !gm.as_bool() || gm.0 == -1 {
+                        break;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                FramePacing::DisplaySync | FramePacing::AmbientCapped { .. } => {
+                    let mut quit = false;
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            quit = true;
+                            break;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    if quit {
+                        break;
+                    }
+
+                    let state = &mut *state_ptr;
+                    let pacing = current_frame_pacing(hwnd, state);
+                    if pacing == FramePacing::Idle {
+                        state.was_animating = false;
+                        continue;
+                    }
+
+                    let now = Instant::now();
+                    if !state.was_animating {
+                        state.was_animating = true;
+                        state.last_anim_tick = now;
+                        state.last_ambient_paint = now - Duration::from_millis(AMBIENT_OVERVIEW_INTERVAL_MS as u64);
+                    }
+
+                    if let FramePacing::AmbientCapped { interval_ms } = pacing {
+                        let min_interval = Duration::from_millis(interval_ms as u64);
+                        let elapsed = now.saturating_duration_since(state.last_ambient_paint);
+                        if elapsed < min_interval {
+                            let wait_ms = (min_interval - elapsed)
+                                .as_millis()
+                                .clamp(1, interval_ms as u128) as u32;
+                            let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
+                            continue;
+                        }
+                        state.last_ambient_paint = now;
+                    }
+
+                    let dt_ms = (now
+                        .saturating_duration_since(state.last_anim_tick)
+                        .as_secs_f32()
+                        * 1000.0)
+                        .clamp(0.5, 64.0);
+                    state.last_anim_tick = now;
+
+                    let tweens_changed = state.anim.tick(dt_ms);
+                    let overview_ambient = state.active_tab == Tab::Overview
+                        && !state.animations_instant()
+                        && !state.paused
+                        && !state.disconnected
+                        && state.confirm_modal.is_none();
+                    let events_changed = overview_ambient && state.events_interp.tick(dt_ms, false);
+                    let pulses_changed = overview_ambient
+                        && (!state.beams_data.strands.is_empty()
+                            || !state.beams_data.alerts.is_empty());
+                    if pulses_changed {
+                        state.ambient_phase_secs =
+                            (state.ambient_phase_secs + dt_ms / 1000.0).rem_euclid(3600.0);
+                    }
+
+                    if tweens_changed || events_changed || pulses_changed || state.pending_repaint {
+                        state.pending_repaint = false;
+                        if paint_frame(hwnd, state) {
+                            let _ = ValidateRect(Some(hwnd), None);
+                        }
+                    }
+
+                    if pacing == FramePacing::DisplaySync {
+                        // Lock interactive transitions cleanly to monitor VBlank without WM_TIMER beat.
+                        if DwmFlush().is_err() {
+                            let _ = MsgWaitForMultipleObjects(None, false, 16, QS_ALLINPUT);
+                        }
+                    }
+                }
+            }
         }
 
         drop(Box::from_raw(state_ptr));
@@ -890,7 +1016,7 @@ unsafe extern "system" fn wnd_proc(
                 state.last_frame_hit = None;
                 let instant = state.animations_instant();
                 state.anim.set_active_hover(None, instant);
-                sync_anim_timer(hwnd, state);
+                note_anim_wakeup(state);
                 request_repaint(hwnd);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -904,7 +1030,7 @@ unsafe extern "system" fn wnd_proc(
                 state.last_frame_hit = None;
                 let instant = state.animations_instant();
                 state.anim.set_active_hover(None, instant);
-                sync_anim_timer(hwnd, state);
+                note_anim_wakeup(state);
                 request_repaint(hwnd);
             }
             LRESULT(0)
@@ -930,8 +1056,8 @@ unsafe extern "system" fn wnd_proc(
             state.is_hidden = wparam.0 == 0;
             if state.is_hidden {
                 state.anim.finish_all();
+                state.events_interp.finish();
             }
-            sync_anim_timer(hwnd, state);
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_SIZE => {
@@ -944,20 +1070,31 @@ unsafe extern "system" fn wnd_proc(
                     let _ = d2d.resize(width, height);
                 }
                 update_client_dip(hwnd, state);
-                sync_native_controls_geometry(hwnd, state);
+                state.bump_overview_base();
                 state.snap_tab_indicator_to_current();
-                sync_anim_timer(hwnd, state);
-                request_repaint(hwnd);
+                // Render synchronously inside WM_SIZE so the Win32 modal sizing loop presents
+                // the resized frame immediately instead of showing stale/stretched/blank bands
+                // while waiting for a low-priority WM_PAINT.
+                if paint_frame(hwnd, state) {
+                    reposition_search_edit_from_layout(state);
+                    unsafe {
+                        let _ = ValidateRect(Some(hwnd), None);
+                    }
+                } else {
+                    sync_native_controls_geometry(hwnd, state);
+                    request_repaint(hwnd);
+                }
             } else {
-                // Keep `client_dip` accurate when minimized/zeroed, pause any animation timer,
+                // Keep `client_dip` accurate when minimized/zeroed, settle active tweens,
                 // and hide the search child so minimized windows burn zero CPU.
                 state.client_dip = (0.0, 0.0);
                 state.anim.finish_all();
-                sync_anim_timer(hwnd, state);
-                if !state.hwnd_search.0.is_null() {
+                state.events_interp.finish();
+                if !state.hwnd_search.0.is_null() && state.last_search_visible {
                     unsafe {
                         let _ = ShowWindow(state.hwnd_search, SW_HIDE);
                     }
+                    state.last_search_visible = false;
                 }
             }
             LRESULT(0)
@@ -967,6 +1104,7 @@ unsafe extern "system" fn wnd_proc(
             state.dpi = new_dpi.max(96);
             if let Some(d2d) = state.renderer.as_mut() {
                 d2d.set_dpi(state.dpi as f32);
+                d2d.clear_base_cache();
             }
             apply_font(state);
             let rc = unsafe { &*(lparam.0 as *const RECT) };
@@ -982,16 +1120,24 @@ unsafe extern "system" fn wnd_proc(
                 );
             }
             update_client_dip(hwnd, state);
-            sync_native_controls_geometry(hwnd, state);
+            state.bump_overview_base();
             state.snap_tab_indicator_to_current();
-            request_repaint(hwnd);
+            if paint_frame(hwnd, state) {
+                reposition_search_edit_from_layout(state);
+                unsafe {
+                    let _ = ValidateRect(Some(hwnd), None);
+                }
+            } else {
+                sync_native_controls_geometry(hwnd, state);
+                request_repaint(hwnd);
+            }
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
             // Re-read Windows "Animation effects" preference (SPI_GETCLIENTAREAANIMATION).
             state.system_animations = system_animations_enabled();
             state.refresh_animation_policy();
-            sync_anim_timer(hwnd, state);
+            state.bump_overview_base();
             if state.theme_mode == ThemeMode::System && lparam.0 != 0 {
                 let name = unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default();
                 if name == "ImmersiveColorSet" {
@@ -1008,7 +1154,7 @@ unsafe extern "system" fn wnd_proc(
                 state.hw_d2d_ok = d2d.is_hardware_accelerated();
             }
             if state.recompute_effects() {
-                sync_anim_timer(hwnd, state);
+                state.bump_overview_base();
                 request_repaint(hwnd);
             }
             LRESULT(0)
@@ -1043,9 +1189,11 @@ unsafe extern "system" fn wnd_proc(
                 state.last_log_hit = None;
                 state.last_settings_hit = None;
                 state.last_overview_hover = OverviewHoverSig::default();
+                state.last_modal_hit = None;
+                state.bump_overview_base();
                 let instant = state.animations_instant();
                 state.anim.set_active_hover(None, instant);
-                sync_anim_timer(hwnd, state);
+                note_anim_wakeup(state);
                 request_repaint(hwnd);
             }
             LRESULT(0)
@@ -1151,10 +1299,19 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            if let Some(modal) = state.confirm_modal {
+                if vk == VK_ESCAPE.0 {
+                    close_confirm_modal(hwnd, state);
+                } else if vk == VK_RETURN.0 {
+                    confirm_active_modal(hwnd, state, modal);
+                }
+                return LRESULT(0);
+            }
             if state.active_tab == Tab::Connections {
-                handle_connections_keydown(hwnd, state, wparam.0 as u16);
+                handle_connections_keydown(hwnd, state, vk);
             } else if state.active_tab == Tab::Settings {
-                handle_settings_keydown(hwnd, state, wparam.0 as u16);
+                handle_settings_keydown(hwnd, state, vk);
             }
             LRESULT(0)
         }
@@ -1193,16 +1350,6 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER => {
             if wparam.0 == IDT_IPC_POLL {
                 poll_source(hwnd, state);
-            } else if wparam.0 == IDT_ANIM_TICK {
-                let now = Instant::now();
-                let dt_ms = (now.saturating_duration_since(state.last_anim_tick).as_secs_f32()
-                    * 1000.0)
-                    .clamp(1.0, 50.0);
-                state.last_anim_tick = now;
-                if state.anim.tick(dt_ms) {
-                    request_repaint(hwnd);
-                }
-                sync_anim_timer(hwnd, state);
             }
             LRESULT(0)
         }
@@ -1267,10 +1414,8 @@ unsafe extern "system" fn wnd_proc(
         WM_CLOSE => {
             // Exiting the UI process releases 100% of Direct2D/GPU memory back to Windows.
             let _ = state.source.send(UiToCore::Bye);
-            state.anim_timer_active = false;
             unsafe {
                 let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
-                let _ = KillTimer(Some(hwnd), IDT_ANIM_TICK);
                 let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
@@ -1280,11 +1425,9 @@ unsafe extern "system" fn wnd_proc(
                 unregister_wts_session_notification(hwnd);
                 state.wts_registered = false;
             }
-            state.anim_timer_active = false;
             state.renderer.take();
             unsafe {
                 let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
-                let _ = KillTimer(Some(hwnd), IDT_ANIM_TICK);
                 PostQuitMessage(0);
             }
             LRESULT(0)
@@ -1308,27 +1451,36 @@ fn request_repaint(hwnd: HWND) {
     }
 }
 
-/// Start the ~60 fps animation timer ONLY while at least one tween is active and the window is
-/// visible and animations are enabled; kill it immediately once settled so idle CPU stays ~0%.
-fn sync_anim_timer(hwnd: HWND, state: &mut WindowState) {
+/// Decide the active message-loop frame pacing mode for `hwnd`.
+fn current_frame_pacing(hwnd: HWND, state: &WindowState) -> FramePacing {
     let visible = !state.is_hidden
         && unsafe { !IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() };
-    let should_run = state.anim.is_animating() && !state.animations_instant() && visible;
-    if should_run && !state.anim_timer_active {
+    let has_ambient_overview = state.active_tab == Tab::Overview
+        && !state.paused
+        && !state.disconnected
+        && state.confirm_modal.is_none()
+        && (state.events_interp.is_scrolling()
+            || !state.beams_data.strands.is_empty()
+            || !state.beams_data.alerts.is_empty());
+    choose_frame_pacing(
+        visible,
+        state.animations_instant(),
+        state.anim.is_animating(),
+        has_ambient_overview,
+        AMBIENT_OVERVIEW_INTERVAL_MS,
+    )
+}
+
+/// Record that a transition just started so the display-driven loop computes a clean first `dt`.
+fn note_anim_wakeup(state: &mut WindowState) {
+    if !state.was_animating && state.anim.is_animating() {
         state.last_anim_tick = Instant::now();
-        unsafe {
-            SetTimer(Some(hwnd), IDT_ANIM_TICK, ANIM_TICK_MS, None);
-        }
-        state.anim_timer_active = true;
-    } else if !should_run && state.anim_timer_active {
-        unsafe {
-            let _ = KillTimer(Some(hwnd), IDT_ANIM_TICK);
-        }
-        state.anim_timer_active = false;
     }
+    state.pending_repaint = true;
 }
 
 fn trigger_tab_switch(hwnd: HWND, state: &mut WindowState, next_tab: Tab) {
+    let _ = hwnd;
     if state.active_tab == next_tab {
         return;
     }
@@ -1369,19 +1521,25 @@ fn trigger_tab_switch(hwnd: HWND, state: &mut WindowState, next_tab: Tab) {
         .restart(AnimKey::TabFade, 0.0, 1.0, DUR_TAB_FADE_MS, instant);
     state.active_tab = next_tab;
     state.last_overview_hover = OverviewHoverSig::default();
-    sync_anim_timer(hwnd, state);
+    state.bump_overview_base();
+    if next_tab != Tab::Overview {
+        if let Some(d2d) = state.renderer.as_mut() {
+            d2d.clear_base_cache();
+        }
+    }
+    note_anim_wakeup(state);
 }
 
-fn trigger_detail_fade(hwnd: HWND, state: &mut WindowState) {
+fn trigger_detail_fade(_hwnd: HWND, state: &mut WindowState) {
     let instant = state.animations_instant();
     state
         .anim
         .restart(AnimKey::DetailFade, 0.0, 1.0, DUR_DETAIL_FADE_MS, instant);
-    sync_anim_timer(hwnd, state);
+    note_anim_wakeup(state);
 }
 
 fn trigger_toggle_anim(
-    hwnd: HWND,
+    _hwnd: HWND,
     state: &mut WindowState,
     toggle_id: u32,
     old_on: bool,
@@ -1395,11 +1553,11 @@ fn trigger_toggle_anim(
         DUR_TOGGLE_MS,
         instant,
     );
-    sync_anim_timer(hwnd, state);
+    note_anim_wakeup(state);
 }
 
 fn trigger_segment_anim(
-    hwnd: HWND,
+    _hwnd: HWND,
     state: &mut WindowState,
     seg_id: u32,
     old_idx: usize,
@@ -1413,7 +1571,41 @@ fn trigger_segment_anim(
         DUR_SEGMENT_MS,
         instant,
     );
-    sync_anim_timer(hwnd, state);
+    note_anim_wakeup(state);
+}
+
+fn open_confirm_modal(hwnd: HWND, state: &mut WindowState, modal: ActiveModal) {
+    state.confirm_modal = Some(modal);
+    state.last_modal_hit = None;
+    let instant = state.animations_instant();
+    state
+        .anim
+        .restart(AnimKey::ModalAppear, 0.0, 1.0, DUR_MODAL_MS, instant);
+    if !state.hwnd_search.0.is_null() && state.last_search_visible {
+        unsafe {
+            let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+        }
+        state.last_search_visible = false;
+    }
+    note_anim_wakeup(state);
+    request_repaint(hwnd);
+}
+
+fn close_confirm_modal(hwnd: HWND, state: &mut WindowState) {
+    state.confirm_modal = None;
+    state.last_modal_layout = None;
+    state.last_modal_hit = None;
+    sync_native_controls_geometry(hwnd, state);
+    request_repaint(hwnd);
+}
+
+fn confirm_active_modal(hwnd: HWND, state: &mut WindowState, modal: ActiveModal) {
+    close_confirm_modal(hwnd, state);
+    match modal {
+        ActiveModal::ResetLearnedState => {
+            send_command(hwnd, state, UiToCore::ResetLearnedState);
+        }
+    }
 }
 
 fn update_client_dip(hwnd: HWND, state: &mut WindowState) {
@@ -1428,20 +1620,20 @@ fn update_client_dip(hwnd: HWND, state: &mut WindowState) {
     );
 }
 
-fn paint_frame(hwnd: HWND, state: &mut WindowState) {
+fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
     // Skip all scene building and Direct2D rendering while hidden, minimized, or zero-sized.
     if state.is_hidden {
-        return;
+        return false;
     }
     let mut rc = RECT::default();
     unsafe {
         if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
-            return;
+            return false;
         }
         let _ = GetClientRect(hwnd, &mut rc);
     }
     if rc.right <= rc.left || rc.bottom <= rc.top {
-        return;
+        return false;
     }
 
     let dark = state.is_dark();
@@ -1451,6 +1643,206 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         .and_then(|d| d.target_size_dip())
         .unwrap_or(state.client_dip);
     state.client_dip = render_dip;
+
+    // Fast path for Overview in Full effects when no tab fade / modal is active:
+    // cache the static chrome + Flow + Beams + Events grid in a GPU bitmap and redraw ONLY the
+    // scrolling Events/s curves + legend on ambient frames, keeping Overview CPU under 3%.
+    let use_overview_cached_base = state.active_tab == Tab::Overview
+        && state.confirm_modal.is_none()
+        && !state.effects_mode.is_simple()
+        && state.anim.tab_fade() >= 0.999
+        && render_dip.0 >= 160.0
+        && render_dip.1 >= 120.0;
+
+    if use_overview_cached_base {
+        let (ev_data, ev_anim, legend_vals) = if state.animations_instant() {
+            (state.events_data.clone(), EventsAnimParams::default(), Vec::new())
+        } else {
+            state.events_interp.sample_for_strip()
+        };
+        let legend_opt = (!legend_vals.is_empty()).then_some(legend_vals.as_slice());
+        let lang = state.settings.language;
+        let max_rate_key = state.events_interp.display_max_rate_key();
+        let strip_key = state.events_interp.strip_key() ^ (u64::from(dark) << 1);
+        let strip_blend = if dark {
+            BlendMode::Additive
+        } else {
+            BlendMode::Normal
+        };
+        let base_key = if state.anim.is_animating() {
+            state.overview_base_gen = state.overview_base_gen.wrapping_add(1);
+            state.overview_base_gen
+        } else {
+            (state.overview_base_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                ^ ((max_rate_key as u64) << 16)
+                ^ (u64::from(dark) << 1)
+                ^ (u64::from(state.paused) << 2)
+                ^ (u64::from(state.disconnected) << 3)
+        };
+
+        let can_reuse_base = state
+            .renderer
+            .as_ref()
+            .is_some_and(|d| d.has_cached_base(base_key))
+            && state.last_frame_layout.is_some()
+            && !state.anim.is_animating();
+
+        if can_reuse_base {
+            let content_rect = state
+                .last_frame_layout
+                .as_ref()
+                .expect("checked above")
+                .content_rect;
+            let mut ev_strip = layout_overview_events_overlay_only(
+                &ev_data,
+                content_rect,
+                state.hover_pos,
+                dark,
+                state.effects_mode,
+                lang,
+                ev_anim,
+                legend_opt,
+            );
+            if !state.animations_instant() {
+                ev_strip.overlay_shapes.extend(layout_overview_beams_pulses(
+                    &state.beams_data,
+                    content_rect,
+                    state.last_overview_hover.beam,
+                    state.selected_overview_beam,
+                    state.ambient_phase_secs,
+                    dark,
+                    state.effects_mode,
+                ));
+            }
+            let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
+                strip_key,
+                clip_rect: sl.clip_rect,
+                strip_size_dip: sl.strip_size,
+                draw_origin: sl.draw_origin,
+                blend: strip_blend,
+                build_strip: || {
+                    build_overview_events_strip_shapes(
+                        &ev_data,
+                        ev_strip.events_inner,
+                        dark,
+                        state.effects_mode,
+                        lang,
+                        ev_anim,
+                    )
+                },
+            });
+            if let Some(d2d) = state.renderer.as_mut() {
+                d2d.set_clear_color(frame_colors(dark).bg);
+                if d2d
+                    .draw_overview_cached(base_key, Vec::new, strip_param, &ev_strip.overlay_shapes)
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+        }
+
+        let status = snapshot_to_status(&state.last_snapshot, state.disconnected);
+        let mut frame = layout_frame_animated(
+            &FrameInput {
+                active_tab: Tab::Overview,
+                dark_theme: dark,
+                effects: state.effects_mode,
+                lang,
+                paused: state.paused,
+                maximized: state.maximized,
+                status,
+                hover: state.hover_pos,
+            },
+            render_dip,
+            Some(&state.anim),
+        );
+        let beam_card_t = state.anim.beam_card_appear();
+        let (ov, mut ev_strip) = layout_overview_split(
+            &state.flow_data,
+            &state.beams_data,
+            &ev_data,
+            frame.content_rect,
+            frame.eye_rect,
+            render_dip,
+            state.hover_pos,
+            state.selected_overview_beam,
+            dark,
+            state.effects_mode,
+            lang,
+            ev_anim,
+            legend_opt,
+            beam_card_t,
+        );
+        if !state.animations_instant() {
+            ev_strip.overlay_shapes.extend(layout_overview_beams_pulses(
+                &state.beams_data,
+                frame.content_rect,
+                ov.beams_layout.hovered_beam,
+                state.selected_overview_beam,
+                state.ambient_phase_secs,
+                dark,
+                state.effects_mode,
+            ));
+        }
+        let mut base_shapes = std::mem::take(&mut frame.shapes);
+        base_shapes.extend(ov.shapes);
+
+        state.hovered_clickable =
+            frame.hovered.is_some() || ov.beams_layout.hovered_beam.is_some();
+        state.last_frame_hit = frame.hovered;
+        state.last_overview_hover = ov.hover_sig;
+        state.last_beam_hits = ov.beams_layout.beam_hits;
+        state.last_beams_origin = ov.beams_canvas_origin;
+        state.last_frame_layout = Some(frame);
+        state.last_conn_layout = None;
+        state.last_procs_layout = None;
+        state.last_log_layout = None;
+        state.last_settings_layout = None;
+        state.last_modal_layout = None;
+
+        let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
+            strip_key,
+            clip_rect: sl.clip_rect,
+            strip_size_dip: sl.strip_size,
+            draw_origin: sl.draw_origin,
+            blend: strip_blend,
+            build_strip: || {
+                build_overview_events_strip_shapes(
+                    &ev_data,
+                    ev_strip.events_inner,
+                    dark,
+                    state.effects_mode,
+                    lang,
+                    ev_anim,
+                )
+            },
+        });
+
+        if let Some(d2d) = state.renderer.as_mut() {
+            d2d.set_clear_color(frame_colors(dark).bg);
+            if d2d
+                .draw_overview_cached(
+                    base_key,
+                    || base_shapes,
+                    strip_param,
+                    &ev_strip.overlay_shapes,
+                )
+                .is_err()
+            {
+                if d2d.attach(hwnd).is_ok() {
+                    let hw = d2d.is_hardware_accelerated();
+                    if hw != state.hw_d2d_ok {
+                        state.hw_d2d_ok = hw;
+                        if state.recompute_effects() {
+                            request_repaint(hwnd);
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
 
     let (sel_row_idx, sel_conn_owned) = match state.selected_connection() {
         Some((idx, c)) => (Some(idx), Some(c.clone())),
@@ -1467,7 +1859,11 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         paused: state.paused,
         maximized: state.maximized,
         disconnected: state.disconnected,
-        hover: state.hover_pos,
+        hover: if state.confirm_modal.is_some() {
+            None
+        } else {
+            state.hover_pos
+        },
         selected_overview_beam: state.selected_overview_beam,
         conn_filter: &state.conn_filter,
         conn_counts: state.conn_counts,
@@ -1485,7 +1881,34 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         settings_state: &state.settings_state,
         draw_offscreen_table: false,
     };
-    let scene = build_dashboard_scene_animated(&scene_input, render_dip, Some(&state.anim));
+    let mut scene = build_dashboard_scene_animated(&scene_input, render_dip, Some(&state.anim));
+    let mut modal_layout = None;
+    if let Some(ActiveModal::ResetLearnedState) = state.confirm_modal {
+        let lang = state.settings.language;
+        let mut ml = layout_confirm_modal(
+            &ConfirmModalInput {
+                title: t(lang, StrKey::ResetLearnedDialogTitle),
+                body: t(lang, StrKey::ResetLearnedDialogBody),
+                cancel_label: t(lang, StrKey::BtnCancel),
+                confirm_label: t(lang, StrKey::BtnConfirmReset),
+                destructive: true,
+                dark_theme: dark,
+                effects: state.effects_mode,
+                hover: state.hover_pos,
+                appear_t: state.anim.modal_appear(),
+            },
+            render_dip,
+            scene.frame.eye_rect,
+            Some(&state.anim),
+        );
+        scene.hovered_clickable = matches!(
+            ml.hovered,
+            Some(ConfirmModalHit::Cancel | ConfirmModalHit::Confirm)
+        );
+        scene.shapes.append(&mut ml.shapes);
+        modal_layout = Some(ml);
+    }
+
     state.hovered_clickable = scene.hovered_clickable;
     state.last_frame_hit = scene.frame.hovered;
     state.last_conn_hit = scene.conn_layout.as_ref().and_then(|c| c.hovered);
@@ -1501,6 +1924,8 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
     state.last_procs_layout = scene.procs_layout;
     state.last_log_layout = scene.log_layout;
     state.last_settings_layout = scene.settings_layout;
+    state.last_modal_hit = modal_layout.as_ref().and_then(|m| m.hovered);
+    state.last_modal_layout = modal_layout;
 
     if let Some(d2d) = state.renderer.as_mut() {
         d2d.set_clear_color(frame_colors(dark).bg);
@@ -1517,6 +1942,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
             }
         }
     }
+    true
 }
 
 fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
@@ -1624,6 +2050,29 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
 fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
     state.hover_pos = Some(pt);
 
+    if state.confirm_modal.is_some() {
+        let new_hit = state
+            .last_modal_layout
+            .as_ref()
+            .and_then(|ml| hit_test_confirm_modal(ml, pt));
+        let clickable = matches!(
+            new_hit,
+            Some(ConfirmModalHit::Cancel | ConfirmModalHit::Confirm)
+        );
+        let active_hover_id = new_hit.and_then(modal_hit_hover_id);
+        let instant = state.animations_instant();
+        let mut needs_repaint = new_hit != state.last_modal_hit;
+        if state.anim.set_active_hover(active_hover_id, instant) {
+            needs_repaint = true;
+        }
+        note_anim_wakeup(state);
+        state.hovered_clickable = clickable;
+        if needs_repaint {
+            request_repaint(hwnd);
+        }
+        return;
+    }
+
     let new_frame_hit = state
         .last_frame_layout
         .as_ref()
@@ -1651,9 +2100,22 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 if ov.beams_layout.hovered_beam.is_some() {
                     clickable = true;
                 }
+                if ov.beams_layout.hovered_beam != state.last_overview_hover.beam
+                    && ov.beams_layout.hovered_beam.is_some()
+                {
+                    let instant = state.animations_instant();
+                    state.anim.restart(
+                        AnimKey::BeamCardAppear,
+                        0.0,
+                        1.0,
+                        DUR_BEAM_CARD_MS,
+                        instant,
+                    );
+                }
                 if ov.hover_sig != state.last_overview_hover
                     || ov.beams_layout.hovered_strand.is_some()
                 {
+                    state.bump_overview_base();
                     needs_repaint = true;
                 }
             }
@@ -1735,7 +2197,12 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
     if state.anim.set_active_hover(active_hover_id, instant) {
         needs_repaint = true;
     }
-    sync_anim_timer(hwnd, state);
+    if needs_repaint {
+        if state.active_tab == Tab::Overview {
+            state.bump_overview_base();
+        }
+        note_anim_wakeup(state);
+    }
 
     state.hovered_clickable = clickable;
     if needs_repaint {
@@ -1744,6 +2211,21 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
 }
 
 fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
+    if let Some(modal) = state.confirm_modal {
+        if let Some(hit) = state
+            .last_modal_layout
+            .as_ref()
+            .and_then(|ml| hit_test_confirm_modal(ml, pt))
+        {
+            match hit {
+                ConfirmModalHit::Confirm => confirm_active_modal(hwnd, state, modal),
+                ConfirmModalHit::Cancel | ConfirmModalHit::Backdrop => {
+                    close_confirm_modal(hwnd, state);
+                }
+            }
+        }
+        return;
+    }
     if let Some(hit) = state
         .last_frame_layout
         .as_ref()
@@ -1773,6 +2255,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
             FrameHit::Pause => {
                 state.paused = !state.paused;
                 state.last_snapshot.paused = state.paused;
+                state.bump_overview_base();
                 send_command(hwnd, state, UiToCore::Pause(state.paused));
                 request_repaint(hwnd);
             }
@@ -1822,6 +2305,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
         };
         if next_sel != state.selected_overview_beam {
             state.selected_overview_beam = next_sel;
+            state.bump_overview_base();
             request_repaint(hwnd);
         }
         return;
@@ -2384,8 +2868,8 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
                 let new = effects_setting_idx(eff);
                 state.settings.dashboard_effects = eff;
                 state.recompute_effects();
+                state.bump_overview_base();
                 trigger_segment_anim(hwnd, state, SEG_SET_EFFECTS, old, new);
-                sync_anim_timer(hwnd, state);
                 push_settings_to_core(hwnd, state);
                 request_repaint(hwnd);
             }
@@ -2395,15 +2879,7 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
             let _ = win_actions::open_folder(&dir);
         }
         SettingsHit::ResetLearnedState => {
-            let lang = state.settings.language;
-            let ok = win_actions::confirm_warning(
-                hwnd,
-                t(lang, StrKey::ResetLearnedDialogTitle),
-                t(lang, StrKey::ResetLearnedDialogBody),
-            );
-            if ok {
-                send_command(hwnd, state, UiToCore::ResetLearnedState);
-            }
+            open_confirm_modal(hwnd, state, ActiveModal::ResetLearnedState);
         }
         SettingsHit::Scrollbar => {
             apply_settings_scrollbar_drag(hwnd, state, pt.y);
@@ -2637,10 +3113,8 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
     }
 
     if shutdown_now {
-        state.anim_timer_active = false;
         unsafe {
             let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
-            let _ = KillTimer(Some(hwnd), IDT_ANIM_TICK);
             let _ = DestroyWindow(hwnd);
         }
         return;
@@ -2721,6 +3195,11 @@ fn rebuild_overview_data(state: &mut WindowState) {
     state.flow_data = snapshot_to_flow_lang(&state.last_snapshot, lang);
     state.beams_data = snapshot_to_beams_lang(&state.last_snapshot, lang);
     state.events_data = snapshot_to_events_lang(&state.last_snapshot, lang);
+    let instant = state.animations_instant();
+    state
+        .events_interp
+        .push_snapshot(state.events_data.clone(), instant);
+    state.bump_overview_base();
 }
 
 /// Open the Connections tab and select `target` (called when clicking a tray notification).
@@ -2822,6 +3301,53 @@ fn set_search_edit_text_and_cue(state: &mut WindowState, text: &str, cue: &str) 
     state.updating_search_text = false;
 }
 
+/// Lightweight resize-time helper: repositions `hwnd_search` from the already-computed active
+/// tab layout without re-running layout or resetting the Edit control's text/cue banner.
+fn reposition_search_edit_from_layout(state: &mut WindowState) {
+    if state.hwnd_search.0.is_null() {
+        return;
+    }
+    let search_rect = match state.active_tab {
+        Tab::Connections => state.last_conn_layout.as_ref().map(|l| l.search_rect),
+        Tab::Processes => state.last_procs_layout.as_ref().map(|l| l.search_rect),
+        Tab::Log => state.last_log_layout.as_ref().map(|l| l.search_rect),
+        Tab::Overview | Tab::Settings => None,
+    };
+
+    if let Some(sr) = search_rect.filter(|r| r.w > 4.0 && r.h > 4.0) {
+        let px_rect = (
+            state.px(sr.x + 10.0),
+            state.px(sr.y + 7.0),
+            state.px(sr.w - 20.0).max(20),
+            state.px((sr.h - 14.0).max(16.0)),
+        );
+        if state.last_search_px != Some(px_rect) {
+            unsafe {
+                let _ = MoveWindow(
+                    state.hwnd_search,
+                    px_rect.0,
+                    px_rect.1,
+                    px_rect.2,
+                    px_rect.3,
+                    true,
+                );
+            }
+            state.last_search_px = Some(px_rect);
+        }
+        if !state.last_search_visible {
+            unsafe {
+                let _ = ShowWindow(state.hwnd_search, SW_SHOW);
+            }
+            state.last_search_visible = true;
+        }
+    } else if state.last_search_visible {
+        unsafe {
+            let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+        }
+        state.last_search_visible = false;
+    }
+}
+
 /// Show and position the native dark search Edit box for tabs that have a search bar.
 fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
     if state.hwnd_search.0.is_null() {
@@ -2846,6 +3372,7 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
         unsafe {
             let _ = ShowWindow(state.hwnd_search, SW_HIDE);
         }
+        state.last_search_visible = false;
         return;
     }
 
@@ -2877,17 +3404,25 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
                 &query,
                 t(lang, StrKey::SearchConnectionsPlaceholder),
             );
+            let px_rect = (
+                state.px(sr.x + 10.0),
+                state.px(sr.y + 7.0),
+                state.px(sr.w - 20.0).max(20),
+                state.px((sr.h - 14.0).max(16.0)),
+            );
             unsafe {
                 let _ = MoveWindow(
                     state.hwnd_search,
-                    state.px(sr.x + 10.0),
-                    state.px(sr.y + 7.0),
-                    state.px(sr.w - 20.0).max(20),
-                    state.px((sr.h - 14.0).max(16.0)),
+                    px_rect.0,
+                    px_rect.1,
+                    px_rect.2,
+                    px_rect.3,
                     true,
                 );
                 let _ = ShowWindow(state.hwnd_search, SW_SHOW);
             }
+            state.last_search_px = Some(px_rect);
+            state.last_search_visible = true;
         }
         Tab::Processes => {
             let layout = layout_processes_tab(
@@ -2912,17 +3447,25 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
                 &query,
                 t(lang, StrKey::SearchProcessesPlaceholder),
             );
+            let px_rect = (
+                state.px(sr.x + 10.0),
+                state.px(sr.y + 7.0),
+                state.px(sr.w - 20.0).max(20),
+                state.px((sr.h - 14.0).max(16.0)),
+            );
             unsafe {
                 let _ = MoveWindow(
                     state.hwnd_search,
-                    state.px(sr.x + 10.0),
-                    state.px(sr.y + 7.0),
-                    state.px(sr.w - 20.0).max(20),
-                    state.px((sr.h - 14.0).max(16.0)),
+                    px_rect.0,
+                    px_rect.1,
+                    px_rect.2,
+                    px_rect.3,
                     true,
                 );
                 let _ = ShowWindow(state.hwnd_search, SW_SHOW);
             }
+            state.last_search_px = Some(px_rect);
+            state.last_search_visible = true;
         }
         Tab::Log => {
             let layout = layout_log_tab(
@@ -2943,21 +3486,32 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
             let sr = layout.search_rect;
             let query = state.log_state.query.clone();
             set_search_edit_text_and_cue(state, &query, t(lang, StrKey::SearchLogPlaceholder));
+            let px_rect = (
+                state.px(sr.x + 10.0),
+                state.px(sr.y + 7.0),
+                state.px(sr.w - 20.0).max(20),
+                state.px((sr.h - 14.0).max(16.0)),
+            );
             unsafe {
                 let _ = MoveWindow(
                     state.hwnd_search,
-                    state.px(sr.x + 10.0),
-                    state.px(sr.y + 7.0),
-                    state.px(sr.w - 20.0).max(20),
-                    state.px((sr.h - 14.0).max(16.0)),
+                    px_rect.0,
+                    px_rect.1,
+                    px_rect.2,
+                    px_rect.3,
                     true,
                 );
                 let _ = ShowWindow(state.hwnd_search, SW_SHOW);
             }
+            state.last_search_px = Some(px_rect);
+            state.last_search_visible = true;
         }
-        _ => unsafe {
-            let _ = ShowWindow(state.hwnd_search, SW_HIDE);
-        },
+        _ => {
+            unsafe {
+                let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+            }
+            state.last_search_visible = false;
+        }
     }
 }
 
@@ -3000,6 +3554,10 @@ fn apply_font(state: &mut WindowState) {
 fn apply_theme(hwnd: HWND, state: &mut WindowState) {
     let dark = state.is_dark();
     state.pal = theme::palette(dark);
+    state.bump_overview_base();
+    if let Some(d2d) = state.renderer.as_mut() {
+        d2d.clear_base_cache();
+    }
 
     theme::apply_title_bar(hwnd, dark);
     theme::apply_menu_mode(dark);

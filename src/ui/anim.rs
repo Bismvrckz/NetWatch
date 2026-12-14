@@ -15,6 +15,51 @@ pub const DUR_TAB_FADE_MS: f32 = 160.0;
 pub const DUR_TOGGLE_MS: f32 = 160.0;
 pub const DUR_SEGMENT_MS: f32 = 180.0;
 pub const DUR_DETAIL_FADE_MS: f32 = 150.0;
+pub const DUR_MODAL_MS: f32 = 160.0;
+pub const DUR_BEAM_CARD_MS: f32 = 160.0;
+
+/// Ambient frame interval (ms) for continuous Overview motion (scrolling Events/s chart &
+/// U2a subtle strand/beam pulses). 40 ms (25 fps) keeps motion fluid while holding single-core
+/// Overview CPU comfortably under 3%.
+pub const AMBIENT_OVERVIEW_INTERVAL_MS: u32 = 40;
+
+/// Frame pacing mode chosen by the UI message loop on every iteration.
+///
+/// Pure Rust so pacing rules (idle `GetMessage`, vsync-locked `DwmFlush`, or capped ambient
+/// cadence) are 100% unit-testable without a display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FramePacing {
+    /// Nothing is animating: sleep in blocking `GetMessageW` (~0% CPU, zero anim timer).
+    Idle,
+    /// One or more short interactive transitions (tab switch, hover, toggle, modal appear) are
+    /// active: render every frame synchronized to the display compositor (`DwmFlush`).
+    DisplaySync,
+    /// Only continuous ambient Overview motion is active: cap frame rate to `interval_ms` so
+    /// Overview stays visually fluid while keeping single-core CPU under 3%.
+    AmbientCapped { interval_ms: u32 },
+}
+
+/// Decide how the Win32 message loop should wait and schedule the next frame.
+pub fn choose_frame_pacing(
+    window_visible: bool,
+    animations_instant: bool,
+    has_active_tweens: bool,
+    has_ambient_overview_motion: bool,
+    ambient_interval_ms: u32,
+) -> FramePacing {
+    if !window_visible || animations_instant {
+        return FramePacing::Idle;
+    }
+    if has_active_tweens {
+        return FramePacing::DisplaySync;
+    }
+    if has_ambient_overview_motion {
+        return FramePacing::AmbientCapped {
+            interval_ms: ambient_interval_ms.max(16),
+        };
+    }
+    FramePacing::Idle
+}
 
 /// Stable segmented-control animation IDs shared between layouts and `window.rs`.
 pub const SEG_CONN_MODE: u32 = 1;
@@ -163,6 +208,10 @@ pub enum AnimKey {
     TabFade,
     /// Detail panel content fade opacity (`0.0 -> 1.0`) when selection changes.
     DetailFade,
+    /// Confirmation modal appear progress (`0.0 -> 1.0`) driving fade + slide-up.
+    ModalAppear,
+    /// Overview floating alert card appear progress (`0.0 -> 1.0`) driving fade + slide-up.
+    BeamCardAppear,
     /// Hover highlight intensity (`0.0..=1.0`) keyed by a stable 64-bit control/row ID.
     Hover(u64),
     /// Toggle switch knob progress (`0.0` = off, `1.0` = on).
@@ -186,6 +235,7 @@ pub const HOVER_DOMAIN_PROCS_ROW: u32 = 5;
 pub const HOVER_DOMAIN_LOG: u32 = 6;
 pub const HOVER_DOMAIN_LOG_ROW: u32 = 7;
 pub const HOVER_DOMAIN_SETTINGS: u32 = 8;
+pub const HOVER_DOMAIN_MODAL: u32 = 9;
 
 /// Collection of active and settled UI transitions.
 ///
@@ -303,15 +353,39 @@ impl AnimBank {
         self.get(AnimKey::DetailFade, 1.0).clamp(0.0, 1.0)
     }
 
-    /// Current sliding tab pill `(x, w)` if initialized.
+    /// Current confirmation modal appear progress (`0.0..=1.0`).
+    pub fn modal_appear(&self) -> f32 {
+        self.get(AnimKey::ModalAppear, 1.0).clamp(0.0, 1.0)
+    }
+
+    /// Current Overview beam hover card appear progress (`0.0..=1.0`).
+    pub fn beam_card_appear(&self) -> f32 {
+        self.get(AnimKey::BeamCardAppear, 1.0).clamp(0.0, 1.0)
+    }
+
+    /// Current sliding tab pill `(x, w)` ONLY while actively animating between tabs.
+    /// Returning `None` once settled lets `layout_frame` follow window resize immediately
+    /// without lagging a frame behind the previous window width.
     pub fn tab_indicator(&self) -> Option<(f32, f32)> {
-        let x = self.tweens.get(&AnimKey::TabIndicatorX)?.value();
-        let w = self.tweens.get(&AnimKey::TabIndicatorW)?.value();
+        let tx = self.tweens.get(&AnimKey::TabIndicatorX)?;
+        let tw = self.tweens.get(&AnimKey::TabIndicatorW)?;
+        if tx.is_finished() && tw.is_finished() {
+            return None;
+        }
+        let x = tx.value();
+        let w = tw.value();
         if x.is_finite() && w.is_finite() && w > 0.0 {
             Some((x, w))
         } else {
             None
         }
+    }
+
+    /// Drop any in-flight tab-pill slide (called on `WM_SIZE` / `WM_DPICHANGED` so the
+    /// active tab indicator snaps cleanly to the resized top bar).
+    pub fn clear_tab_indicator(&mut self) {
+        self.tweens.remove(&AnimKey::TabIndicatorX);
+        self.tweens.remove(&AnimKey::TabIndicatorW);
     }
 
     /// Advance every active tween by `dt_ms` milliseconds. Returns `true` if any value changed.
@@ -445,5 +519,73 @@ mod tests {
         assert!((mid.g - 150.0 / 255.0).abs() < 1e-4);
         assert!((mid.b - 100.0 / 255.0).abs() < 1e-4);
         assert!((mid.a - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tab_indicator_returns_some_only_while_animating_and_clears_on_resize() {
+        let mut bank = AnimBank::new();
+        assert!(bank.tab_indicator().is_none());
+
+        bank.animate_to(AnimKey::TabIndicatorX, 100.0, 220.0, DUR_TAB_SLIDE_MS, false);
+        bank.animate_to(AnimKey::TabIndicatorW, 108.0, 120.0, DUR_TAB_SLIDE_MS, false);
+        assert!(bank.tab_indicator().is_some());
+
+        // Settling finishes the slide -> returns None so resize tracks live tab_rects directly.
+        bank.tick(DUR_TAB_SLIDE_MS + 10.0);
+        assert!(bank.tab_indicator().is_none());
+
+        // Mid-flight clear (e.g. window resized while tab was sliding) snaps immediately.
+        bank.animate_to(AnimKey::TabIndicatorX, 220.0, 340.0, DUR_TAB_SLIDE_MS, false);
+        bank.animate_to(AnimKey::TabIndicatorW, 120.0, 108.0, DUR_TAB_SLIDE_MS, false);
+        assert!(bank.tab_indicator().is_some());
+        bank.clear_tab_indicator();
+        assert!(bank.tab_indicator().is_none());
+    }
+
+    #[test]
+    fn choose_frame_pacing_respects_visibility_instant_mode_tweens_and_ambient() {
+        // Hidden window or Simple/SPI-off mode always stays fully idle.
+        assert_eq!(
+            choose_frame_pacing(false, false, true, true, 33),
+            FramePacing::Idle
+        );
+        assert_eq!(
+            choose_frame_pacing(true, true, true, true, 33),
+            FramePacing::Idle
+        );
+        // Visible + Full + nothing animating -> idle GetMessage.
+        assert_eq!(
+            choose_frame_pacing(true, false, false, false, 33),
+            FramePacing::Idle
+        );
+        // Active interactive tween overrides ambient cap for vsync-locked smoothness.
+        assert_eq!(
+            choose_frame_pacing(true, false, true, true, 33),
+            FramePacing::DisplaySync
+        );
+        // Only continuous Overview motion -> capped ambient interval.
+        assert_eq!(
+            choose_frame_pacing(true, false, false, true, 33),
+            FramePacing::AmbientCapped { interval_ms: 33 }
+        );
+    }
+
+    #[test]
+    fn modal_and_beam_card_appear_ease_from_zero_to_one_over_160ms() {
+        let mut bank = AnimBank::new();
+        bank.restart(AnimKey::ModalAppear, 0.0, 1.0, DUR_MODAL_MS, false);
+        bank.restart(AnimKey::BeamCardAppear, 0.0, 1.0, DUR_BEAM_CARD_MS, false);
+        assert_eq!(bank.modal_appear(), 0.0);
+        assert_eq!(bank.beam_card_appear(), 0.0);
+        assert!(bank.is_animating());
+
+        bank.tick(80.0);
+        assert!(bank.modal_appear() > 0.80 && bank.modal_appear() < 0.95);
+        assert!(bank.beam_card_appear() > 0.80 && bank.beam_card_appear() < 0.95);
+
+        bank.tick(90.0);
+        assert_eq!(bank.modal_appear(), 1.0);
+        assert_eq!(bank.beam_card_appear(), 1.0);
+        assert!(!bank.is_animating());
     }
 }

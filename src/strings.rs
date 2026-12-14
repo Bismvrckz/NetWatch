@@ -378,6 +378,8 @@ define_strings! {
     SetFreeGpuVal => ("Enabled (separate UI process)", "Aktif (proses UI terpisah)"),
     BtnOpenLogFolder => ("Open log folder", "Buka folder log"),
     BtnResetLearned => ("Reset learned state…", "Reset data pembelajaran…"),
+    BtnCancel => ("Cancel", "Batal"),
+    BtnConfirmReset => ("Reset", "Reset"),
     NoteSimpleEffects => (
         "Simple = no glow (no GPU or Remote Desktop). Auto picks it for you.",
         "Sederhana = tanpa glow (tanpa GPU / Remote Desktop). Otomatis memilihkan untuk Anda."
