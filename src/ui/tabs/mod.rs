@@ -6,6 +6,7 @@
 pub mod connections;
 pub mod log;
 pub mod processes;
+pub mod settings;
 
 use std::time::{Duration, UNIX_EPOCH};
 

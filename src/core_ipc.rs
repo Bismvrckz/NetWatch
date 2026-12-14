@@ -27,10 +27,10 @@ use crate::aggregator::{SharedState, SuspiciousAlert};
 use crate::capture::wfp::{
     enable_wfp_audit, revert_wfp_audit, start_wfp_subscription, WfpSubscription,
 };
-use crate::config::{save_settings, SettingsConfig};
+use crate::config::{sanitize_settings, save_settings, SettingsConfig};
 use crate::ipc::pipe::{PipeServer, ServerConnection};
 use crate::ipc::protocol::{
-    validate_hello, AlertDto, CoreToUi, SnapshotDto, UiToCore,
+    validate_hello, AlertDto, CoreToUi, SnapshotDto, UiToCore, WhitelistDto,
 };
 use crate::logger::{LogEventType, MAX_LOG_RESULTS, read_log_capped};
 use crate::model::ConnEvent;
@@ -132,6 +132,14 @@ pub enum CoreAction {
         host: String,
         port: Option<u16>,
     },
+    RemoveTrustProcess {
+        path: String,
+        signer: String,
+    },
+    RemoveTrustDestination {
+        host: String,
+        port: Option<u16>,
+    },
     SetPaused(bool),
     ClearConnections,
     ApplyAndSaveSettings(SettingsConfig),
@@ -141,6 +149,7 @@ pub enum CoreAction {
         query: String,
     },
     SetWfpAudit(bool),
+    ResetLearnedState,
     DisconnectUi,
     IgnoreUnexpectedHello,
 }
@@ -151,11 +160,20 @@ pub fn map_ui_command(cmd: UiToCore) -> CoreAction {
         UiToCore::Hello { .. } => CoreAction::IgnoreUnexpectedHello,
         UiToCore::TrustProcess { path, signer } => CoreAction::TrustProcess { path, signer },
         UiToCore::TrustDestination { host, port } => CoreAction::TrustDestination { host, port },
+        UiToCore::RemoveTrustProcess { path, signer } => {
+            CoreAction::RemoveTrustProcess { path, signer }
+        }
+        UiToCore::RemoveTrustDestination { host, port } => {
+            CoreAction::RemoveTrustDestination { host, port }
+        }
         UiToCore::Pause(paused) => CoreAction::SetPaused(paused),
         UiToCore::Clear => CoreAction::ClearConnections,
-        UiToCore::SetSettings(settings) => CoreAction::ApplyAndSaveSettings(settings),
+        UiToCore::SetSettings(settings) => {
+            CoreAction::ApplyAndSaveSettings(sanitize_settings(settings))
+        }
         UiToCore::ReadLog { days, types, query } => CoreAction::ReadLog { days, types, query },
         UiToCore::SetWfpAudit(enable) => CoreAction::SetWfpAudit(enable),
+        UiToCore::ResetLearnedState => CoreAction::ResetLearnedState,
         UiToCore::Bye => CoreAction::DisconnectUi,
     }
 }
@@ -293,8 +311,9 @@ fn serve_ui_session(
     // Buffer dipakai ulang selama sesi aktif dan otomatis dibebaskan begitu fungsi ini keluar.
     let mut snapshot = SnapshotDto::default();
     let mut frame_buf = Vec::with_capacity(4096);
+    let mut sent_whitelist_version = 0u64;
 
-    // Kirim settings saat ini + snapshot awal agar UI langsung menampilkan data tanpa tunggu 1 detik.
+    // Kirim settings saat ini + whitelist + snapshot awal agar UI langsung menampilkan data tanpa tunggu 1 detik.
     if let Ok(settings) = ctx.settings.read() {
         if conn
             .send_with_buf(&CoreToUi::SettingsChanged(settings.clone()), &mut frame_buf)
@@ -302,6 +321,9 @@ fn serve_ui_session(
         {
             return SessionOutcome::Disconnected;
         }
+    }
+    if maybe_send_whitelist(&conn, ctx, &mut sent_whitelist_version, &mut frame_buf).is_err() {
+        return SessionOutcome::Disconnected;
     }
     if send_snapshot(&conn, ctx, &mut snapshot, &mut frame_buf).is_err() {
         return SessionOutcome::Disconnected;
@@ -377,6 +399,9 @@ fn serve_ui_session(
         if send_snapshot_now || last_snapshot.elapsed() >= SNAPSHOT_INTERVAL {
             send_snapshot_now = false;
             last_snapshot = Instant::now();
+            if maybe_send_whitelist(&conn, ctx, &mut sent_whitelist_version, &mut frame_buf).is_err() {
+                return SessionOutcome::Disconnected;
+            }
             if send_snapshot(&conn, ctx, &mut snapshot, &mut frame_buf).is_err() {
                 return SessionOutcome::Disconnected;
             }
@@ -400,6 +425,14 @@ fn handle_ui_command(
         }
         CoreAction::TrustDestination { host, port } => {
             let _ = ctx.tx.send(ConnEvent::TrustDestination { host, port });
+            true
+        }
+        CoreAction::RemoveTrustProcess { path, signer } => {
+            let _ = ctx.tx.send(ConnEvent::RemoveTrustProcess { path, signer });
+            true
+        }
+        CoreAction::RemoveTrustDestination { host, port } => {
+            let _ = ctx.tx.send(ConnEvent::RemoveTrustDestination { host, port });
             true
         }
         CoreAction::SetPaused(paused) => {
@@ -434,8 +467,37 @@ fn handle_ui_command(
             *send_snapshot_now = true;
             true
         }
+        CoreAction::ResetLearnedState => {
+            let _ = ctx.tx.send(ConnEvent::ResetLearnedState);
+            *send_snapshot_now = true;
+            true
+        }
         CoreAction::DisconnectUi => false,
     }
+}
+
+/// Kirim `CoreToUi::WhitelistChanged` jika daftar whitelist berubah sejak terakhir dikirim ke UI.
+fn maybe_send_whitelist(
+    conn: &ServerConnection,
+    ctx: &IpcThreadContext,
+    last_sent_version: &mut u64,
+    frame_buf: &mut Vec<u8>,
+) -> Result<(), ()> {
+    let payload = {
+        let Ok(guard) = ctx.shared.read() else {
+            return Ok(());
+        };
+        if guard.whitelist_version == *last_sent_version && *last_sent_version != 0 {
+            return Ok(());
+        }
+        *last_sent_version = guard.whitelist_version.max(1);
+        WhitelistDto {
+            processes: guard.trusted_processes.clone(),
+            destinations: guard.trusted_destinations.clone(),
+        }
+    };
+    conn.send_with_buf(&CoreToUi::WhitelistChanged(payload), frame_buf)
+        .map_err(|_| ())
 }
 
 /// Bangun `SnapshotDto` dari `SharedState` memakai buffer yang dipakai ulang, lalu kirim ke UI.
@@ -555,6 +617,30 @@ mod tests {
                 host: "example.com".to_string(),
                 port: Some(443),
             }
+        );
+        assert_eq!(
+            map_ui_command(UiToCore::RemoveTrustProcess {
+                path: r"C:\App\tool.exe".to_string(),
+                signer: "Vendor".to_string(),
+            }),
+            CoreAction::RemoveTrustProcess {
+                path: r"C:\App\tool.exe".to_string(),
+                signer: "Vendor".to_string(),
+            }
+        );
+        assert_eq!(
+            map_ui_command(UiToCore::RemoveTrustDestination {
+                host: "example.com".to_string(),
+                port: Some(443),
+            }),
+            CoreAction::RemoveTrustDestination {
+                host: "example.com".to_string(),
+                port: Some(443),
+            }
+        );
+        assert_eq!(
+            map_ui_command(UiToCore::ResetLearnedState),
+            CoreAction::ResetLearnedState
         );
         assert_eq!(map_ui_command(UiToCore::Pause(true)), CoreAction::SetPaused(true));
         assert_eq!(map_ui_command(UiToCore::Clear), CoreAction::ClearConnections);

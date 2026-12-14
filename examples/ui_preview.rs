@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use chrono::NaiveDate;
-use netwatch::config::SettingsConfig;
-use netwatch::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore};
+use netwatch::config::{SettingsConfig, ThemeSetting, WhitelistedDestination, WhitelistedProcess};
+use netwatch::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use netwatch::logger::{LogEntry, LogEventType};
 use netwatch::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
 use netwatch::processes::aggregate_processes;
@@ -34,6 +34,7 @@ use netwatch::ui::panels::ConnectionsFilterState;
 use netwatch::ui::shapes::{Point, all_shapes_finite};
 use netwatch::ui::tabs::log::LogTabState;
 use netwatch::ui::tabs::processes::ProcessesTabState;
+use netwatch::ui::tabs::settings::SettingsTabState;
 use netwatch::ui::window::{
     DashboardSceneInput, build_dashboard_scene, count_connections_by_verdict,
     run_ui_window_with_source,
@@ -1293,24 +1294,62 @@ pub fn demo_log_entries() -> Vec<LogEntry> {
     ]
 }
 
+/// Demo user whitelist entries matching `#v-settings` in `design/mockup/index.html`.
+pub fn demo_whitelist() -> WhitelistDto {
+    WhitelistDto {
+        processes: vec![
+            WhitelistedProcess {
+                path: r"C:\Users\user\AppData\Local\Discord\Discord.exe".into(),
+                signer: "Discord Inc.".into(),
+            },
+            WhitelistedProcess {
+                path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+                signer: "Valve Corp.".into(),
+            },
+            WhitelistedProcess {
+                path: r"C:\Program Files\Spotify.exe".into(),
+                signer: "Spotify AB".into(),
+            },
+        ],
+        destinations: vec![
+            WhitelistedDestination {
+                host: "api.example.org".into(),
+                port: Some(443),
+            },
+            WhitelistedDestination {
+                host: "update.example.com".into(),
+                port: Some(443),
+            },
+        ],
+    }
+}
+
 /// Offline [`UiDataSource`] that feeds [`demo_snapshot`] into the real UI window without a pipe.
 struct DemoDataSource {
     snapshot: SnapshotDto,
     settings: SettingsConfig,
+    whitelist: WhitelistDto,
     logs: Vec<LogEntry>,
     sent_initial: bool,
     pending_snapshot: bool,
+    pending_whitelist: bool,
     pending_logs: Option<Vec<LogEntry>>,
 }
 
 impl DemoDataSource {
     fn new() -> Self {
+        let mut settings = SettingsConfig::default();
+        settings.theme = ThemeSetting::Dark;
+        settings.suspicious_threshold = 60;
+        settings.unusual_threshold = 30;
         Self {
             snapshot: demo_snapshot(),
-            settings: SettingsConfig::default(),
+            settings,
+            whitelist: demo_whitelist(),
             logs: demo_log_entries(),
             sent_initial: false,
             pending_snapshot: false,
+            pending_whitelist: false,
             pending_logs: None,
         }
     }
@@ -1323,9 +1362,16 @@ impl UiDataSource for DemoDataSource {
             self.sent_initial = true;
             out.push(UiEvent::Snapshot(self.snapshot.clone()));
             out.push(UiEvent::SettingsChanged(self.settings.clone()));
-        } else if self.pending_snapshot {
-            self.pending_snapshot = false;
-            out.push(UiEvent::Snapshot(self.snapshot.clone()));
+            out.push(UiEvent::WhitelistChanged(self.whitelist.clone()));
+        } else {
+            if self.pending_snapshot {
+                self.pending_snapshot = false;
+                out.push(UiEvent::Snapshot(self.snapshot.clone()));
+            }
+            if self.pending_whitelist {
+                self.pending_whitelist = false;
+                out.push(UiEvent::WhitelistChanged(self.whitelist.clone()));
+            }
         }
         if let Some(entries) = self.pending_logs.take() {
             out.push(UiEvent::LogResult {
@@ -1402,9 +1448,29 @@ impl UiDataSource for DemoDataSource {
                 };
                 self.pending_logs = Some(filtered);
             }
-            UiToCore::Hello { .. }
-            | UiToCore::SetWfpAudit(_)
-            | UiToCore::Bye => {}
+            UiToCore::RemoveTrustProcess { path, signer } => {
+                self.whitelist.processes.retain(|p| {
+                    !(p.path.eq_ignore_ascii_case(&path) && p.signer.eq_ignore_ascii_case(&signer))
+                });
+                self.pending_whitelist = true;
+            }
+            UiToCore::RemoveTrustDestination { host, port } => {
+                self.whitelist
+                    .destinations
+                    .retain(|d| !(d.host.eq_ignore_ascii_case(&host) && d.port == port));
+                self.pending_whitelist = true;
+            }
+            UiToCore::SetWfpAudit(on) => {
+                self.snapshot.wfp_active = on;
+                self.pending_snapshot = true;
+            }
+            UiToCore::ResetLearnedState => {
+                for c in &mut self.snapshot.connections {
+                    c.is_new_destination = false;
+                }
+                self.pending_snapshot = true;
+            }
+            UiToCore::Hello { .. } | UiToCore::Bye => {}
         }
         true
     }
@@ -1430,6 +1496,12 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         loaded: true,
         ..Default::default()
     };
+    let mut demo_settings = SettingsConfig::default();
+    demo_settings.theme = ThemeSetting::Dark;
+    demo_settings.suspicious_threshold = 60;
+    demo_settings.unusual_threshold = 30;
+    let demo_wl = demo_whitelist();
+    let settings_state = SettingsTabState::default();
     let demo_today = NaiveDate::from_ymd_opt(2026, 12, 14).expect("valid demo date");
     let counts = count_connections_by_verdict(&snap.connections, false, true);
     let size_dip = (PREVIEW_W as f32, PREVIEW_H as f32);
@@ -1458,6 +1530,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             log_state: &log_state,
             log_retention_days: 30,
             today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1523,6 +1598,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             log_state: &log_state,
             log_retention_days: 30,
             today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1561,6 +1639,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             log_state: &log_state,
             log_retention_days: 30,
             today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1595,6 +1676,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             log_state: &log_state,
             log_retention_days: 30,
             today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1629,6 +1713,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             log_state: &log_state,
             log_retention_days: 30,
             today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1641,7 +1728,44 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("log.png"),
     )?;
 
-    // 6. Light theme Overview (visual verification that light theme is readable)
+    // 6. Settings tab (V5 full: left nav + 7 frosted glass cards)
+    let settings_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Settings,
+            dark_theme: true,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&settings_scene.shapes));
+    renderer.render_to_png(
+        &settings_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("settings.png"),
+    )?;
+
+    // 7. Light theme Overview (visual verification that light theme is readable)
     let light_scene = build_dashboard_scene(
         &DashboardSceneInput {
             snapshot: &snap,
@@ -1663,6 +1787,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             log_state: &log_state,
             log_retention_days: 30,
             today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1677,7 +1804,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     )?;
 
     println!(
-        "Generated 6 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
+        "Generated 7 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
         out_dir.display()
     );
     println!("  overview.png        ({} shapes)", ov_scene.shapes.len());
@@ -1688,6 +1815,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     println!("  connections.png     ({} shapes)", conn_scene.shapes.len());
     println!("  processes.png       ({} shapes)", proc_scene.shapes.len());
     println!("  log.png             ({} shapes)", log_scene.shapes.len());
+    println!(
+        "  settings.png        ({} shapes)",
+        settings_scene.shapes.len()
+    );
     println!("  overview-light.png  ({} shapes)", light_scene.shapes.len());
     Ok(())
 }
@@ -1720,6 +1851,7 @@ mod tests {
             "connections.png",
             "processes.png",
             "log.png",
+            "settings.png",
             "overview-light.png",
         ] {
             let bytes = fs::read(tmp.join(name)).expect("PNG should exist");

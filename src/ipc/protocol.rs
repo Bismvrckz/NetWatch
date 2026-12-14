@@ -24,7 +24,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::aggregator::{SharedState, SuspiciousAlert};
-use crate::config::SettingsConfig;
+use crate::config::{SettingsConfig, WhitelistedDestination, WhitelistedProcess};
 use crate::logger::{LogEntry, LogEventType};
 use crate::model::{ConnSource, Connection, ConnectionKey, Direction, Verdict};
 use crate::processes::{ProcessSummary, aggregate_processes};
@@ -40,7 +40,8 @@ use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 /// - v4: tambah `ConnectionDto::parent_name` untuk panel detail Connections & header Processes (V2)
 /// - v5: tambah `SnapshotDto::processes` hasil `aggregate_processes` untuk tab Processes (V3)
 /// - v6: tambah `CoreToUi::LogResult::truncated` untuk batas 5.000 entri log (V4)
-pub const VERSION: u32 = 6;
+/// - v7: tambah `WhitelistDto`, `CoreToUi::WhitelistChanged`, `UiToCore::RemoveTrust*`, dan `ResetLearnedState` (V5)
+pub const VERSION: u32 = 7;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -365,6 +366,15 @@ impl SnapshotDto {
     }
 }
 
+/// Daftar whitelist user (proses & tujuan) yang dikirim core ke UI untuk tab Settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhitelistDto {
+    #[serde(default)]
+    pub processes: Vec<WhitelistedProcess>,
+    #[serde(default)]
+    pub destinations: Vec<WhitelistedDestination>,
+}
+
 /// Pesan yang dikirim dari proses **core** ke proses **UI**.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreToUi {
@@ -381,6 +391,8 @@ pub enum CoreToUi {
     },
     /// Pemberitahuan bahwa konfigurasi settings berubah (atau kirim nilai awal saat connect).
     SettingsChanged(SettingsConfig),
+    /// Daftar proses/tujuan terpercaya saat ini dari `whitelist.toml`.
+    WhitelistChanged(WhitelistDto),
     /// Minta jendela UI tampil di depan (dipakai saat user klik Open di tray / jalankan exe lagi).
     Focus,
     /// Minta proses UI menutup jendela dan keluar dengan bersih (saat user klik Keluar di tray).
@@ -396,11 +408,15 @@ pub enum UiToCore {
     TrustProcess { path: String, signer: String },
     /// Masukkan tujuan (host/IP dan port opsional) ke whitelist.
     TrustDestination { host: String, port: Option<u16> },
+    /// Hapus proses dari whitelist (hanya jika benar-benar ada di `whitelist.toml`).
+    RemoveTrustProcess { path: String, signer: String },
+    /// Hapus tujuan dari whitelist (hanya jika benar-benar ada di `whitelist.toml`).
+    RemoveTrustDestination { host: String, port: Option<u16> },
     /// Jeda atau lanjutkan pencatatan event baru di aggregator.
     Pause(bool),
     /// Bersihkan daftar koneksi di tampilan/memori core.
     Clear,
-    /// Simpan dan terapkan konfigurasi settings baru di core.
+    /// Simpan dan terapkan konfigurasi settings baru di core (divalidasi di core).
     SetSettings(SettingsConfig),
     /// Minta core membaca file log JSONL dengan filter tertentu.
     ReadLog {
@@ -410,6 +426,8 @@ pub enum UiToCore {
     },
     /// Aktifkan atau nonaktifkan audit WFP (ICMP & raw socket) di core.
     SetWfpAudit(bool),
+    /// Reset state pembelajaran (`seen_processes`, `seen_destinations`, `beacon_history`).
+    ResetLearnedState,
     /// Penutupan sopan sebelum UI keluar.
     Bye,
 }
@@ -649,6 +667,16 @@ mod tests {
                 truncated: true,
             },
             CoreToUi::SettingsChanged(settings),
+            CoreToUi::WhitelistChanged(WhitelistDto {
+                processes: vec![WhitelistedProcess {
+                    path: r"C:\Apps\discord.exe".to_string(),
+                    signer: "Discord Inc.".to_string(),
+                }],
+                destinations: vec![WhitelistedDestination {
+                    host: "example.com".to_string(),
+                    port: Some(443),
+                }],
+            }),
             CoreToUi::Focus,
             CoreToUi::Shutdown,
         ];
@@ -687,6 +715,14 @@ mod tests {
                 host: "10.0.0.5".to_string(),
                 port: None,
             },
+            UiToCore::RemoveTrustProcess {
+                path: r"C:\Tools\mytool.exe".to_string(),
+                signer: "My Corp".to_string(),
+            },
+            UiToCore::RemoveTrustDestination {
+                host: "api.example.com".to_string(),
+                port: Some(443),
+            },
             UiToCore::Pause(true),
             UiToCore::Pause(false),
             UiToCore::Clear,
@@ -703,6 +739,7 @@ mod tests {
             },
             UiToCore::SetWfpAudit(true),
             UiToCore::SetWfpAudit(false),
+            UiToCore::ResetLearnedState,
             UiToCore::Bye,
         ];
 

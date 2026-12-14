@@ -14,6 +14,7 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{DateTime, Local, NaiveDate};
@@ -52,14 +53,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetForegroundWindow,
     SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN,
     TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE,
-    WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
-use crate::config::{SettingsConfig, ThemeSetting};
+use crate::config::{SettingsConfig, ThemeSetting, sanitize_settings};
 use crate::ipc::pipe::ClientConnection;
-use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore};
+use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use crate::model::{ConnectionKey, Verdict};
 use crate::ui::d2d::D2dRenderer;
 use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
@@ -68,7 +69,6 @@ use crate::ui::layout::events::EventsData;
 use crate::ui::layout::flow::FlowData;
 use crate::ui::layout::frame::{
     FrameHit, FrameInput, FrameLayout, Tab, frame_colors, hit_test_frame, layout_frame,
-    layout_placeholder_tab,
 };
 use crate::ui::overview::{
     OverviewHoverSig, layout_overview_tab, snapshot_to_beams, snapshot_to_events, snapshot_to_flow,
@@ -87,6 +87,10 @@ use crate::ui::tabs::log::{
 use crate::ui::tabs::processes::{
     ProcessesHit, ProcessesLayout, ProcessesLayoutInput, ProcessesTabState, hit_test_processes,
     layout_processes_tab,
+};
+use crate::ui::tabs::settings::{
+    SettingsHit, SettingsLayout, SettingsLayoutInput, SettingsTabState, SliderKind,
+    hit_test_settings, layout_settings_tab, slider_value_from_x,
 };
 use crate::ui::theme::{self, Palette, ThemeMode};
 use crate::ui::win_actions;
@@ -143,6 +147,9 @@ pub struct DashboardSceneInput<'a> {
     pub log_state: &'a LogTabState,
     pub log_retention_days: u64,
     pub today: NaiveDate,
+    pub settings: &'a SettingsConfig,
+    pub whitelist: &'a WhitelistDto,
+    pub settings_state: &'a SettingsTabState,
     /// When `true` (offscreen PNG export), draws the Connections table rows & search placeholder
     /// with Direct2D because WIC bitmap targets do not capture native Win32 child controls.
     pub draw_offscreen_table: bool,
@@ -155,6 +162,7 @@ pub struct DashboardScene {
     pub conn_layout: Option<ConnectionsLayout>,
     pub procs_layout: Option<ProcessesLayout>,
     pub log_layout: Option<LogLayout>,
+    pub settings_layout: Option<SettingsLayout>,
     pub overview_hover: OverviewHoverSig,
     pub has_strand_hover: bool,
     pub beams_canvas_origin: Point,
@@ -182,6 +190,7 @@ pub fn build_dashboard_scene(
     let mut conn_layout = None;
     let mut procs_layout = None;
     let mut log_layout = None;
+    let mut settings_layout = None;
     let mut overview_hover = OverviewHoverSig::default();
     let mut has_strand_hover = false;
     let mut beams_canvas_origin = Point::new(0.0, 0.0);
@@ -300,14 +309,24 @@ pub fn build_dashboard_scene(
             log_layout = Some(layout);
         }
         Tab::Settings => {
-            shapes.extend(layout_placeholder_tab(
-                "Settings",
-                "Detection thresholds, notifications, quiet hours, and dashboard effects",
+            let layout = layout_settings_tab(
+                &SettingsLayoutInput {
+                    settings: input.settings,
+                    whitelist: input.whitelist,
+                    wfp_active: input.snapshot.wfp_active,
+                    state: input.settings_state,
+                    dark_theme: input.dark_theme,
+                    hover: input.hover,
+                },
                 frame.content_rect,
                 frame.eye_rect,
                 size_dip,
-                input.dark_theme,
-            ));
+            );
+            if layout.hovered.is_some() {
+                hovered_clickable = true;
+            }
+            shapes.extend(layout.shapes.clone());
+            settings_layout = Some(layout);
         }
     }
 
@@ -317,6 +336,7 @@ pub fn build_dashboard_scene(
         conn_layout,
         procs_layout,
         log_layout,
+        settings_layout,
         overview_hover,
         has_strand_hover,
         beams_canvas_origin,
@@ -346,6 +366,7 @@ struct WindowState {
     beams_data: BeamsData,
     events_data: EventsData,
     settings: SettingsConfig,
+    whitelist: WhitelistDto,
     active_tab: Tab,
     paused: bool,
     theme_mode: ThemeMode,
@@ -361,11 +382,13 @@ struct WindowState {
     last_procs_hit: Option<ProcessesHit>,
     last_procs_chart_min: Option<usize>,
     last_log_hit: Option<LogHit>,
+    last_settings_hit: Option<SettingsHit>,
     last_overview_hover: OverviewHoverSig,
     last_frame_layout: Option<FrameLayout>,
     last_conn_layout: Option<ConnectionsLayout>,
     last_procs_layout: Option<ProcessesLayout>,
     last_log_layout: Option<LogLayout>,
+    last_settings_layout: Option<SettingsLayout>,
     renderer: Option<D2dRenderer>,
     hwnd_list: HWND,
     hwnd_search: HWND,
@@ -377,6 +400,7 @@ struct WindowState {
     conn_detail_scroll: f32,
     procs_state: ProcessesTabState,
     log_state: LogTabState,
+    settings_state: SettingsTabState,
     rows: Vec<RowDisplay>,
     scratch_text: Vec<u16>,
     cursor_arrow: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
@@ -455,10 +479,11 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
         RegisterClassW(&wc);
 
         let settings = SettingsConfig::default();
-        // Default to Dark theme matching the mockup unless user settings explicitly request Light/System.
+        // Follow Windows `AppsUseLightTheme` when ThemeSetting::System is selected (V5).
         let theme_mode = match settings.theme {
             ThemeSetting::Light => ThemeMode::Light,
-            ThemeSetting::Dark | ThemeSetting::System => ThemeMode::Dark,
+            ThemeSetting::Dark => ThemeMode::Dark,
+            ThemeSetting::System => ThemeMode::System,
         };
 
         let state = Box::new(WindowState {
@@ -469,6 +494,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             beams_data: BeamsData::default(),
             events_data: EventsData::default(),
             settings,
+            whitelist: WhitelistDto::default(),
             active_tab: Tab::Overview,
             paused: false,
             theme_mode,
@@ -484,11 +510,13 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             last_procs_hit: None,
             last_procs_chart_min: None,
             last_log_hit: None,
+            last_settings_hit: None,
             last_overview_hover: OverviewHoverSig::default(),
             last_frame_layout: None,
             last_conn_layout: None,
             last_procs_layout: None,
             last_log_layout: None,
+            last_settings_layout: None,
             renderer: None,
             hwnd_list: HWND::default(),
             hwnd_search: HWND::default(),
@@ -500,6 +528,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             conn_detail_scroll: 0.0,
             procs_state: ProcessesTabState::default(),
             log_state: LogTabState::default(),
+            settings_state: SettingsTabState::default(),
             rows: Vec::new(),
             scratch_text: Vec::with_capacity(256),
             cursor_arrow,
@@ -686,6 +715,7 @@ unsafe extern "system" fn wnd_proc(
                 state.last_procs_hit = None;
                 state.last_procs_chart_min = None;
                 state.last_log_hit = None;
+                state.last_settings_hit = None;
                 state.last_overview_hover = OverviewHoverSig::default();
                 request_repaint(hwnd);
             }
@@ -706,11 +736,33 @@ unsafe extern "system" fn wnd_proc(
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+        WM_LBUTTONDOWN => {
+            let mx = (lparam.0 & 0xFFFF) as i16 as f32;
+            let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let scale = state.dpi as f32 / 96.0;
+            let pt = Point::new(mx / scale, my / scale);
+            if state.active_tab == Tab::Settings {
+                if let Some(SettingsHit::Slider(kind)) = state
+                    .last_settings_layout
+                    .as_ref()
+                    .and_then(|sl| hit_test_settings(sl, pt))
+                {
+                    state.settings_state.dragging_slider = Some(kind);
+                    apply_slider_drag(hwnd, state, kind, pt.x);
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let mx = (lparam.0 & 0xFFFF) as i16 as f32;
             let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let scale = state.dpi as f32 / 96.0;
             let pt = Point::new(mx / scale, my / scale);
+            if let Some(kind) = state.settings_state.dragging_slider.take() {
+                apply_slider_drag(hwnd, state, kind, pt.x);
+                push_settings_to_core(hwnd, state);
+                return LRESULT(0);
+            }
             handle_click(hwnd, state, pt);
             LRESULT(0)
         }
@@ -965,6 +1017,9 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         log_state: &state.log_state,
         log_retention_days: state.settings.log_retention_days,
         today: Local::now().date_naive(),
+        settings: &state.settings,
+        whitelist: &state.whitelist,
+        settings_state: &state.settings_state,
         draw_offscreen_table: false,
     };
     let scene = build_dashboard_scene(&scene_input, state.client_dip);
@@ -974,11 +1029,13 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
     state.last_procs_hit = scene.procs_layout.as_ref().and_then(|p| p.hovered.clone());
     state.last_procs_chart_min = scene.procs_layout.as_ref().and_then(|p| p.chart_hover_minute);
     state.last_log_hit = scene.log_layout.as_ref().and_then(|l| l.hovered);
+    state.last_settings_hit = scene.settings_layout.as_ref().and_then(|s| s.hovered);
     state.last_overview_hover = scene.overview_hover;
     state.last_frame_layout = Some(scene.frame);
     state.last_conn_layout = scene.conn_layout;
     state.last_procs_layout = scene.procs_layout;
     state.last_log_layout = scene.log_layout;
+    state.last_settings_layout = scene.settings_layout;
 
     if let Some(d2d) = state.renderer.as_mut() {
         d2d.set_clear_color(frame_colors(dark).bg);
@@ -1047,6 +1104,18 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
                         .clamp(0.0, layout.detail_max_scroll);
                     if (next - state.log_state.detail_scroll).abs() > 0.1 {
                         state.log_state.detail_scroll = next;
+                        request_repaint(hwnd);
+                    }
+                }
+            }
+        }
+        Tab::Settings => {
+            if let Some(layout) = &state.last_settings_layout {
+                if layout.body_viewport_rect.contains(pt) {
+                    let next = (state.settings_state.body_scroll + step)
+                        .clamp(0.0, layout.body_max_scroll);
+                    if (next - state.settings_state.body_scroll).abs() > 0.1 {
+                        state.settings_state.body_scroll = next;
                         request_repaint(hwnd);
                     }
                 }
@@ -1124,7 +1193,20 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 }
             }
         }
-        Tab::Settings => {}
+        Tab::Settings => {
+            if let Some(kind) = state.settings_state.dragging_slider {
+                apply_slider_drag(hwnd, state, kind, pt.x);
+                clickable = true;
+            } else if let Some(sl) = &state.last_settings_layout {
+                let new_hit = hit_test_settings(sl, pt);
+                if new_hit.is_some() {
+                    clickable = true;
+                }
+                if new_hit != state.last_settings_hit {
+                    needs_repaint = true;
+                }
+            }
+        }
     }
 
     state.hovered_clickable = clickable;
@@ -1451,6 +1533,208 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 }
             }
         }
+    } else if state.active_tab == Tab::Settings {
+        if let Some(hit) = state
+            .last_settings_layout
+            .as_ref()
+            .and_then(|sl| hit_test_settings(sl, pt))
+        {
+            handle_settings_click(hwnd, state, hit, pt);
+        }
+    }
+}
+
+fn netwatch_data_dir() -> PathBuf {
+    let program_data =
+        std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
+    PathBuf::from(program_data).join("NetWatch")
+}
+
+fn apply_slider_drag(hwnd: HWND, state: &mut WindowState, kind: SliderKind, x: f32) {
+    let Some(sl) = &state.last_settings_layout else {
+        return;
+    };
+    let track = match kind {
+        SliderKind::Suspicious => sl.sus_slider_rect,
+        SliderKind::Unusual => sl.unusual_slider_rect,
+    };
+    let val = slider_value_from_x(track, x, 1, 100);
+    let changed = match kind {
+        SliderKind::Suspicious => {
+            let prev = state.settings.suspicious_threshold;
+            state.settings.suspicious_threshold = val;
+            if state.settings.unusual_threshold > val {
+                state.settings.unusual_threshold = val;
+            }
+            state.settings.suspicious_threshold != prev
+        }
+        SliderKind::Unusual => {
+            let prev = state.settings.unusual_threshold;
+            state.settings.unusual_threshold = val;
+            if state.settings.suspicious_threshold < val {
+                state.settings.suspicious_threshold = val;
+            }
+            state.settings.unusual_threshold != prev
+        }
+    };
+    if changed {
+        request_repaint(hwnd);
+    }
+}
+
+fn push_settings_to_core(hwnd: HWND, state: &mut WindowState) {
+    state.settings = sanitize_settings(state.settings.clone());
+    send_command(hwnd, state, UiToCore::SetSettings(state.settings.clone()));
+}
+
+fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, pt: Point) {
+    match hit {
+        SettingsHit::Nav(sec) => {
+            state.settings_state.active_section = sec;
+            if let Some(sl) = &state.last_settings_layout {
+                state.settings_state.body_scroll = sl.section_scroll_offsets[sec as usize];
+            }
+            request_repaint(hwnd);
+        }
+        SettingsHit::Language(lang) => {
+            if state.settings.language != lang {
+                state.settings.language = lang;
+                push_settings_to_core(hwnd, state);
+                request_repaint(hwnd);
+            }
+        }
+        SettingsHit::Theme(th) => {
+            if state.settings.theme != th {
+                state.settings.theme = th;
+                state.theme_mode = match th {
+                    ThemeSetting::System => ThemeMode::System,
+                    ThemeSetting::Light => ThemeMode::Light,
+                    ThemeSetting::Dark => ThemeMode::Dark,
+                };
+                apply_theme(hwnd, state);
+                push_settings_to_core(hwnd, state);
+                request_repaint(hwnd);
+            }
+        }
+        SettingsHit::ToggleStartWithWindows => {
+            state.settings.start_with_windows = !state.settings.start_with_windows;
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
+        SettingsHit::Slider(kind) => {
+            apply_slider_drag(hwnd, state, kind, pt.x);
+            push_settings_to_core(hwnd, state);
+        }
+        SettingsHit::ToggleFlagNewDest => {
+            state.settings.flag_new_destination = !state.settings.flag_new_destination;
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
+        SettingsHit::EditRulesToml => {
+            let path = netwatch_data_dir().join("rules.toml");
+            let _ = win_actions::open_in_notepad(&path);
+        }
+        SettingsHit::TrustedTab(tab) => {
+            if state.settings_state.trusted_tab != tab {
+                state.settings_state.trusted_tab = tab;
+                request_repaint(hwnd);
+            }
+        }
+        SettingsHit::RemoveTrustedProcess(idx) => {
+            if let Some(entry) = state.whitelist.processes.get(idx).cloned() {
+                send_command(
+                    hwnd,
+                    state,
+                    UiToCore::RemoveTrustProcess {
+                        path: entry.path,
+                        signer: entry.signer,
+                    },
+                );
+            }
+        }
+        SettingsHit::RemoveTrustedDestination(idx) => {
+            if let Some(entry) = state.whitelist.destinations.get(idx).cloned() {
+                send_command(
+                    hwnd,
+                    state,
+                    UiToCore::RemoveTrustDestination {
+                        host: entry.host,
+                        port: entry.port,
+                    },
+                );
+            }
+        }
+        SettingsHit::ToggleWfpAudit => {
+            let next = !state.last_snapshot.wfp_active;
+            state.last_snapshot.wfp_active = next;
+            send_command(hwnd, state, UiToCore::SetWfpAudit(next));
+            request_repaint(hwnd);
+        }
+        SettingsHit::ToggleNotifySuspicious => {
+            state.settings.notifications.notify_suspicious =
+                !state.settings.notifications.notify_suspicious;
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
+        SettingsHit::ToggleNotifyUnusual => {
+            state.settings.notifications.notify_unusual =
+                !state.settings.notifications.notify_unusual;
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
+        SettingsHit::ToggleNotifyEventsLost => {
+            state.settings.notifications.notify_events_lost =
+                !state.settings.notifications.notify_events_lost;
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
+        SettingsHit::ToggleQuietHours => {
+            state.settings.notifications.quiet_hours_enabled =
+                !state.settings.notifications.quiet_hours_enabled;
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
+        SettingsHit::CycleQuietStart => {
+            state.settings.notifications.quiet_start_hour =
+                (state.settings.notifications.quiet_start_hour + 1) % 24;
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
+        SettingsHit::CycleQuietEnd => {
+            state.settings.notifications.quiet_end_hour =
+                (state.settings.notifications.quiet_end_hour + 1) % 24;
+            push_settings_to_core(hwnd, state);
+            request_repaint(hwnd);
+        }
+        SettingsHit::KeepLogDays(days) => {
+            if state.settings.log_retention_days != days {
+                state.settings.log_retention_days = days;
+                push_settings_to_core(hwnd, state);
+                request_repaint(hwnd);
+            }
+        }
+        SettingsHit::Effects(eff) => {
+            if state.settings.dashboard_effects != eff {
+                state.settings.dashboard_effects = eff;
+                push_settings_to_core(hwnd, state);
+                request_repaint(hwnd);
+            }
+        }
+        SettingsHit::OpenLogFolder => {
+            let dir = netwatch_data_dir().join("logs");
+            let _ = win_actions::open_folder(&dir);
+        }
+        SettingsHit::ResetLearnedState => {
+            let ok = win_actions::confirm_warning(
+                hwnd,
+                "NetWatch — Reset learned state",
+                "Reset all learned destinations, seen processes, and beaconing history?\n\n\
+                 Connections will be treated as new again until re-learned.",
+            );
+            if ok {
+                send_command(hwnd, state, UiToCore::ResetLearnedState);
+            }
+        }
     }
 }
 
@@ -1520,6 +1804,7 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
 
     let mut received_snapshot = false;
     let mut received_log_result = false;
+    let mut received_whitelist = false;
     let mut disconnected_now = false;
     let mut shutdown_now = false;
     let mut focus_now = false;
@@ -1534,6 +1819,10 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
             }
             UiEvent::SettingsChanged(cfg) => {
                 updated_settings = Some(cfg);
+            }
+            UiEvent::WhitelistChanged(wl) => {
+                state.whitelist = wl;
+                received_whitelist = true;
             }
             UiEvent::LogResult { entries, truncated } => {
                 state.log_state.selected_idx = (!entries.is_empty()).then_some(0);
@@ -1604,7 +1893,7 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
         need_repaint = true;
     }
 
-    if received_log_result {
+    if received_log_result || received_whitelist {
         need_repaint = true;
     }
 

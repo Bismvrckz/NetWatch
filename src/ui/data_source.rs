@@ -4,7 +4,7 @@
 
 use crate::config::SettingsConfig;
 use crate::ipc::pipe::ClientConnection;
-use crate::ipc::protocol::{CoreToUi, SnapshotDto, UiToCore};
+use crate::ipc::protocol::{CoreToUi, SnapshotDto, UiToCore, WhitelistDto};
 use crate::logger::LogEntry;
 
 /// Incoming UI update delivered by a [`UiDataSource`].
@@ -12,6 +12,7 @@ use crate::logger::LogEntry;
 pub enum UiEvent {
     Snapshot(SnapshotDto),
     SettingsChanged(SettingsConfig),
+    WhitelistChanged(WhitelistDto),
     LogResult {
         entries: Vec<LogEntry>,
         truncated: bool,
@@ -53,6 +54,7 @@ impl UiDataSource for PipeDataSource {
             match res {
                 Ok(CoreToUi::Snapshot(snap)) => events.push(UiEvent::Snapshot(snap)),
                 Ok(CoreToUi::SettingsChanged(cfg)) => events.push(UiEvent::SettingsChanged(cfg)),
+                Ok(CoreToUi::WhitelistChanged(wl)) => events.push(UiEvent::WhitelistChanged(wl)),
                 Ok(CoreToUi::Focus) => events.push(UiEvent::Focus),
                 Ok(CoreToUi::Shutdown) => {
                     events.push(UiEvent::Shutdown);
