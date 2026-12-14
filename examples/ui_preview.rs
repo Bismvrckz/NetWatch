@@ -1321,6 +1321,8 @@ pub fn demo_log_entries() -> Vec<LogEntry> {
 }
 
 /// Demo user whitelist entries matching `#v-settings` in `design/mockup/index.html`.
+/// Keeps 2 user-trusted processes so built-in "Default" publisher entries are also immediately
+/// visible in `settings.png` alongside the user entries.
 pub fn demo_whitelist() -> WhitelistDto {
     WhitelistDto {
         processes: vec![
@@ -1331,10 +1333,6 @@ pub fn demo_whitelist() -> WhitelistDto {
             WhitelistedProcess {
                 path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
                 signer: "Valve Corp.".into(),
-            },
-            WhitelistedProcess {
-                path: r"C:\Program Files\Spotify.exe".into(),
-                signer: "Spotify AB".into(),
             },
         ],
         destinations: vec![
@@ -1347,6 +1345,7 @@ pub fn demo_whitelist() -> WhitelistDto {
                 port: Some(443),
             },
         ],
+        disabled_default_publishers: Vec::new(),
     }
 }
 
@@ -1485,6 +1484,19 @@ impl UiDataSource for DemoDataSource {
                     .destinations
                     .retain(|d| !(d.host.eq_ignore_ascii_case(&host) && d.port == port));
                 self.pending_whitelist = true;
+            }
+            UiToCore::RemoveDefaultPublisher { publisher_id } => {
+                if !self
+                    .whitelist
+                    .disabled_default_publishers
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&publisher_id))
+                {
+                    self.whitelist
+                        .disabled_default_publishers
+                        .push(publisher_id);
+                    self.pending_whitelist = true;
+                }
             }
             UiToCore::SetWfpAudit(on) => {
                 self.snapshot.wfp_active = on;

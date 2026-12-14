@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{RulesConfig, WhitelistConfig};
+use crate::default_trust::match_default_trusted_publisher;
 use crate::model::{Direction, Proto, Verdict};
 use crate::procinfo::{ProcInfo, SignatureStatus};
 use crate::strings::{Reason, ReasonKey};
@@ -159,7 +160,7 @@ impl Classifier {
             _ => "",
         };
 
-        // 2. Whitelist proses (path + signer) & whitelist tujuan
+        // 2. Whitelist proses (path + signer), whitelist tujuan, & default trusted publishers
         if self.is_process_whitelisted(&path_lower, signer_str) {
             return (
                 Verdict::App,
@@ -173,6 +174,29 @@ impl Classifier {
                 0,
                 vec![(Reason::simple(ReasonKey::WhitelistDestination), 0)],
             );
+        }
+        // Built-in default trusted publishers (U4b): matched strictly by valid Authenticode signer
+        // CN outside temp/download folders, never LOLBins, never system-name impersonators,
+        // and respects user removals stored in `whitelist.disabled_default_publishers`.
+        if !is_system_name_wrong_location(&proc_lower, &path_lower)
+            && !is_typosquat_system_name(&proc_lower)
+        {
+            if let Some(publisher) = match_default_trusted_publisher(
+                &input.proc_info.name,
+                input.proc_info.path.as_deref(),
+                &input.proc_info.signature,
+                &self.whitelist.disabled_default_publishers,
+                &self.rules.lists.lolbins,
+            ) {
+                return (
+                    Verdict::App,
+                    0,
+                    vec![(
+                        Reason::with_arg(ReasonKey::DefaultTrustedPublisher, publisher.id),
+                        0,
+                    )],
+                );
+            }
         }
 
         let mut score: i32 = 0;
@@ -672,5 +696,98 @@ mod tests {
         // Inbound remote ports are random per connection; only the first should count as new.
         assert!(cls.check_and_mark_destination("sshd.exe", ip, 51234, None, Direction::Inbound));
         assert!(!cls.check_and_mark_destination("sshd.exe", ip, 51999, None, Direction::Inbound));
+    }
+
+    #[test]
+    fn default_trusted_publisher_trusts_signed_app_and_rejects_unsigned_lolbin_temp_and_removed() {
+        use crate::config::save_whitelist;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        fn make_input<'a>(proc_info: &'a ProcInfo) -> ClassifyInput<'a> {
+            ClassifyInput {
+                proc_info,
+                parent_name: None,
+                proto: Proto::Tcp,
+                direction: Direction::Outbound,
+                local_addr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+                local_port: 52000,
+                remote_addr: IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                // Uncommon port + raw IP headless + first-seen would normally flag Unusual/Suspicious.
+                remote_port: 8443,
+                domain: None,
+                wfp_blocked_count: 0,
+            }
+        }
+
+        let mut cls = test_classifier();
+
+        // 1. Valid signer in normal install path -> default-trusted as Verdict::App (score 0).
+        let signed_app = ProcInfo {
+            pid: 2001,
+            name: "agy.exe".to_string(),
+            path: Some(r"C:\Users\alice\AppData\Local\agy\bin\agy.exe".to_string()),
+            parent_pid: None,
+            service_name: None,
+            signature: SignatureStatus::Signed("Google LLC".to_string()),
+            has_visible_window: false,
+        };
+        let (v, s, r) = cls.classify(&make_input(&signed_app));
+        assert_eq!(v, Verdict::App);
+        assert_eq!(s, 0);
+        assert_eq!(r[0].0, Reason::with_arg(ReasonKey::DefaultTrustedPublisher, "Google LLC"));
+
+        // 2. Unsigned / invalid signature -> NOT default-trusted (evaluated normally -> Unusual/Suspicious).
+        let mut unsigned_app = signed_app.clone();
+        unsigned_app.signature = SignatureStatus::Unsigned;
+        let (v_u, s_u, _) = cls.classify(&make_input(&unsigned_app));
+        assert_ne!(v_u, Verdict::App);
+        assert!(s_u >= 20);
+
+        // 3. LOLBin signed by Microsoft Corporation -> NEVER default-trusted.
+        let ms_lolbin = ProcInfo {
+            pid: 2002,
+            name: "powershell.exe".to_string(),
+            path: Some(r"C:\Program Files\PowerShell\7\powershell.exe".to_string()),
+            parent_pid: None,
+            service_name: None,
+            signature: SignatureStatus::Signed("Microsoft Corporation".to_string()),
+            has_visible_window: false,
+        };
+        let (v_l, s_l, _) = cls.classify(&make_input(&ms_lolbin));
+        assert_eq!(v_l, Verdict::Suspicious);
+        assert!(s_l >= 50);
+
+        // 4. Valid signer inside %TEMP% or Downloads -> NOT default-trusted.
+        let temp_app = ProcInfo {
+            pid: 2003,
+            name: "Code.exe".to_string(),
+            path: Some(r"C:\Users\alice\Downloads\Code.exe".to_string()),
+            parent_pid: None,
+            service_name: None,
+            signature: SignatureStatus::Signed("Microsoft Corporation".to_string()),
+            has_visible_window: false,
+        };
+        let (v_t, s_t, _) = cls.classify(&make_input(&temp_app));
+        assert_ne!(v_t, Verdict::App);
+        assert!(s_t >= 20);
+
+        // 5. Removing a default publisher persists across save_whitelist + load_whitelist.
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let wl_path = std::env::temp_dir().join(format!("netwatch_u4b_cls_{nanos}.toml"));
+        let mut wl = load_whitelist(&wl_path);
+        wl.disabled_default_publishers.push("Google LLC".to_string());
+        save_whitelist(&wl_path, &wl).unwrap();
+
+        let reloaded_wl = load_whitelist(&wl_path);
+        let rules = load_rules(Path::new("nonexistent-rules.toml"));
+        let mut cls2 = Classifier::new(rules, reloaded_wl, PersistentState::default());
+        let (v_after, s_after, _) = cls2.classify(&make_input(&signed_app));
+        assert_ne!(v_after, Verdict::App);
+        assert!(s_after >= 20);
+
+        let _ = std::fs::remove_file(&wl_path);
     }
 }

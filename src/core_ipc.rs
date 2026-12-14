@@ -142,6 +142,9 @@ pub enum CoreAction {
         host: String,
         port: Option<u16>,
     },
+    RemoveDefaultPublisher {
+        publisher_id: String,
+    },
     SetPaused(bool),
     ClearConnections,
     ApplyAndSaveSettings(SettingsConfig),
@@ -167,6 +170,9 @@ pub fn map_ui_command(cmd: UiToCore) -> CoreAction {
         }
         UiToCore::RemoveTrustDestination { host, port } => {
             CoreAction::RemoveTrustDestination { host, port }
+        }
+        UiToCore::RemoveDefaultPublisher { publisher_id } => {
+            CoreAction::RemoveDefaultPublisher { publisher_id }
         }
         UiToCore::Pause(paused) => CoreAction::SetPaused(paused),
         UiToCore::Clear => CoreAction::ClearConnections,
@@ -488,6 +494,10 @@ fn handle_ui_command(
             let _ = ctx.tx.send(ConnEvent::RemoveTrustDestination { host, port });
             true
         }
+        CoreAction::RemoveDefaultPublisher { publisher_id } => {
+            let _ = ctx.tx.send(ConnEvent::RemoveDefaultPublisher { publisher_id });
+            true
+        }
         CoreAction::SetPaused(paused) => {
             ctx.paused.store(paused, Ordering::Relaxed);
             *send_snapshot_now = true;
@@ -547,6 +557,7 @@ fn maybe_send_whitelist(
         WhitelistDto {
             processes: guard.trusted_processes.clone(),
             destinations: guard.trusted_destinations.clone(),
+            disabled_default_publishers: guard.disabled_default_publishers.clone(),
         }
     };
     conn.send_with_buf(&CoreToUi::WhitelistChanged(payload), frame_buf)
@@ -689,6 +700,14 @@ mod tests {
             CoreAction::RemoveTrustDestination {
                 host: "example.com".to_string(),
                 port: Some(443),
+            }
+        );
+        assert_eq!(
+            map_ui_command(UiToCore::RemoveDefaultPublisher {
+                publisher_id: "Google LLC".to_string(),
+            }),
+            CoreAction::RemoveDefaultPublisher {
+                publisher_id: "Google LLC".to_string(),
             }
         );
         assert_eq!(

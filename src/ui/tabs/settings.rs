@@ -8,6 +8,7 @@
 //! without Win32 or admin privileges.
 
 use crate::config::{DashboardEffects, LanguageSetting, SettingsConfig, ThemeSetting};
+use crate::default_trust::active_default_publishers;
 use crate::ipc::protocol::WhitelistDto;
 use crate::strings::{StrKey, t};
 use crate::ui::anim::{
@@ -18,11 +19,12 @@ use crate::ui::anim::{
 };
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
-use crate::ui::shapes::{BlendMode, DashKind, FontWeight, Point, Rect, Shape, TextAlign};
+use crate::ui::shapes::{
+    BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
+};
 use crate::ui::tabs::{
     approx_text_w, push_button_anim, push_kv_row, push_scrollbar, push_section_header,
-    push_segmented_control_anim, push_slider, push_toggle_switch_anim, truncate_text,
-    truncate_text_to_width,
+    push_segmented_control_anim, push_slider, push_toggle_switch_anim, truncate_text_to_width,
 };
 
 /// Viewport width threshold (DIP) below which Settings switches from 2 columns to 1 column.
@@ -56,7 +58,9 @@ pub enum SettingsHit {
     EditRulesToml,
     TrustedTab(TrustedSubTab),
     RemoveTrustedProcess(usize),
+    RemoveDefaultPublisher(usize),
     RemoveTrustedDestination(usize),
+    TrustedScrollbar,
     ToggleWfpAudit,
     ToggleNotifySuspicious,
     ToggleNotifyUnusual,
@@ -75,6 +79,7 @@ pub enum SettingsHit {
 #[derive(Debug, Clone, Default)]
 pub struct SettingsTabState {
     pub trusted_tab: TrustedSubTab,
+    pub trusted_scroll: f32,
     pub body_scroll: f32,
     pub dragging_slider: Option<SliderKind>,
 }
@@ -104,6 +109,10 @@ pub struct SettingsLayout {
     pub body_max_scroll: f32,
     /// Scrollbar track rect when settings content overflows vertically (for drag scrolling).
     pub body_scrollbar_track: Option<Rect>,
+    /// Inner scrollable list viewport inside the Trusted List card (for wheel routing).
+    pub trusted_list_rect: Rect,
+    pub trusted_max_scroll: f32,
+    pub trusted_scrollbar_track: Option<Rect>,
     /// `true` when narrow viewport (< 1100 DIP window) switched the grid into a single column.
     pub is_single_column: bool,
     pub sus_slider_rect: Rect,
@@ -157,8 +166,9 @@ pub fn settings_hit_hover_id(hit: SettingsHit) -> Option<u64> {
         SettingsHit::ResetLearnedState => 27,
         SettingsHit::ToggleOpenDashboardOnStart => 28,
         SettingsHit::RemoveTrustedProcess(i) => 100 + (i as u32),
+        SettingsHit::RemoveDefaultPublisher(i) => 300 + (i as u32),
         SettingsHit::RemoveTrustedDestination(i) => 200 + (i as u32),
-        SettingsHit::Scrollbar => return None,
+        SettingsHit::Scrollbar | SettingsHit::TrustedScrollbar => return None,
     };
     Some(hover_id(HOVER_DOMAIN_SETTINGS, code))
 }
@@ -201,6 +211,9 @@ pub fn layout_settings_tab_animated(
             hovered: None,
             body_max_scroll: 0.0,
             body_scrollbar_track: None,
+            trusted_list_rect: zero,
+            trusted_max_scroll: 0.0,
+            trusted_scrollbar_track: None,
             is_single_column: false,
             sus_slider_rect: zero,
             unusual_slider_rect: zero,
@@ -211,15 +224,12 @@ pub fn layout_settings_tab_animated(
     let body_viewport_rect = content_rect;
     let is_single_column = body_viewport_rect.w < SETTINGS_SINGLE_COL_VIEWPORT_W;
 
-    // Individual card heights
+    // Individual card heights (Trusted list uses an inner scrollable 4-row viewport so all
+    // 17+ default publishers and unlimited user entries stay reachable without pushing cards off 1440×900).
     let general_h = 206.0_f32;
     let detection_h = 192.0_f32;
-    let trusted_rows = match input.state.trusted_tab {
-        TrustedSubTab::Processes => input.whitelist.processes.len(),
-        TrustedSubTab::Destinations => input.whitelist.destinations.len(),
-    };
-    let trusted_h = (114.0 + (trusted_rows.clamp(1, 6) as f32) * 30.0).max(196.0);
-    let capture_h = 196.0_f32;
+    let trusted_h = 206.0_f32;
+    let capture_h = 206.0_f32;
     let notif_h = 200.0_f32;
     let data_h = 200.0_f32;
     let about_h = 114.0_f32;
@@ -351,13 +361,15 @@ pub fn layout_settings_tab_animated(
     );
 
     // Card 2: Trusted list
-    push_card_trusted(
+    let (trusted_list_rect, trusted_max_scroll, trusted_scrollbar_track) = push_card_trusted(
         &mut shapes,
         &mut hit_targets,
         card_rects[2],
         vp,
         input.whitelist,
         input.state.trusted_tab,
+        input.state.trusted_scroll,
+        input.dark_theme,
         body_hover,
         anim,
         lang,
@@ -443,6 +455,9 @@ pub fn layout_settings_tab_animated(
         hovered,
         body_max_scroll,
         body_scrollbar_track,
+        trusted_list_rect,
+        trusted_max_scroll,
+        trusted_scrollbar_track,
         is_single_column,
         sus_slider_rect,
         unusual_slider_rect,
@@ -784,17 +799,22 @@ fn push_card_trusted(
     vp: Rect,
     whitelist: &WhitelistDto,
     tab: TrustedSubTab,
+    raw_scroll: f32,
+    dark_theme: bool,
     hover: Option<Point>,
     anim: Option<&AnimBank>,
     lang: LanguageSetting,
     c: &FrameColors,
-) {
+) -> (Rect, f32, Option<Rect>) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
     push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsTrusted), c);
 
+    let active_defaults = active_default_publishers(&whitelist.disabled_default_publishers);
+    let total_proc_items = whitelist.processes.len() + active_defaults.len();
+
     let mut y = card.y + 34.0;
-    let p_lbl = format!("{}  {}", t(lang, StrKey::TabProcesses), whitelist.processes.len());
+    let p_lbl = format!("{}  {}", t(lang, StrKey::TabProcesses), total_proc_items);
     let d_lbl = format!(
         "{}  {}",
         t(lang, StrKey::DestinationsHeading),
@@ -825,16 +845,40 @@ fn push_card_trusted(
         hit_targets.push((seg_hits[0], seg_rects[0]));
         hit_targets.push((seg_hits[1], seg_rects[1]));
     }
-    y += 33.0;
+    y += 32.0;
 
-    let row_h = 30.0;
+    let row_h = 28.0;
+    let list_h = (card.y + card.h - 26.0 - y).max(row_h);
+    let list_rect = Rect::new(x, y, w, list_h);
+    let total_rows = match tab {
+        TrustedSubTab::Processes => total_proc_items,
+        TrustedSubTab::Destinations => whitelist.destinations.len(),
+    };
+    let total_h = (total_rows as f32) * row_h;
+    let trusted_max_scroll = (total_h - list_h).max(0.0);
+    let scroll = if raw_scroll.is_finite() {
+        raw_scroll.clamp(0.0, trusted_max_scroll)
+    } else {
+        0.0
+    };
+    let sb_reserve = if trusted_max_scroll > 0.5 { 10.0 } else { 0.0 };
+    let row_w = (w - sb_reserve).max(100.0);
+
     let rem_lbl = t(lang, StrKey::BtnRemove);
-    let rem_w = (approx_text_w(rem_lbl, 11.0) + 20.0).max(64.0);
-    let max_label_ch = ((w - rem_w - 14.0) / 6.0).max(14.0) as usize;
+    let rem_w = (approx_text_w(rem_lbl, 11.0) + 18.0).max(60.0);
+    let def_tag_lbl = t(lang, StrKey::TagDefault);
+    let def_tag_w = (approx_text_w(def_tag_lbl, 9.5) + 12.0).max(46.0);
+    let list_hover = hover.filter(|pt| list_rect.contains(*pt));
+
+    // Clip rows strictly to the inner list area so scrolling never bleeds over the header or note.
+    shapes.push(Shape::PushClipRoundRect {
+        rect: list_rect,
+        radius: 0.0,
+    });
 
     match tab {
         TrustedSubTab::Processes => {
-            if whitelist.processes.is_empty() {
+            if total_proc_items == 0 {
                 shapes.push(Shape::Text {
                     pos: Point::new(x, y + 18.0),
                     text: t(lang, StrKey::TrustedNoProcesses).to_string(),
@@ -843,32 +887,96 @@ fn push_card_trusted(
                     color: c.muted,
                     align: TextAlign::Left,
                 });
-                y += row_h;
             } else {
-                for (i, item) in whitelist.processes.iter().take(6).enumerate() {
-                    let name = display_filename(&item.path);
-                    let label = if item.signer.is_empty() {
-                        format!("{name} · {}", t(lang, StrKey::TagUnsigned))
-                    } else {
-                        format!("{name} · {}", item.signer)
-                    };
-                    push_card_row_label_and_divider(
-                        shapes,
-                        x,
-                        y,
-                        w,
-                        row_h,
-                        &truncate_text(&label, max_label_ch),
-                        c,
-                    );
-                    let btn_r = Rect::new(x + w - rem_w, y + 3.0, rem_w, 24.0);
-                    let hit = SettingsHit::RemoveTrustedProcess(i);
-                    let ht = settings_hover_t(anim, hit, hover.is_some_and(|pt| btn_r.contains(pt)));
-                    push_button_anim(shapes, btn_r, rem_lbl, false, ht, false, c);
-                    if visible_in_vp(btn_r, vp) {
-                        hit_targets.push((hit, btn_r));
+                let user_len = whitelist.processes.len();
+                let max_user_w = (row_w - rem_w - 12.0).max(40.0);
+                let max_default_w = (row_w - rem_w - def_tag_w - 20.0).max(40.0);
+
+                for idx in 0..total_proc_items {
+                    let ry = y + (idx as f32) * row_h - scroll;
+                    if ry + row_h < list_rect.y || ry > list_rect.y + list_rect.h {
+                        continue;
                     }
-                    y += row_h;
+                    let row_rect = Rect::new(x, ry, row_w, row_h);
+                    let btn_r = Rect::new(x + row_w - rem_w, ry + 2.5, rem_w, 23.0);
+
+                    if idx < user_len {
+                        let item = &whitelist.processes[idx];
+                        let name = display_filename(&item.path);
+                        let label = if item.signer.is_empty() {
+                            format!("{name} · {}", t(lang, StrKey::TagUnsigned))
+                        } else {
+                            format!("{name} · {}", item.signer)
+                        };
+                        push_card_row_label_and_divider(
+                            shapes,
+                            x,
+                            ry,
+                            row_w,
+                            row_h,
+                            &truncate_text_to_width(&label, max_user_w, 11.5, FontWeight::Normal),
+                            c,
+                        );
+                        let hit = SettingsHit::RemoveTrustedProcess(idx);
+                        let ht = settings_hover_t(
+                            anim,
+                            hit,
+                            list_hover.is_some_and(|pt| btn_r.contains(pt)),
+                        );
+                        push_button_anim(shapes, btn_r, rem_lbl, false, ht, false, c);
+                        if visible_in_vp(row_rect, list_rect) && visible_in_vp(btn_r, vp) {
+                            hit_targets.push((hit, btn_r));
+                        }
+                    } else {
+                        let def_idx = idx - user_len;
+                        let pub_entry = active_defaults[def_idx];
+                        let label = format!("{} · {}", pub_entry.id, pub_entry.examples);
+                        push_card_row_label_and_divider(
+                            shapes,
+                            x,
+                            ry,
+                            row_w,
+                            row_h,
+                            &truncate_text_to_width(&label, max_default_w, 11.5, FontWeight::Normal),
+                            c,
+                        );
+                        // Crisp "Default" / "Bawaan" pill badge beside the Remove button.
+                        let pill_r = Rect::new(btn_r.x - 8.0 - def_tag_w, ry + 5.0, def_tag_w, 18.0);
+                        let (pill_fill, pill_border) = if dark_theme {
+                            (Color::rgba8(92, 200, 255, 0.13), Color::rgba8(92, 200, 255, 0.34))
+                        } else {
+                            (Color::rgba8(24, 118, 200, 0.10), Color::rgba8(24, 118, 200, 0.30))
+                        };
+                        shapes.push(Shape::RoundRect {
+                            x: pill_r.x,
+                            y: pill_r.y,
+                            w: pill_r.w,
+                            h: pill_r.h,
+                            radius: 5.0,
+                            fill: Some(Brush::Solid(pill_fill)),
+                            stroke: Some(Stroke::solid(pill_border, 1.0)),
+                            blend: BlendMode::Normal,
+                        });
+                        shapes.push(Shape::Text {
+                            pos: Point::new(pill_r.x + pill_r.w * 0.5, pill_r.y + 12.5),
+                            text: def_tag_lbl.to_string(),
+                            size: 9.5,
+                            weight: FontWeight::SemiBold,
+                            color: c.blue,
+                            align: TextAlign::Center,
+                        });
+
+                        let hit = SettingsHit::RemoveDefaultPublisher(def_idx);
+                        let ht = settings_hover_t(
+                            anim,
+                            hit,
+                            list_hover.is_some_and(|pt| btn_r.contains(pt)),
+                        );
+                        push_button_anim(shapes, btn_r, rem_lbl, false, ht, false, c);
+                        if visible_in_vp(row_rect, list_rect) && visible_in_vp(btn_r, vp) {
+                            hit_targets.push((hit, btn_r));
+                        }
+                    }
                 }
             }
         }
@@ -882,9 +990,13 @@ fn push_card_trusted(
                     color: c.muted,
                     align: TextAlign::Left,
                 });
-                y += row_h;
             } else {
-                for (i, item) in whitelist.destinations.iter().take(6).enumerate() {
+                let max_dest_w = (row_w - rem_w - 12.0).max(40.0);
+                for (i, item) in whitelist.destinations.iter().enumerate() {
+                    let ry = y + (i as f32) * row_h - scroll;
+                    if ry + row_h < list_rect.y || ry > list_rect.y + list_rect.h {
+                        continue;
+                    }
                     let label = match item.port {
                         Some(p) => format!("{}:{p}", item.host),
                         None => item.host.clone(),
@@ -892,33 +1004,65 @@ fn push_card_trusted(
                     push_card_row_label_and_divider(
                         shapes,
                         x,
-                        y,
-                        w,
+                        ry,
+                        row_w,
                         row_h,
-                        &truncate_text(&label, max_label_ch),
+                        &truncate_text_to_width(&label, max_dest_w, 11.5, FontWeight::Normal),
                         c,
                     );
-                    let btn_r = Rect::new(x + w - rem_w, y + 3.0, rem_w, 24.0);
+                    let row_rect = Rect::new(x, ry, row_w, row_h);
+                    let btn_r = Rect::new(x + row_w - rem_w, ry + 2.5, rem_w, 23.0);
                     let hit = SettingsHit::RemoveTrustedDestination(i);
-                    let ht = settings_hover_t(anim, hit, hover.is_some_and(|pt| btn_r.contains(pt)));
+                    let ht = settings_hover_t(
+                        anim,
+                        hit,
+                        list_hover.is_some_and(|pt| btn_r.contains(pt)),
+                    );
                     push_button_anim(shapes, btn_r, rem_lbl, false, ht, false, c);
-                    if visible_in_vp(btn_r, vp) {
+                    if visible_in_vp(row_rect, list_rect) && visible_in_vp(btn_r, vp) {
                         hit_targets.push((hit, btn_r));
                     }
-                    y += row_h;
                 }
             }
         }
     }
 
+    shapes.push(Shape::PopClip);
+
+    let trusted_scrollbar_track = if trusted_max_scroll > 0.5 && list_rect.h > 16.0 {
+        let track = Rect::new(
+            list_rect.x + list_rect.w - 5.0,
+            list_rect.y + 2.0,
+            5.0,
+            (list_rect.h - 4.0).max(8.0),
+        );
+        push_scrollbar(
+            shapes,
+            track,
+            scroll,
+            trusted_max_scroll,
+            list_rect.h,
+            dark_theme,
+        );
+        if visible_in_vp(track, vp) {
+            let hit_track = Rect::new(track.x - 4.0, track.y, track.w + 6.0, track.h);
+            hit_targets.push((SettingsHit::TrustedScrollbar, hit_track));
+        }
+        Some(track)
+    } else {
+        None
+    };
+
     shapes.push(Shape::Text {
-        pos: Point::new(x, y + 18.0),
+        pos: Point::new(x, card.y + card.h - 12.0),
         text: truncate_text_to_width(t(lang, StrKey::NoteTrustMatch), w, 10.0, FontWeight::Normal),
         size: 10.0,
         weight: FontWeight::Normal,
         color: c.muted,
         align: TextAlign::Left,
     });
+
+    (list_rect, trusted_max_scroll, trusted_scrollbar_track)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1338,6 +1482,7 @@ mod tests {
                 host: "api.example.org".into(),
                 port: Some(443),
             }],
+            disabled_default_publishers: Vec::new(),
         };
         let state = SettingsTabState::default();
         let frame = layout_frame(
@@ -1404,6 +1549,20 @@ mod tests {
                 .any(|(h, _)| *h == SettingsHit::ToggleOpenDashboardOnStart),
             "General card must expose ToggleOpenDashboardOnStart hit target"
         );
+        // With 3 user entries + 17 default publishers, row 4 is a Default publisher with badge + Remove button.
+        assert!(
+            layout
+                .hit_targets
+                .iter()
+                .any(|(h, _)| *h == SettingsHit::RemoveDefaultPublisher(0)),
+            "Trusted list must expose RemoveDefaultPublisher hit target for built-in defaults"
+        );
+        assert!(
+            layout.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Default")),
+            "Trusted list must tag built-in default entries with 'Default'"
+        );
+        assert!(layout.trusted_max_scroll > 0.0);
+        assert!(layout.trusted_scrollbar_track.is_some());
         for &(hit, rect) in &layout.hit_targets {
             assert_eq!(hit_test_settings(&layout, rect.center()), Some(hit));
         }

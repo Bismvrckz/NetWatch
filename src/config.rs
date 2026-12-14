@@ -29,6 +29,11 @@ pub struct WhitelistConfig {
     pub processes: Vec<WhitelistedProcess>,
     #[serde(default)]
     pub destinations: Vec<WhitelistedDestination>,
+    /// Built-in default trusted publisher IDs explicitly removed by the user in Settings.
+    /// Defaults to empty so older `whitelist.toml` files migrate automatically with all built-in
+    /// default publishers enabled and existing user entries untouched.
+    #[serde(default)]
+    pub disabled_default_publishers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,6 +369,41 @@ quiet_end_hour = 7
         let clean2 = sanitize_settings(inverted);
         assert_eq!(clean2.suspicious_threshold, 40);
         assert_eq!(clean2.unusual_threshold, 40);
+    }
+
+    #[test]
+    fn whitelist_migrates_old_file_and_persists_disabled_default_publishers() {
+        let path = temp_settings_path("whitelist_migration");
+        // Simulasi `whitelist.toml` lama sebelum `disabled_default_publishers` ada.
+        let legacy_toml = r#"
+trusted_vendors = ["Microsoft Corporation"]
+trusted_listeners = ["svchost.exe"]
+
+[[processes]]
+path = "C:\\Apps\\mytool.exe"
+signer = "My Vendor"
+
+[[destinations]]
+host = "api.example.com"
+port = 443
+"#;
+        fs::write(&path, legacy_toml).unwrap();
+
+        let mut wl = load_whitelist(&path);
+        assert!(wl.disabled_default_publishers.is_empty());
+        assert_eq!(wl.processes.len(), 1);
+        assert_eq!(wl.destinations.len(), 1);
+
+        // User menghapus satu default publisher -> tersimpan dan tetap hilang setelah muat ulang.
+        wl.disabled_default_publishers.push("Google LLC".to_string());
+        save_whitelist(&path, &wl).unwrap();
+
+        let reloaded = load_whitelist(&path);
+        assert_eq!(reloaded.disabled_default_publishers, vec!["Google LLC".to_string()]);
+        assert_eq!(reloaded.processes, wl.processes);
+        assert_eq!(reloaded.destinations, wl.destinations);
+
+        let _ = fs::remove_file(&path);
     }
 }
 
