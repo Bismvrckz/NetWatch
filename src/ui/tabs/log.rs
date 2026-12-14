@@ -6,7 +6,9 @@
 
 use chrono::{DateTime, Local, NaiveDate};
 
+use crate::config::LanguageSetting;
 use crate::logger::{LogEntry, LogEventType, MAX_LOG_RESULTS};
+use crate::strings::{StrKey, t, tf1, tf2};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
@@ -54,11 +56,15 @@ impl LogTypeChip {
     ];
 
     pub const fn label(self) -> &'static str {
+        self.label_lang(LanguageSetting::En)
+    }
+
+    pub const fn label_lang(self, lang: LanguageSetting) -> &'static str {
         match self {
-            LogTypeChip::Alert => "Alerts",
-            LogTypeChip::NewDestination => "New destinations",
-            LogTypeChip::TrustChange => "Trust changes",
-            LogTypeChip::Capture => "Capture health",
+            LogTypeChip::Alert => t(lang, StrKey::LogChipAlerts),
+            LogTypeChip::NewDestination => t(lang, StrKey::LogChipNewDest),
+            LogTypeChip::TrustChange => t(lang, StrKey::LogChipTrust),
+            LogTypeChip::Capture => t(lang, StrKey::LogChipCapture),
         }
     }
 
@@ -159,6 +165,7 @@ pub struct LogLayoutInput<'a> {
     pub today: NaiveDate,
     pub dark_theme: bool,
     pub effects: EffectsMode,
+    pub lang: LanguageSetting,
     pub hover: Option<Point>,
     pub draw_search_text: bool,
 }
@@ -268,14 +275,23 @@ pub fn format_entry_hms(ts: &str) -> String {
 
 /// Format day group header (`Today`, `Yesterday`, or `YYYY-MM-DD`).
 pub fn day_group_label(entry_date: Option<NaiveDate>, today: NaiveDate) -> String {
+    day_group_label_lang(entry_date, today, LanguageSetting::En)
+}
+
+/// Localized variant of [`day_group_label`].
+pub fn day_group_label_lang(
+    entry_date: Option<NaiveDate>,
+    today: NaiveDate,
+    lang: LanguageSetting,
+) -> String {
     let Some(d) = entry_date else {
-        return "Unknown date".to_string();
+        return t(lang, StrKey::DayUnknown).to_string();
     };
     let diff = (today - d).num_days();
     if diff == 0 {
-        "Today".to_string()
+        t(lang, StrKey::DayToday).to_string()
     } else if diff == 1 {
-        "Yesterday".to_string()
+        t(lang, StrKey::DayYesterday).to_string()
     } else {
         d.format("%Y-%m-%d").to_string()
     }
@@ -287,13 +303,23 @@ pub fn group_log_entries_by_day(
     indices: &[usize],
     today: NaiveDate,
 ) -> Vec<GroupedLogItem> {
+    group_log_entries_by_day_lang(entries, indices, today, LanguageSetting::En)
+}
+
+/// Localized variant of [`group_log_entries_by_day`].
+pub fn group_log_entries_by_day_lang(
+    entries: &[LogEntry],
+    indices: &[usize],
+    today: NaiveDate,
+    lang: LanguageSetting,
+) -> Vec<GroupedLogItem> {
     let mut out = Vec::with_capacity(indices.len() + 4);
     let mut current_day = String::new();
     for &idx in indices {
         let Some(e) = entries.get(idx) else {
             continue;
         };
-        let label = day_group_label(parse_entry_date(&e.ts), today);
+        let label = day_group_label_lang(parse_entry_date(&e.ts), today, lang);
         if label != current_day {
             current_day = label.clone();
             out.push(GroupedLogItem::DayHeader(label));
@@ -305,6 +331,11 @@ pub fn group_log_entries_by_day(
 
 /// Return the short colored row tag (`SUS`, `UNUSUAL`, `NEW`, `TRUST`, `CAPTURE`) and summary text.
 pub fn format_log_row_parts(e: &LogEntry) -> (&'static str, String) {
+    format_log_row_parts_lang(e, LanguageSetting::En)
+}
+
+/// Localized variant of [`format_log_row_parts`].
+pub fn format_log_row_parts_lang(e: &LogEntry, lang: LanguageSetting) -> (&'static str, String) {
     let tag = match e.entry_type {
         LogEventType::Alert => match e.verdict.as_deref() {
             Some("UNUSUAL") => "UNUSUAL",
@@ -315,15 +346,20 @@ pub fn format_log_row_parts(e: &LogEntry) -> (&'static str, String) {
         LogEventType::Capture => "CAPTURE",
         LogEventType::Connection => "CONN",
     };
-    (tag, format_log_summary(e))
+    (tag, format_log_summary_lang(e, lang))
 }
 
 /// Build a concise single-line description for a log entry matching mockup rows.
 pub fn format_log_summary(e: &LogEntry) -> String {
+    format_log_summary_lang(e, LanguageSetting::En)
+}
+
+/// Localized variant of [`format_log_summary`].
+pub fn format_log_summary_lang(e: &LogEntry, lang: LanguageSetting) -> String {
     if let Some(msg) = e.message.as_deref().filter(|m| !m.is_empty()) {
         return msg.to_string();
     }
-    let proc_name = e.process.as_deref().unwrap_or("unknown");
+    let proc_name = e.process.as_deref().unwrap_or(t(lang, StrKey::UnknownProcess));
     let target = e
         .domain
         .as_deref()
@@ -331,7 +367,7 @@ pub fn format_log_summary(e: &LogEntry) -> String {
         .or(e.remote.as_deref())
         .unwrap_or("?");
     match e.entry_type {
-        LogEventType::NewDestination => format!("{proc_name} first contact · {target}"),
+        LogEventType::NewDestination => tf2(lang, StrKey::LogFirstContactFmt, proc_name, target),
         LogEventType::Alert => {
             if e.direction.as_deref() == Some("IN") {
                 let svc_part = e
@@ -340,7 +376,8 @@ pub fn format_log_summary(e: &LogEntry) -> String {
                     .filter(|s| !s.is_empty())
                     .map(|s| format!(" ({s})"))
                     .unwrap_or_default();
-                format!("{target} → {proc_name}{svc_part} inbound")
+                let target_proc = format!("{proc_name}{svc_part}");
+                tf2(lang, StrKey::LogInboundFmt, target, target_proc)
             } else {
                 let proto_suffix = e
                     .proto
@@ -472,15 +509,16 @@ pub fn layout_log_tab(
     // ------------------------------------------------------------------------
     // 1. Toolbar: type chips | Today/7d/30d | Search | Export CSV | Export JSONL
     // ------------------------------------------------------------------------
+    let lang = input.lang;
     let ty = content_rect.y;
     let mut x = content_rect.x;
 
     let mut chip_specs = Vec::with_capacity(4);
     for (idx, &chip) in LogTypeChip::ALL.iter().enumerate() {
-        let label = chip.label();
+        let label = chip.label_lang(lang);
         let cnt_str = counts[idx].to_string();
         let w = (approx_text_w(label, 11.0) + approx_text_w(&cnt_str, 11.0) + 40.0)
-            .clamp(78.0, 162.0);
+            .clamp(78.0, 175.0);
         let r = Rect::new(x, ty, w, toolbar_h);
         chip_specs.push((chip, idx, r));
         hit_targets.push((LogHit::ToggleType(chip), r));
@@ -488,7 +526,16 @@ pub fn layout_log_tab(
     }
 
     x += 4.0;
-    let range_widths = [50.0_f32, 52.0, 58.0];
+    let range_labels = [
+        t(lang, StrKey::RangeToday),
+        t(lang, StrKey::Range7Days),
+        t(lang, StrKey::Range30Days),
+    ];
+    let range_widths = [
+        (approx_text_w(range_labels[0], 11.0) + 16.0).max(50.0),
+        (approx_text_w(range_labels[1], 11.0) + 16.0).max(52.0),
+        (approx_text_w(range_labels[2], 11.0) + 16.0).max(58.0),
+    ];
     let range_outer = Rect::new(x, ty, range_widths.iter().sum::<f32>() + 6.0, toolbar_h);
     let range_opts = [LogRange::Today, LogRange::Days7, LogRange::Days30];
     let mut rx = range_outer.x + 3.0;
@@ -504,8 +551,10 @@ pub fn layout_log_tab(
     x += range_outer.w + 8.0;
 
     // Right-anchored export buttons
-    let jsonl_w = 94.0;
-    let csv_w = 84.0;
+    let csv_lbl = t(lang, StrKey::BtnExportCsv);
+    let jsonl_lbl = t(lang, StrKey::BtnExportJsonl);
+    let jsonl_w = (approx_text_w(jsonl_lbl, 11.0) + 22.0).max(94.0);
+    let csv_w = (approx_text_w(csv_lbl, 11.0) + 22.0).max(84.0);
     let jsonl_rect = Rect::new(content_rect.x + content_rect.w - jsonl_w, ty, jsonl_w, toolbar_h);
     let csv_rect = Rect::new(jsonl_rect.x - 8.0 - csv_w, ty, csv_w, toolbar_h);
     hit_targets.push((LogHit::ExportCsv, csv_rect));
@@ -524,7 +573,7 @@ pub fn layout_log_tab(
         push_chip(
             &mut shapes,
             r,
-            chip.label(),
+            chip.label_lang(lang),
             Some(dot_col),
             Some((counts[idx], c.text)),
             input.state.enabled_types[idx],
@@ -541,7 +590,7 @@ pub fn layout_log_tab(
     push_segmented_control(
         &mut shapes,
         range_outer,
-        &["Today", "7 days", "30 days"],
+        &range_labels,
         &range_widths,
         range_active,
         range_hovered,
@@ -552,7 +601,7 @@ pub fn layout_log_tab(
         &mut shapes,
         search_rect,
         &input.state.query,
-        "Search log…",
+        t(lang, StrKey::SearchLogPlaceholder),
         input.draw_search_text,
         input.dark_theme,
         &c,
@@ -562,7 +611,7 @@ pub fn layout_log_tab(
     push_button(
         &mut shapes,
         csv_rect,
-        "Export CSV",
+        csv_lbl,
         false,
         !export_disabled && hovered_toolbar == Some(LogHit::ExportCsv),
         export_disabled,
@@ -571,7 +620,7 @@ pub fn layout_log_tab(
     push_button(
         &mut shapes,
         jsonl_rect,
-        "Export JSONL",
+        jsonl_lbl,
         false,
         !export_disabled && hovered_toolbar == Some(LogHit::ExportJsonl),
         export_disabled,
@@ -615,6 +664,7 @@ pub fn layout_log_tab(
         input.state.list_scroll,
         input.hover,
         input.dark_theme,
+        lang,
         &c,
     );
 
@@ -632,6 +682,7 @@ pub fn layout_log_tab(
         input.state.detail_scroll,
         input.hover,
         input.dark_theme,
+        lang,
         &c,
     );
 
@@ -676,6 +727,7 @@ fn push_grouped_log_list(
     scroll_y: f32,
     hover: Option<Point>,
     dark_theme: bool,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> f32 {
     let pad_x = 18.0;
@@ -704,9 +756,7 @@ fn push_grouped_log_list(
         });
         shapes.push(Shape::Text {
             pos: Point::new(inner_x + 10.0, content_top + 16.5),
-            text: format!(
-                "Showing newest {MAX_LOG_RESULTS} entries (cap reached — narrow range or search)"
-            ),
+            text: tf1(lang, StrKey::LogCapBanner, MAX_LOG_RESULTS),
             size: 10.5,
             weight: FontWeight::Normal,
             color: c.amber,
@@ -715,7 +765,7 @@ fn push_grouped_log_list(
         content_top += banner_h + 8.0;
     }
 
-    let items = group_log_entries_by_day(entries, visible_indices, today);
+    let items = group_log_entries_by_day_lang(entries, visible_indices, today, lang);
     let body_h = (panel.y + panel.h - content_top - 10.0).max(40.0);
     let header_h = 26.0;
     let row_h = 34.0;
@@ -783,7 +833,7 @@ fn push_grouped_log_list(
                         blend: BlendMode::Normal,
                     });
 
-                    let (tag, summary) = format_log_row_parts(e);
+                    let (tag, summary) = format_log_row_parts_lang(e, lang);
                     let tag_col = match tag {
                         "SUS" => c.red,
                         "UNUSUAL" | "CAPTURE" => c.amber,
@@ -848,7 +898,7 @@ fn push_grouped_log_list(
     if visible_indices.is_empty() {
         shapes.push(Shape::Text {
             pos: Point::new(inner_x + 8.0, content_top + 28.0),
-            text: "Nothing matches.".to_string(),
+            text: t(lang, StrKey::LogNothingMatches).to_string(),
             size: 11.5,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -872,6 +922,7 @@ fn push_log_detail_panel(
     scroll_y: f32,
     hover: Option<Point>,
     dark_theme: bool,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> f32 {
     let pad_x = 18.0;
@@ -884,10 +935,10 @@ fn push_log_detail_panel(
     });
 
     let Some(entry) = selected else {
-        push_section_header(shapes, inner_x, panel.y + 26.0, "Entry", c);
+        push_section_header(shapes, inner_x, panel.y + 26.0, t(lang, StrKey::LogEntryHeading), c);
         shapes.push(Shape::Text {
             pos: Point::new(panel.x + panel.w * 0.5, panel.y + panel.h * 0.45),
-            text: "Select a log entry to inspect its JSONL record".to_string(),
+            text: t(lang, StrKey::LogDetailEmpty).to_string(),
             size: 11.5,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -900,10 +951,10 @@ fn push_log_detail_panel(
     let scroll = scroll_y.max(0.0);
     let mut y = panel.y + 18.0 - scroll;
 
-    push_section_header(shapes, inner_x, y + 8.0, "Entry", c);
+    push_section_header(shapes, inner_x, y + 8.0, t(lang, StrKey::LogEntryHeading), c);
     y += 18.0;
 
-    let (tag, summary) = format_log_row_parts(entry);
+    let (tag, summary) = format_log_row_parts_lang(entry, lang);
     let headline = if entry.entry_type == LogEventType::Alert {
         format!("{tag} · {summary}")
     } else {
@@ -924,35 +975,35 @@ fn push_log_detail_panel(
     y += 6.0;
 
     let type_name = LogTypeChip::from_event_type(entry.entry_type)
-        .map(LogTypeChip::label)
-        .unwrap_or("Connection");
-    y = push_kv_row(shapes, inner_x, y, inner_w, "Type", type_name, c.text, c);
+        .map(|ch| ch.label_lang(lang))
+        .unwrap_or(t(lang, StrKey::ConnDetailTitle));
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::LogTypeLabel), type_name, c.text, c);
 
-    let day_str = day_group_label(parse_entry_date(&entry.ts), today);
+    let day_str = day_group_label_lang(parse_entry_date(&entry.ts), today, lang);
     let time_str = format!("{} {}", day_str, format_entry_hms(&entry.ts));
-    y = push_kv_row(shapes, inner_x, y, inner_w, "Time", &time_str, c.text, c);
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::LogTimeLabel), &time_str, c.text, c);
 
     if let Some(proc_name) = entry.process.as_deref().filter(|s| !s.is_empty()) {
         let proc_val = match entry.pid {
             Some(pid) => format!("{proc_name} ({pid})"),
             None => proc_name.to_string(),
         };
-        y = push_kv_row(shapes, inner_x, y, inner_w, "Process", &proc_val, c.text, c);
+        y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::LogProcessLabel), &proc_val, c.text, c);
     }
     if let Some(score) = entry.score {
         let score_col = if score >= 50 { c.red } else if score >= 20 { c.amber } else { c.text };
-        y = push_kv_row(shapes, inner_x, y, inner_w, "Score", &score.to_string(), score_col, c);
+        y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::LogScoreLabel), &score.to_string(), score_col, c);
     }
     if let Some(remote) = entry.remote.as_deref().filter(|s| !s.is_empty()) {
-        y = push_kv_row(shapes, inner_x, y, inner_w, "Remote", remote, c.text, c);
+        y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailRemote), remote, c.text, c);
     }
     if let Some(dom) = entry.domain.as_deref().filter(|s| !s.is_empty()) {
-        y = push_kv_row(shapes, inner_x, y, inner_w, "Domain", dom, c.text, c);
+        y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailDomain), dom, c.text, c);
     }
 
     // Raw JSONL block (`pre.raw`)
     y += 16.0;
-    push_section_header(shapes, inner_x, y + 8.0, "Raw record (JSONL)", c);
+    push_section_header(shapes, inner_x, y + 8.0, t(lang, StrKey::LogRawRecord), c);
     y += 16.0;
 
     let pretty = serde_json::to_string_pretty(entry).unwrap_or_else(|_| "{}".to_string());
@@ -1002,13 +1053,14 @@ fn push_log_detail_panel(
     let btn_h = 28.0;
     let mut bx = inner_x;
     if has_conn_ref {
-        let bw = 136.0;
+        let lbl = t(lang, StrKey::BtnShowInConnections);
+        let bw = (approx_text_w(lbl, 11.0) + 22.0).max(136.0);
         let r = Rect::new(bx, y, bw, btn_h);
         let vis = r.y + r.h > panel.y && r.y < panel.y + panel.h;
         push_button(
             shapes,
             r,
-            "Show in Connections",
+            lbl,
             true,
             vis && hover.is_some_and(|pt| r.contains(pt)),
             false,
@@ -1019,13 +1071,14 @@ fn push_log_detail_panel(
         }
         bx += bw + 8.0;
     }
-    let copy_w = 84.0;
+    let copy_lbl = t(lang, StrKey::BtnCopyJson);
+    let copy_w = (approx_text_w(copy_lbl, 11.0) + 22.0).max(84.0);
     let copy_r = Rect::new(bx, y, copy_w, btn_h);
     let vis = copy_r.y + copy_r.h > panel.y && copy_r.y < panel.y + panel.h;
     push_button(
         shapes,
         copy_r,
-        "Copy JSON",
+        copy_lbl,
         false,
         vis && hover.is_some_and(|pt| copy_r.contains(pt)),
         false,
@@ -1037,9 +1090,9 @@ fn push_log_detail_panel(
     y += btn_h + 18.0;
 
     // Log file info footer
-    push_section_header(shapes, inner_x, y + 8.0, "Log file", c);
+    push_section_header(shapes, inner_x, y + 8.0, t(lang, StrKey::LogFileHeading), c);
     y += 18.0;
-    let info = format!(r"%ProgramData%\NetWatch\logs · kept {retention_days} days");
+    let info = tf1(lang, StrKey::LogFileFooter, retention_days);
     shapes.push(Shape::Text {
         pos: Point::new(inner_x, y + 10.0),
         text: truncate_text(&info, (inner_w / 5.8).max(20.0) as usize),
@@ -1197,6 +1250,7 @@ mod tests {
                 active_tab: Tab::Log,
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,
@@ -1210,6 +1264,7 @@ mod tests {
                 today,
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 hover: None,
                 draw_search_text: true,
             },

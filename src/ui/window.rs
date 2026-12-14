@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use chrono::Local;
 use chrono::NaiveDate;
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT,
@@ -52,10 +52,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
-use crate::config::{SettingsConfig, ThemeSetting, sanitize_settings};
+use crate::config::{LanguageSetting, SettingsConfig, ThemeSetting, sanitize_settings};
 use crate::ipc::pipe::ClientConnection;
 use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use crate::model::ConnectionKey;
+use crate::strings::{StrKey, t};
 use crate::ui::d2d::D2dRenderer;
 use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
 use crate::ui::effects::{
@@ -69,14 +70,15 @@ use crate::ui::layout::frame::{
     FrameHit, FrameInput, FrameLayout, Tab, frame_colors, hit_test_frame, layout_frame,
 };
 use crate::ui::overview::{
-    OverviewHoverSig, layout_overview_tab, snapshot_to_beams, snapshot_to_events, snapshot_to_flow,
-    snapshot_to_status,
+    OverviewHoverSig, layout_overview_tab, snapshot_to_beams_lang, snapshot_to_events_lang,
+    snapshot_to_flow_lang, snapshot_to_status,
 };
 use crate::ui::shapes::{Point, Shape};
 use crate::ui::tabs::connections::{
     CONN_TABLE_ROW_H, ConnectionsFilterState, ConnectionsHit, ConnectionsLayout,
     ConnectionsLayoutInput, DirectionFilter, count_verdicts, filter_connection_indices,
-    format_connection_details, hit_test_connections, layout_connections_tab, table_scroll_from_y,
+    format_connection_details_lang, hit_test_connections, layout_connections_tab,
+    table_scroll_from_y,
 };
 use crate::ui::tabs::log::{
     LogHit, LogLayout, LogLayoutInput, LogTabState, export_logs_to_csv, export_logs_to_jsonl,
@@ -158,12 +160,14 @@ pub fn build_dashboard_scene(
     input: &DashboardSceneInput<'_>,
     size_dip: (f32, f32),
 ) -> DashboardScene {
+    let lang = input.settings.language;
     let status = snapshot_to_status(input.snapshot, input.disconnected);
     let frame = layout_frame(
         &FrameInput {
             active_tab: input.active_tab,
             dark_theme: input.dark_theme,
             effects: input.effects,
+            lang,
             paused: input.paused,
             status,
             hover: input.hover,
@@ -193,6 +197,7 @@ pub fn build_dashboard_scene(
                 input.hover,
                 input.dark_theme,
                 input.effects,
+                lang,
             );
             overview_hover = ov.hover_sig;
             has_strand_hover = ov.beams_layout.hovered_strand.is_some();
@@ -231,6 +236,7 @@ pub fn build_dashboard_scene(
                     selected: selected_for_panel,
                     dark_theme: input.dark_theme,
                     effects: input.effects,
+                    lang,
                     hover: input.hover,
                     detail_scroll: input.conn_detail_scroll,
                     draw_search_text: input.draw_offscreen_table,
@@ -253,6 +259,7 @@ pub fn build_dashboard_scene(
                     state: input.procs_state,
                     dark_theme: input.dark_theme,
                     effects: input.effects,
+                    lang,
                     hover: input.hover,
                     draw_search_text: input.draw_offscreen_table,
                 },
@@ -274,6 +281,7 @@ pub fn build_dashboard_scene(
                     today: input.today,
                     dark_theme: input.dark_theme,
                     effects: input.effects,
+                    lang,
                     hover: input.hover,
                     draw_search_text: input.draw_offscreen_table,
                 },
@@ -802,7 +810,7 @@ unsafe extern "system" fn wnd_proc(
                         state.selected_conn_key = Some(conn.key.clone());
                         state.conn_detail_scroll = 0.0;
                         request_repaint(hwnd);
-                        unsafe { show_row_context_menu(hwnd) };
+                        unsafe { show_row_context_menu(hwnd, state.settings.language) };
                     }
                 }
             }
@@ -1135,6 +1143,7 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                     Some(pt),
                     state.is_dark(),
                     state.effects_mode,
+                    state.settings.language,
                 );
                 if ov.hover_sig != state.last_overview_hover
                     || ov.beams_layout.hovered_strand.is_some()
@@ -1361,7 +1370,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 }
                 ConnectionsHit::CopyDetails => {
                     if let Some((_, c)) = state.selected_connection() {
-                        let text = format_connection_details(c);
+                        let text = format_connection_details_lang(c, state.settings.language);
                         let _ = win_actions::copy_text_to_clipboard(hwnd, &text);
                     }
                 }
@@ -1504,12 +1513,13 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                         })
                         .unwrap_or_default();
                     if !refs.is_empty() {
+                        let lang = state.settings.language;
                         if let Some(path) = win_actions::save_file_dialog(
                             hwnd,
-                            "Export Log as CSV",
+                            t(lang, StrKey::ExportCsvDialogTitle),
                             "netwatch-log.csv",
                             "csv",
-                            "CSV Files (*.csv)",
+                            t(lang, StrKey::ExportCsvFilter),
                             "*.csv",
                         ) {
                             let csv = export_logs_to_csv(&refs);
@@ -1529,12 +1539,13 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                         })
                         .unwrap_or_default();
                     if !refs.is_empty() {
+                        let lang = state.settings.language;
                         if let Some(path) = win_actions::save_file_dialog(
                             hwnd,
-                            "Export Log as JSONL",
+                            t(lang, StrKey::ExportJsonlDialogTitle),
                             "netwatch-log.jsonl",
                             "jsonl",
-                            "JSON Lines (*.jsonl)",
+                            t(lang, StrKey::ExportJsonlFilter),
                             "*.jsonl",
                         ) {
                             let jsonl = export_logs_to_jsonl(&refs);
@@ -1603,6 +1614,8 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
         SettingsHit::Language(lang) => {
             if state.settings.language != lang {
                 state.settings.language = lang;
+                rebuild_overview_data(state);
+                sync_native_controls_geometry(hwnd, state);
                 push_settings_to_core(hwnd, state);
                 request_repaint(hwnd);
             }
@@ -1730,11 +1743,11 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
             let _ = win_actions::open_folder(&dir);
         }
         SettingsHit::ResetLearnedState => {
+            let lang = state.settings.language;
             let ok = win_actions::confirm_warning(
                 hwnd,
-                "NetWatch — Reset learned state",
-                "Reset all learned destinations, seen processes, and beaconing history?\n\n\
-                 Connections will be treated as new again until re-learned.",
+                t(lang, StrKey::ResetLearnedDialogTitle),
+                t(lang, StrKey::ResetLearnedDialogBody),
             );
             if ok {
                 send_command(hwnd, state, UiToCore::ResetLearnedState);
@@ -1930,12 +1943,18 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
     let mut need_repaint = false;
 
     if let Some(cfg) = updated_settings {
+        let prev_lang = state.settings.language;
         let new_mode = match cfg.theme {
             ThemeSetting::Light => ThemeMode::Light,
             ThemeSetting::Dark => ThemeMode::Dark,
             ThemeSetting::System => ThemeMode::System,
         };
         state.settings = cfg;
+        if state.settings.language != prev_lang {
+            rebuild_overview_data(state);
+            sync_native_controls_geometry(hwnd, state);
+            need_repaint = true;
+        }
         if state.recompute_effects() {
             need_repaint = true;
         }
@@ -1958,9 +1977,7 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
     }
 
     if received_snapshot {
-        state.flow_data = snapshot_to_flow(&state.last_snapshot);
-        state.beams_data = snapshot_to_beams(&state.last_snapshot);
-        state.events_data = snapshot_to_events(&state.last_snapshot);
+        rebuild_overview_data(state);
         rebuild_filtered_connections(state);
         need_repaint = true;
     }
@@ -1983,11 +2000,19 @@ fn send_command(hwnd: HWND, state: &mut WindowState, cmd: UiToCore) {
     }
 }
 
+fn rebuild_overview_data(state: &mut WindowState) {
+    let lang = state.settings.language;
+    state.flow_data = snapshot_to_flow_lang(&state.last_snapshot, lang);
+    state.beams_data = snapshot_to_beams_lang(&state.last_snapshot, lang);
+    state.events_data = snapshot_to_events_lang(&state.last_snapshot, lang);
+}
+
 fn mark_disconnected(hwnd: HWND, state: &mut WindowState) {
     state.disconnected = true;
+    let title = HSTRING::from(t(state.settings.language, StrKey::WindowTitleDisconnected));
     unsafe {
         let _ = KillTimer(Some(hwnd), IDT_IPC_POLL);
-        let _ = SetWindowTextW(hwnd, w!("NetWatch — Disconnected from NetWatch core"));
+        let _ = SetWindowTextW(hwnd, PCWSTR(title.as_ptr()));
     }
     request_repaint(hwnd);
 }
@@ -2013,13 +2038,16 @@ unsafe fn init_search_edit(hwnd: HWND, state: &mut WindowState) {
     .unwrap_or_default();
 
     if !state.hwnd_search.0.is_null() {
-        let cue = w!("Search process, path, IP, domain, port…");
+        let cue = HSTRING::from(t(
+            state.settings.language,
+            StrKey::SearchConnectionsPlaceholder,
+        ));
         unsafe {
             SendMessageW(
                 state.hwnd_search,
                 EM_SETCUEBANNER,
                 Some(WPARAM(1)),
-                Some(LPARAM(cue.0 as isize)),
+                Some(LPARAM(cue.as_ptr() as isize)),
             );
         }
     }
@@ -2034,19 +2062,20 @@ fn read_edit_text(hwnd_edit: HWND) -> String {
     String::from_utf16_lossy(&buf[..len.min(buf.len())])
 }
 
-fn set_search_edit_text_and_cue(state: &mut WindowState, text: &str, cue: PCWSTR) {
+fn set_search_edit_text_and_cue(state: &mut WindowState, text: &str, cue: &str) {
     if state.hwnd_search.0.is_null() {
         return;
     }
     state.updating_search_text = true;
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let cue_h = HSTRING::from(cue);
     unsafe {
         let _ = SetWindowTextW(state.hwnd_search, PCWSTR(wide.as_ptr()));
         SendMessageW(
             state.hwnd_search,
             EM_SETCUEBANNER,
             Some(WPARAM(1)),
-            Some(LPARAM(cue.0 as isize)),
+            Some(LPARAM(cue_h.as_ptr() as isize)),
         );
     }
     state.updating_search_text = false;
@@ -2057,11 +2086,13 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
     if state.hwnd_search.0.is_null() {
         return;
     }
+    let lang = state.settings.language;
     let frame = layout_frame(
         &FrameInput {
             active_tab: state.active_tab,
             dark_theme: state.is_dark(),
             effects: state.effects_mode,
+            lang,
             paused: state.paused,
             status: snapshot_to_status(&state.last_snapshot, state.disconnected),
             hover: None,
@@ -2081,6 +2112,7 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
                     selected: None,
                     dark_theme: state.is_dark(),
                     effects: state.effects_mode,
+                    lang,
                     hover: None,
                     detail_scroll: 0.0,
                     draw_search_text: false,
@@ -2094,7 +2126,7 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
             set_search_edit_text_and_cue(
                 state,
                 &query,
-                w!("Search process, path, IP, domain, port…"),
+                t(lang, StrKey::SearchConnectionsPlaceholder),
             );
             unsafe {
                 let _ = MoveWindow(
@@ -2116,6 +2148,7 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
                     state: &state.procs_state,
                     dark_theme: state.is_dark(),
                     effects: state.effects_mode,
+                    lang,
                     hover: None,
                     draw_search_text: false,
                 },
@@ -2125,7 +2158,11 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
             );
             let sr = layout.search_rect;
             let query = state.procs_state.query.clone();
-            set_search_edit_text_and_cue(state, &query, w!("Filter processes…"));
+            set_search_edit_text_and_cue(
+                state,
+                &query,
+                t(lang, StrKey::SearchProcessesPlaceholder),
+            );
             unsafe {
                 let _ = MoveWindow(
                     state.hwnd_search,
@@ -2146,6 +2183,7 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
                     today: Local::now().date_naive(),
                     dark_theme: state.is_dark(),
                     effects: state.effects_mode,
+                    lang,
                     hover: None,
                     draw_search_text: false,
                 },
@@ -2155,7 +2193,7 @@ fn sync_native_controls_geometry(_hwnd: HWND, state: &mut WindowState) {
             );
             let sr = layout.search_rect;
             let query = state.log_state.query.clone();
-            set_search_edit_text_and_cue(state, &query, w!("Search log…"));
+            set_search_edit_text_and_cue(state, &query, t(lang, StrKey::SearchLogPlaceholder));
             unsafe {
                 let _ = MoveWindow(
                     state.hwnd_search,
@@ -2256,22 +2294,24 @@ fn rebuild_filtered_connections(state: &mut WindowState) {
     state.conn_table_scroll = state.conn_table_scroll.clamp(0.0, max_h);
 }
 
-unsafe fn show_row_context_menu(hwnd: HWND) {
+unsafe fn show_row_context_menu(hwnd: HWND, lang: LanguageSetting) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
+        let trust_proc = HSTRING::from(t(lang, StrKey::CtxTrustProcess));
+        let trust_dest = HSTRING::from(t(lang, StrKey::CtxTrustDestination));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             IDM_CTX_TRUST_PROC,
-            w!("Trust this process (path + signer)"),
+            PCWSTR(trust_proc.as_ptr()),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             IDM_CTX_TRUST_DEST,
-            w!("Trust this destination"),
+            PCWSTR(trust_dest.as_ptr()),
         );
 
         let mut pt = POINT::default();

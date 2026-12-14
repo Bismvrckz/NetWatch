@@ -15,15 +15,17 @@
 //!     **"Why flagged"** weighted score bars, and action buttons.
 //! - Footer: `"N rows"` kept comfortably inside `content_rect` so it is never clipped.
 
+use crate::config::LanguageSetting;
 use crate::ipc::protocol::ConnectionDto;
 use crate::model::{ConnSource, Direction, Proto, Verdict};
+use crate::strings::{Reason, StrKey, t, tf1, tf2};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, Point, Rect, Shape, TextAlign,
 };
 use crate::ui::tabs::{
-    approx_text_w, char_width_dip, derive_process_tags, fmt_bytes_short, fmt_unix_hms,
+    approx_text_w, char_width_dip, derive_process_tags_lang, fmt_bytes_short, fmt_unix_hms,
     measure_text_w, push_button, push_chip, push_kv_row, push_scrollbar, push_search_box_frame,
     push_section_header, push_segmented_control, push_tag_pill, push_tracked_text,
     push_verdict_pill, truncate_text, truncate_text_to_width,
@@ -42,7 +44,7 @@ const CELL_RIGHT_GAP: f32 = 14.0;
 /// Column specification used by [`solve_connection_column_widths`].
 #[derive(Debug, Clone, Copy)]
 struct ColSpec {
-    title: &'static str,
+    title_key: StrKey,
     min_w: f32,
     /// `0.0` means fixed-width column; `> 0.0` shares remaining horizontal space proportionally.
     flex_weight: f32,
@@ -54,67 +56,67 @@ struct ColSpec {
 /// The 11 Connections table columns (Local and Service dropped; Service shown inline as ` · svc`).
 const COL_SPECS: [ColSpec; CONN_COL_COUNT] = [
     ColSpec {
-        title: "TIME",
+        title_key: StrKey::ColTime,
         min_w: 58.0,
         flex_weight: 0.0,
         max_w: None,
     },
     ColSpec {
-        title: "VERDICT",
+        title_key: StrKey::ColVerdict,
         min_w: 68.0,
         flex_weight: 0.0,
         max_w: None,
     },
     ColSpec {
-        title: "DIR",
+        title_key: StrKey::ColDir,
         min_w: 34.0,
         flex_weight: 0.0,
         max_w: None,
     },
     ColSpec {
-        title: "PROTO",
+        title_key: StrKey::ColProto,
         min_w: 50.0,
         flex_weight: 0.0,
         max_w: None,
     },
     ColSpec {
-        title: "PROCESS (PID)",
+        title_key: StrKey::ColProcessPid,
         min_w: 124.0,
         flex_weight: 1.35,
         max_w: None,
     },
     ColSpec {
-        title: "REMOTE",
+        title_key: StrKey::ColRemote,
         min_w: 92.0,
         flex_weight: 0.85,
         max_w: Some(152.0),
     },
     ColSpec {
-        title: "DOMAIN",
+        title_key: StrKey::ColDomain,
         min_w: 98.0,
         flex_weight: 1.15,
         max_w: None,
     },
     ColSpec {
-        title: "PORT",
+        title_key: StrKey::ColPort,
         min_w: 46.0,
         flex_weight: 0.0,
         max_w: None,
     },
     ColSpec {
-        title: "SENT / RECV",
+        title_key: StrKey::ColSentRecv,
         min_w: 116.0,
         flex_weight: 0.0,
         max_w: None,
     },
     ColSpec {
-        title: "PATH",
+        title_key: StrKey::ColPath,
         min_w: 110.0,
         flex_weight: 1.25,
         max_w: None,
     },
     ColSpec {
-        title: "REASON",
+        title_key: StrKey::ColReason,
         min_w: 120.0,
         flex_weight: 1.95,
         max_w: None,
@@ -289,13 +291,17 @@ impl VerdictFilter {
     ];
 
     pub const fn label(self) -> &'static str {
+        self.label_lang(LanguageSetting::En)
+    }
+
+    pub const fn label_lang(self, lang: LanguageSetting) -> &'static str {
         match self {
-            VerdictFilter::All => "All",
-            VerdictFilter::Suspicious => "Sus",
-            VerdictFilter::Unusual => "Unusual",
-            VerdictFilter::New => "New",
-            VerdictFilter::App => "App",
-            VerdictFilter::Windows => "Windows",
+            VerdictFilter::All => t(lang, StrKey::ChipAll),
+            VerdictFilter::Suspicious => t(lang, StrKey::ChipSus),
+            VerdictFilter::Unusual => t(lang, StrKey::ChipUnusual),
+            VerdictFilter::New => t(lang, StrKey::ChipNew),
+            VerdictFilter::App => t(lang, StrKey::ChipApp),
+            VerdictFilter::Windows => t(lang, StrKey::ChipWindows),
         }
     }
 }
@@ -364,6 +370,7 @@ pub struct ConnectionsLayoutInput<'a> {
     pub selected: Option<&'a ConnectionDto>,
     pub dark_theme: bool,
     pub effects: EffectsMode,
+    pub lang: LanguageSetting,
     pub hover: Option<Point>,
     pub detail_scroll: f32,
     /// When `true` (offscreen PNG export), renders the search box placeholder/query text with D2D.
@@ -538,17 +545,27 @@ fn connection_matches_query(c: &ConnectionDto, q_lower: &str) -> bool {
     {
         return true;
     }
-    c.reasons
-        .iter()
-        .any(|(r, _)| r.to_ascii_lowercase().contains(q_lower))
+    c.reasons.iter().any(|(r, _)| {
+        r.format(LanguageSetting::En)
+            .to_ascii_lowercase()
+            .contains(q_lower)
+            || r.format(LanguageSetting::Id)
+                .to_ascii_lowercase()
+                .contains(q_lower)
+    })
 }
 
 /// Format a human-readable data-source label matching the mockup (`ETW + DNS`, `ETW`, `Snapshot`).
 pub fn format_data_source(conn: &ConnectionDto) -> String {
+    format_data_source_lang(conn, LanguageSetting::En)
+}
+
+/// Localized variant of [`format_data_source`].
+pub fn format_data_source_lang(conn: &ConnectionDto, lang: LanguageSetting) -> String {
     let base = match conn.source {
         ConnSource::Etw => "ETW",
-        ConnSource::SnapshotInitial => "Snapshot",
-        ConnSource::SnapshotOnly => "Snapshot only",
+        ConnSource::SnapshotInitial => t(lang, StrKey::SourceSnapshot),
+        ConnSource::SnapshotOnly => t(lang, StrKey::SourceSnapshotOnly),
     };
     if conn.domain.as_deref().is_some_and(|d| !d.is_empty()) && conn.source == ConnSource::Etw {
         format!("{base} + DNS")
@@ -566,68 +583,102 @@ pub fn last_seen_unix_ms(conn: &ConnectionDto) -> u64 {
     conn.first_seen_unix_ms.saturating_add(delta)
 }
 
-/// Build plain-text connection details for the `"Copy details"` button.
+/// Build plain-text connection details for the `"Copy details"` button (English).
 pub fn format_connection_details(conn: &ConnectionDto) -> String {
+    format_connection_details_lang(conn, LanguageSetting::En)
+}
+
+/// Localized plain-text connection details for the `"Copy details"` button.
+pub fn format_connection_details_lang(conn: &ConnectionDto, lang: LanguageSetting) -> String {
     let mut out = String::with_capacity(384);
     let verdict = if conn.verdict == Verdict::App && conn.is_new_destination {
         "NEW".to_string()
     } else {
         conn.verdict.to_string()
     };
-    out.push_str(&format!("Process: {} (PID {})\n", conn.process_name, conn.key.pid));
+    out.push_str(&format!(
+        "{}: {} ({} {})\n",
+        t(lang, StrKey::LogProcessLabel),
+        conn.process_name,
+        t(lang, StrKey::DetailPid),
+        conn.key.pid
+    ));
     if let Some(path) = &conn.process_path {
-        out.push_str(&format!("Path: {path}\n"));
+        out.push_str(&format!("{}: {path}\n", t(lang, StrKey::DetailFileLocation)));
     }
     if let Some(svc) = &conn.service_name {
-        out.push_str(&format!("Service: {svc}\n"));
+        out.push_str(&format!("{}: {svc}\n", t(lang, StrKey::DetailService)));
     }
     if let Some(parent) = &conn.parent_name {
-        out.push_str(&format!("Parent: {parent}\n"));
+        out.push_str(&format!("{}: {parent}\n", t(lang, StrKey::DetailParent)));
     }
     let signer = if conn.signer.is_empty() || conn.signer == "-" {
-        "none"
+        t(lang, StrKey::DetailNone)
     } else {
         conn.signer.as_str()
     };
-    out.push_str(&format!("Signer: {signer}\n"));
+    out.push_str(&format!("{}: {signer}\n", t(lang, StrKey::DetailSigner)));
     out.push_str(&format!(
-        "Verdict: {} (score {})\n",
-        verdict, conn.score
+        "{}: {} ({} {})\n",
+        t(lang, StrKey::VerdictHeading),
+        verdict,
+        t(lang, StrKey::LogScoreLabel).to_ascii_lowercase(),
+        conn.score
     ));
     out.push_str(&format!(
-        "Direction / Proto: {} {}\n",
-        conn.direction, conn.key.proto
+        "{}: {} {}\n",
+        t(lang, StrKey::DetailProtocol),
+        conn.direction,
+        conn.key.proto
     ));
     out.push_str(&format!(
-        "Local: {}:{}\n",
-        conn.key.local_addr, conn.key.local_port
+        "{}: {}:{}\n",
+        t(lang, StrKey::DetailLocal),
+        conn.key.local_addr,
+        conn.key.local_port
     ));
     if conn.key.remote_port > 0 {
         out.push_str(&format!(
-            "Remote: {}:{}\n",
-            conn.key.remote_addr, conn.key.remote_port
+            "{}: {}:{}\n",
+            t(lang, StrKey::DetailRemote),
+            conn.key.remote_addr,
+            conn.key.remote_port
         ));
     } else {
-        out.push_str(&format!("Remote: {}\n", conn.key.remote_addr));
+        out.push_str(&format!(
+            "{}: {}\n",
+            t(lang, StrKey::DetailRemote),
+            conn.key.remote_addr
+        ));
     }
     if let Some(dom) = conn.domain.as_deref().filter(|d| !d.is_empty()) {
-        out.push_str(&format!("Domain: {dom}\n"));
+        out.push_str(&format!("{}: {dom}\n", t(lang, StrKey::DetailDomain)));
     }
     out.push_str(&format!(
-        "Bytes: {} sent / {} received\n",
-        fmt_bytes_short(conn.bytes_sent),
-        fmt_bytes_short(conn.bytes_recv)
+        "{}: {}\n",
+        t(lang, StrKey::DetailSentRecv),
+        tf2(
+            lang,
+            StrKey::CopyBytesFmt,
+            fmt_bytes_short(conn.bytes_sent),
+            fmt_bytes_short(conn.bytes_recv)
+        )
     ));
     out.push_str(&format!(
-        "First / Last seen: {} / {}\n",
+        "{}: {} / {}\n",
+        t(lang, StrKey::DetailFirstLastSeen),
         fmt_unix_hms(conn.first_seen_unix_ms),
         fmt_unix_hms(last_seen_unix_ms(conn))
     ));
-    out.push_str(&format!("Source: {}\n", format_data_source(conn)));
+    out.push_str(&format!(
+        "{}: {}\n",
+        t(lang, StrKey::DetailSeenBy),
+        format_data_source_lang(conn, lang)
+    ));
     if !conn.reasons.is_empty() {
-        out.push_str("Why flagged:\n");
+        out.push_str(&format!("{}\n", t(lang, StrKey::CopyWhyFlagged)));
         for (reason, weight) in &conn.reasons {
-            out.push_str(&format!("  - {reason} (+{weight})\n"));
+            out.push_str(&format!("  - {} (+{weight})\n", reason.format(lang)));
         }
     }
     out
@@ -641,6 +692,7 @@ pub fn layout_connections_tab(
     eye_rect: Rect,
     window_size: (f32, f32),
 ) -> ConnectionsLayout {
+    let lang = input.lang;
     let c = frame_colors(input.dark_theme);
     let toolbar_h = 32.0;
     let toolbar_gap = 12.0;
@@ -679,10 +731,10 @@ pub fn layout_connections_tab(
     // Verdict chips
     let mut chip_rects = Vec::with_capacity(6);
     for (idx, &vf) in VerdictFilter::ALL_CHIPS.iter().enumerate() {
-        let label = vf.label();
+        let label = vf.label_lang(lang);
         let cnt_str = input.counts[idx].to_string();
         let w = (approx_text_w(label, 11.0) + approx_text_w(&cnt_str, 11.0) + 30.0)
-            .clamp(56.0, 120.0);
+            .clamp(56.0, 128.0);
         let r = Rect::new(x, ty, w, toolbar_h);
         chip_rects.push((vf, idx, r));
         hit_targets.push((ConnectionsHit::Filter(vf), r));
@@ -691,7 +743,11 @@ pub fn layout_connections_tab(
 
     x += 4.0;
     // Live / History segmented control
-    let mode_seg_widths = [44.0_f32, 56.0];
+    let mode_labels = [t(lang, StrKey::ModeLive), t(lang, StrKey::ModeHistory)];
+    let mode_seg_widths = [
+        (approx_text_w(mode_labels[0], 11.0) + 18.0).max(44.0),
+        (approx_text_w(mode_labels[1], 11.0) + 18.0).max(56.0),
+    ];
     let mode_outer = Rect::new(x, ty, mode_seg_widths.iter().sum::<f32>() + 6.0, toolbar_h);
     let mode_seg_r0 = Rect::new(mode_outer.x + 3.0, ty + 3.0, mode_seg_widths[0], toolbar_h - 6.0);
     let mode_seg_r1 = Rect::new(
@@ -705,7 +761,16 @@ pub fn layout_connections_tab(
     x += mode_outer.w + 8.0;
 
     // All / In / Out segmented control
-    let dir_seg_widths = [34.0_f32, 30.0, 38.0];
+    let dir_labels = [
+        t(lang, StrKey::DirAll),
+        t(lang, StrKey::DirIn),
+        t(lang, StrKey::DirOut),
+    ];
+    let dir_seg_widths = [
+        (approx_text_w(dir_labels[0], 11.0) + 16.0).max(34.0),
+        (approx_text_w(dir_labels[1], 11.0) + 16.0).max(30.0),
+        (approx_text_w(dir_labels[2], 11.0) + 16.0).max(38.0),
+    ];
     let dir_outer = Rect::new(x, ty, dir_seg_widths.iter().sum::<f32>() + 6.0, toolbar_h);
     let dir_r0 = Rect::new(dir_outer.x + 3.0, ty + 3.0, dir_seg_widths[0], toolbar_h - 6.0);
     let dir_r1 = Rect::new(dir_r0.x + dir_r0.w, ty + 3.0, dir_seg_widths[1], toolbar_h - 6.0);
@@ -716,7 +781,8 @@ pub fn layout_connections_tab(
     x += dir_outer.w + 8.0;
 
     // Right-anchored "Hide loopback" chip; search box fills the space in between.
-    let loop_w = 104.0;
+    let hide_loop_label = t(lang, StrKey::HideLoopback);
+    let loop_w = (approx_text_w(hide_loop_label, 11.0) + 24.0).max(104.0);
     let loop_rect = Rect::new(
         (content_rect.x + content_rect.w - loop_w).max(x + 80.0),
         ty,
@@ -745,7 +811,7 @@ pub fn layout_connections_tab(
         push_chip(
             &mut shapes,
             r,
-            vf.label(),
+            vf.label_lang(lang),
             None,
             Some((input.counts[idx], count_col)),
             input.filter.verdict == vf,
@@ -762,7 +828,7 @@ pub fn layout_connections_tab(
     push_segmented_control(
         &mut shapes,
         mode_outer,
-        &["Live", "History"],
+        &mode_labels,
         &mode_seg_widths,
         usize::from(input.filter.history_mode),
         mode_hovered,
@@ -783,7 +849,7 @@ pub fn layout_connections_tab(
     push_segmented_control(
         &mut shapes,
         dir_outer,
-        &["All", "In", "Out"],
+        &dir_labels,
         &dir_seg_widths,
         dir_active,
         dir_hovered,
@@ -794,7 +860,7 @@ pub fn layout_connections_tab(
         &mut shapes,
         search_rect,
         &input.filter.query,
-        "Search process, path, IP, domain, port…",
+        t(lang, StrKey::SearchConnectionsPlaceholder),
         input.draw_search_text,
         input.dark_theme,
         &c,
@@ -803,7 +869,7 @@ pub fn layout_connections_tab(
     push_chip(
         &mut shapes,
         loop_rect,
-        "Hide loopback",
+        hide_loop_label,
         None,
         None,
         input.filter.hide_loopback,
@@ -845,6 +911,7 @@ pub fn layout_connections_tab(
         input.table_scroll,
         input.hover,
         input.dark_theme,
+        lang,
         &c,
     );
 
@@ -859,6 +926,7 @@ pub fn layout_connections_tab(
         input.detail_scroll,
         input.hover,
         input.dark_theme,
+        lang,
         &c,
     );
 
@@ -877,7 +945,11 @@ pub fn layout_connections_tab(
         color: c.text,
         align: TextAlign::Left,
     });
-    let suffix = if total_rows == 1 { "row" } else { "rows" };
+    let suffix = if total_rows == 1 {
+        t(lang, StrKey::RowSingular)
+    } else {
+        t(lang, StrKey::RowPlural)
+    };
     shapes.push(Shape::Text {
         pos: Point::new(
             content_rect.x + 6.0 + measure_text_w(&count_str, 11.0, FontWeight::SemiBold),
@@ -932,6 +1004,7 @@ fn push_connections_table(
     scroll_y: f32,
     hover: Option<Point>,
     dark_theme: bool,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> TableBuildResult {
     // Inset by 1 px so the glass panel's crisp 1 px rounded rim stays intact.
@@ -1009,7 +1082,7 @@ fn push_connections_table(
                 shapes,
                 cx,
                 header_baseline,
-                spec.title,
+                t(lang, spec.title_key),
                 10.0,
                 FontWeight::Normal,
                 c.muted,
@@ -1030,7 +1103,7 @@ fn push_connections_table(
     if rows.is_empty() {
         shapes.push(Shape::Text {
             pos: Point::new(body_rect.x + body_rect.w * 0.5, body_rect.y + 42.0),
-            text: "No connections match the active filters.".to_string(),
+            text: t(lang, StrKey::ConnTableEmpty).to_string(),
             size: 11.5,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -1349,7 +1422,7 @@ fn push_connections_table(
             let reason_str = conn
                 .reasons
                 .iter()
-                .map(|(r, _)| r.as_str())
+                .map(|(r, _)| r.format(lang))
                 .collect::<Vec<_>>()
                 .join(" · ");
             shapes.push(Shape::Text {
@@ -1403,6 +1476,7 @@ fn push_detail_panel(
     scroll_y: f32,
     hover: Option<Point>,
     dark_theme: bool,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> f32 {
     let pad_x = 18.0;
@@ -1415,10 +1489,10 @@ fn push_detail_panel(
     });
 
     let Some(conn) = selected else {
-        push_section_header(shapes, inner_x, panel.y + 26.0, "Connection", c);
+        push_section_header(shapes, inner_x, panel.y + 26.0, t(lang, StrKey::ConnDetailTitle), c);
         shapes.push(Shape::Text {
             pos: Point::new(panel.x + panel.w * 0.5, panel.y + panel.h * 0.45),
-            text: "Select a connection to inspect details".to_string(),
+            text: t(lang, StrKey::ConnDetailEmpty).to_string(),
             size: 11.5,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -1433,10 +1507,10 @@ fn push_detail_panel(
 
     // Section title matching mockup line 542
     let title = match conn.verdict {
-        Verdict::Suspicious => "Suspicious connection",
-        Verdict::Unusual => "Unusual connection",
-        _ if conn.is_new_destination => "New destination",
-        _ => "Connection",
+        Verdict::Suspicious => t(lang, StrKey::BeamTitleSus),
+        Verdict::Unusual => t(lang, StrKey::BeamTitleUnusual),
+        _ if conn.is_new_destination => t(lang, StrKey::BeamTitleNew),
+        _ => t(lang, StrKey::ConnDetailTitle),
     };
     push_section_header(shapes, inner_x, y + 8.0, title, c);
     y += 18.0;
@@ -1457,7 +1531,7 @@ fn push_detail_panel(
         .process_path
         .as_deref()
         .filter(|p| !p.is_empty())
-        .unwrap_or("Path unavailable");
+        .unwrap_or_else(|| t(lang, StrKey::PathUnavailable));
     let max_path_chars = (inner_w / 5.8).max(16.0) as usize;
     for line in wrap_two_lines(path_str, max_path_chars) {
         shapes.push(Shape::Text {
@@ -1472,12 +1546,13 @@ fn push_detail_panel(
     }
 
     // Tags row (unsigned / LOLBin / new / system)
-    let tags = derive_process_tags(
+    let tags = derive_process_tags_lang(
         &conn.process_name,
         conn.process_path.as_deref(),
         &conn.signer,
         conn.is_new_destination,
         false,
+        lang,
     );
     if !tags.is_empty() {
         y += 6.0;
@@ -1496,9 +1571,9 @@ fn push_detail_panel(
 
     // Key-value metadata rows
     let remote_label = if conn.direction == Direction::Inbound {
-        "From"
+        t(lang, StrKey::DetailFrom)
     } else {
-        "Remote"
+        t(lang, StrKey::DetailRemote)
     };
     let remote_val = if conn.key.remote_port > 0 {
         format!("{}:{}", conn.key.remote_addr, conn.key.remote_port)
@@ -1508,7 +1583,7 @@ fn push_detail_panel(
     y = push_kv_row(shapes, inner_x, y, inner_w, remote_label, &remote_val, c.text, c);
 
     if let Some(dom) = conn.domain.as_deref().filter(|d| !d.is_empty()) {
-        y = push_kv_row(shapes, inner_x, y, inner_w, "Domain", dom, c.text, c);
+        y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailDomain), dom, c.text, c);
     }
 
     let local_val = if conn.key.local_port > 0 {
@@ -1516,16 +1591,16 @@ fn push_detail_panel(
     } else {
         conn.key.local_addr.to_string()
     };
-    y = push_kv_row(shapes, inner_x, y, inner_w, "Local", &local_val, c.text, c);
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailLocal), &local_val, c.text, c);
 
     let proto_val = format!("{} · {}", conn.key.proto, conn.direction);
-    y = push_kv_row(shapes, inner_x, y, inner_w, "Protocol", &proto_val, c.text, c);
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailProtocol), &proto_val, c.text, c);
 
     let pid_val = match conn.service_name.as_deref().filter(|s| !s.is_empty()) {
         Some(svc) => format!("{} · {}", conn.key.pid, svc),
         None => conn.key.pid.to_string(),
     };
-    y = push_kv_row(shapes, inner_x, y, inner_w, "PID", &pid_val, c.text, c);
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailPid), &pid_val, c.text, c);
 
     let has_signer = !conn.signer.is_empty() && conn.signer != "-";
     y = push_kv_row(
@@ -1533,8 +1608,8 @@ fn push_detail_panel(
         inner_x,
         y,
         inner_w,
-        "Signer",
-        if has_signer { &conn.signer } else { "none" },
+        t(lang, StrKey::DetailSigner),
+        if has_signer { &conn.signer } else { t(lang, StrKey::DetailNone) },
         if has_signer { c.text } else { c.red },
         c,
     );
@@ -1544,30 +1619,30 @@ fn push_detail_panel(
         .as_deref()
         .filter(|p| !p.is_empty())
         .unwrap_or("—");
-    y = push_kv_row(shapes, inner_x, y, inner_w, "Parent", parent_val, c.text, c);
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailParent), parent_val, c.text, c);
 
     let bytes_val = format!(
         "{} / {}",
         fmt_bytes_short(conn.bytes_sent),
         fmt_bytes_short(conn.bytes_recv)
     );
-    y = push_kv_row(shapes, inner_x, y, inner_w, "Sent / received", &bytes_val, c.text, c);
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailSentRecv), &bytes_val, c.text, c);
 
     let seen_times = format!(
         "{} · {}",
         fmt_unix_hms(conn.first_seen_unix_ms),
         fmt_unix_hms(last_seen_unix_ms(conn))
     );
-    y = push_kv_row(shapes, inner_x, y, inner_w, "First / last seen", &seen_times, c.text, c);
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailFirstLastSeen), &seen_times, c.text, c);
 
-    let src_val = format_data_source(conn);
-    y = push_kv_row(shapes, inner_x, y, inner_w, "Seen by", &src_val, c.text, c);
+    let src_val = format_data_source_lang(conn, lang);
+    y = push_kv_row(shapes, inner_x, y, inner_w, t(lang, StrKey::DetailSeenBy), &src_val, c.text, c);
 
     // ------------------------------------------------------------------------
     // "Why flagged · score N" section with weighted gradient bars
     // ------------------------------------------------------------------------
     y += 16.0;
-    let weighted_reasons: Vec<&(String, i32)> = conn
+    let weighted_reasons: Vec<&(Reason, i32)> = conn
         .reasons
         .iter()
         .filter(|(_, w)| *w != 0)
@@ -1577,7 +1652,7 @@ fn push_detail_panel(
             shapes,
             inner_x,
             y + 8.0,
-            &format!("Why flagged · score {}", conn.score),
+            &tf1(lang, StrKey::WhyFlaggedScore, conn.score),
             c,
         );
         y += 16.0;
@@ -1589,9 +1664,10 @@ fn push_detail_panel(
 
         for (reason, weight) in weighted_reasons {
             let row_y = y + 13.0;
+            let reason_text = reason.format(lang);
             shapes.push(Shape::Text {
                 pos: Point::new(inner_x, row_y),
-                text: truncate_text_to_width(reason, label_w, 10.5, FontWeight::Normal),
+                text: truncate_text_to_width(&reason_text, label_w, 10.5, FontWeight::Normal),
                 size: 10.5,
                 weight: FontWeight::Normal,
                 color: if dark_theme {
@@ -1657,12 +1733,12 @@ fn push_detail_panel(
             y += 22.0;
         }
     } else {
-        push_section_header(shapes, inner_x, y + 8.0, "Verdict", c);
+        push_section_header(shapes, inner_x, y + 8.0, t(lang, StrKey::VerdictHeading), c);
         y += 18.0;
         let note = match conn.verdict {
-            Verdict::WindowsCommon => "Known Windows component, signed by Microsoft.",
-            Verdict::Local => "Loopback only, never leaves this PC.",
-            _ => "Signed application, nothing unusual.",
+            Verdict::WindowsCommon => t(lang, StrKey::VerdictNoteWindows),
+            Verdict::Local => t(lang, StrKey::VerdictNoteLocal),
+            _ => t(lang, StrKey::VerdictNoteApp),
         };
         shapes.push(Shape::Text {
             pos: Point::new(inner_x, y + 10.0),
@@ -1679,16 +1755,16 @@ fn push_detail_panel(
     // Actions buttons (wrapped flexbox-style rows)
     // ------------------------------------------------------------------------
     y += 14.0;
-    push_section_header(shapes, inner_x, y + 8.0, "Actions", c);
+    push_section_header(shapes, inner_x, y + 8.0, t(lang, StrKey::ActionsHeading), c);
     y += 16.0;
 
     let has_path = conn.process_path.as_deref().is_some_and(|p| !p.is_empty());
     let buttons: [(ConnectionsHit, &str, bool, bool); 5] = [
-        (ConnectionsHit::TrustProcess, "Trust process", true, !has_path),
-        (ConnectionsHit::TrustDestination, "Trust destination", false, false),
-        (ConnectionsHit::OpenFileLocation, "Open file location", false, !has_path),
-        (ConnectionsHit::CopyDetails, "Copy details", false, false),
-        (ConnectionsHit::ShowProcess, "Show process", false, false),
+        (ConnectionsHit::TrustProcess, t(lang, StrKey::BtnTrustProcess), true, !has_path),
+        (ConnectionsHit::TrustDestination, t(lang, StrKey::BtnTrustDestination), false, false),
+        (ConnectionsHit::OpenFileLocation, t(lang, StrKey::BtnOpenFileLocation), false, !has_path),
+        (ConnectionsHit::CopyDetails, t(lang, StrKey::BtnCopyDetails), false, false),
+        (ConnectionsHit::ShowProcess, t(lang, StrKey::BtnShowProcess), false, false),
     ];
 
     let btn_h = 28.0;
@@ -1805,7 +1881,7 @@ mod tests {
             score,
             reasons: reasons
                 .into_iter()
-                .map(|(r, w)| (r.to_string(), w))
+                .map(|(r, w)| (Reason::custom(r), w))
                 .collect(),
         }
     }
@@ -2037,6 +2113,7 @@ mod tests {
                     active_tab: Tab::Connections,
                     dark_theme: true,
                     effects: EffectsMode::Full,
+                    lang: LanguageSetting::En,
                     paused: false,
                     status: StatusBarData::default(),
                     hover: None,
@@ -2053,6 +2130,7 @@ mod tests {
                     selected: Some(&conns[0]),
                     dark_theme: true,
                     effects: EffectsMode::Full,
+                    lang: LanguageSetting::En,
                     hover: None,
                     detail_scroll: 0.0,
                     draw_search_text: true,
@@ -2089,6 +2167,7 @@ mod tests {
                 active_tab: Tab::Connections,
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,
@@ -2105,6 +2184,7 @@ mod tests {
                 selected: Some(&conns[10]),
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 hover: None,
                 detail_scroll: 0.0,
                 draw_search_text: true,

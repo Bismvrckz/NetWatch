@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::aggregator::SharedState;
-use crate::config::{SettingsConfig, ThemeSetting};
+use crate::config::{LanguageSetting, SettingsConfig, ThemeSetting};
 use crate::core_ipc::{IpcControl, WfpController};
 use crate::model::{Connection, Verdict};
 use crate::ui::theme::{self, ThemeMode};
@@ -151,7 +151,8 @@ unsafe extern "system" fn tray_wnd_proc(
         let state_ptr = cs.lpCreateParams as *mut TrayHostState;
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
         let state = unsafe { &mut *state_ptr };
-        state.tray = Some(TrayManager::new(hwnd));
+        let lang = current_lang(&state.ctx.settings);
+        state.tray = Some(TrayManager::new(hwnd, lang));
         unsafe { SetTimer(Some(hwnd), IDT_TRAY_TICK, 1000, None) };
         tick_tray_and_alerts(state);
         return LRESULT(0);
@@ -182,6 +183,7 @@ unsafe extern "system" fn tray_wnd_proc(
                 }
                 0x0205 /* WM_RBUTTONUP */ => {
                     apply_tray_menu_theme(&state.ctx.settings);
+                    let lang = current_lang(&state.ctx.settings);
                     let paused = state.ctx.paused.load(Ordering::Relaxed);
                     let wfp_active = state
                         .ctx
@@ -190,7 +192,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         .map(|w| w.is_active())
                         .unwrap_or(false);
                     if let Some(tray) = &state.tray {
-                        tray.show_context_menu(paused, wfp_active);
+                        tray.show_context_menu(paused, wfp_active, lang);
                     }
                 }
                 _ => {}
@@ -260,19 +262,19 @@ fn tick_tray_and_alerts(state: &mut TrayHostState) {
         (status, alerts)
     };
 
+    let (lang, notify_enabled) = state
+        .ctx
+        .settings
+        .read()
+        .map(|s| (s.language, s.notifications.notify_suspicious))
+        .unwrap_or((LanguageSetting::En, true));
+
     if let Some(tray) = &mut state.tray {
-        tray.update_status(status);
-        if !alerts.is_empty() {
-            let notify_enabled = state
-                .ctx
-                .settings
-                .read()
-                .map(|s| s.notifications.notify_suspicious)
-                .unwrap_or(true);
-            if notify_enabled {
-                for alert in &alerts {
-                    tray.notify_suspicious(&alert.process_name, &alert.remote, &alert.reason);
-                }
+        tray.update_status(status, lang);
+        if !alerts.is_empty() && notify_enabled {
+            for alert in &alerts {
+                let reason = alert.reason_text(lang);
+                tray.notify_suspicious(&alert.process_name, &alert.remote, &reason, lang);
             }
         }
     }
@@ -280,6 +282,13 @@ fn tick_tray_and_alerts(state: &mut TrayHostState) {
     if !alerts.is_empty() {
         let _ = state.ctx.ipc_tx.send(IpcControl::ForwardAlerts(alerts));
     }
+}
+
+fn current_lang(settings: &Arc<RwLock<SettingsConfig>>) -> LanguageSetting {
+    settings
+        .read()
+        .map(|s| s.language)
+        .unwrap_or(LanguageSetting::En)
 }
 
 fn apply_tray_menu_theme(settings: &Arc<RwLock<SettingsConfig>>) {

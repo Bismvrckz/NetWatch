@@ -6,7 +6,9 @@
 //! - Received (`#5cc8ff`) and sent (`#ffb27a`) series, each with a vertical linear-gradient
 //!   area fill (`0.32 -> 0.0` alpha) under a glowing 1.3 px line.
 
+use crate::config::LanguageSetting;
 use crate::stats::ProcessByteSnapshot;
+use crate::strings::{StrKey, t};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::{format_bytes_short, sanitize_f32};
 use crate::ui::shapes::{
@@ -72,6 +74,17 @@ pub fn layout_proc_traffic_with_effects(
     size: (f32, f32),
     hover: Option<Point>,
     effects: EffectsMode,
+) -> ProcTrafficLayout {
+    layout_proc_traffic_with_options(data, size, hover, effects, LanguageSetting::En)
+}
+
+/// Full-options variant of [`layout_proc_traffic`] taking [`EffectsMode`] and [`LanguageSetting`].
+pub fn layout_proc_traffic_with_options(
+    data: &ProcTrafficData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    effects: EffectsMode,
+    lang: LanguageSetting,
 ) -> ProcTrafficLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     if w < 64.0 || h < 44.0 {
@@ -148,7 +161,8 @@ pub fn layout_proc_traffic_with_effects(
     }
 
     // X-axis labels (-60m, -30m, now).
-    for &(frac, label) in &[(0.0_f32, "-60m"), (0.5, "-30m"), (1.0, "now")] {
+    let now_label = t(lang, StrKey::ChartNow);
+    for &(frac, label) in &[(0.0_f32, "-60m"), (0.5, "-30m"), (1.0, now_label)] {
         let x = x0 + frac * (x1 - x0);
         shapes.push(Shape::Text {
             pos: Point::new(x, h - 6.0),

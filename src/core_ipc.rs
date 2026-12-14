@@ -716,7 +716,7 @@ mod tests {
                 is_new_destination: false,
                 verdict: Verdict::App,
                 score: 10,
-                reasons: vec![("Normal".to_string(), 0)],
+                reasons: vec![(crate::strings::Reason::simple(crate::strings::ReasonKey::NormalApp), 0)],
             });
         }
 

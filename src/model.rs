@@ -4,7 +4,8 @@ use std::time::{Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::SettingsConfig;
+use crate::config::{LanguageSetting, SettingsConfig};
+use crate::strings::Reason;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Proto {
@@ -206,15 +207,20 @@ pub struct Connection {
     pub is_new_destination: bool,
     pub verdict: Verdict,
     pub score: u8,
-    pub reasons: Vec<(String, i32)>,
+    pub reasons: Vec<(Reason, i32)>,
 }
 
 impl Connection {
-    /// Gabungkan daftar alasan tanpa bobot menjadi satu string ringkas untuk tampilan tabel.
+    /// Gabungkan daftar alasan tanpa bobot menjadi satu string ringkas (bahasa Inggris, untuk log/default).
     pub fn reasons_text(&self) -> String {
+        self.reasons_text_lang(LanguageSetting::En)
+    }
+
+    /// Gabungkan daftar alasan tanpa bobot dalam bahasa tertentu (`En` / `Id`).
+    pub fn reasons_text_lang(&self, lang: LanguageSetting) -> String {
         self.reasons
             .iter()
-            .map(|(r, _)| r.as_str())
+            .map(|(r, _)| r.format(lang))
             .collect::<Vec<_>>()
             .join("; ")
     }

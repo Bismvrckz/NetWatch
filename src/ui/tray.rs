@@ -2,19 +2,22 @@ use std::collections::HashMap;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, POINT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{LoadIconMetric, LIM_SMALL};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW,
+    NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     SetForegroundWindow, TrackPopupMenu, HICON, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, WM_APP,
 };
+
+use crate::config::LanguageSetting;
+use crate::strings::{StrKey, t};
 
 pub const WM_TRAYICON: u32 = WM_APP + 1;
 
@@ -37,11 +40,12 @@ pub struct TrayManager {
     icon_yellow: HICON,
     icon_red: HICON,
     current_status: TrayStatus,
+    current_lang: LanguageSetting,
     last_notified_by_proc: HashMap<String, Instant>,
 }
 
 impl TrayManager {
-    pub fn new(hwnd: HWND) -> Self {
+    pub fn new(hwnd: HWND, lang: LanguageSetting) -> Self {
         let icon_green = load_tray_icon(2);
         let icon_yellow = load_tray_icon(3);
         let icon_red = load_tray_icon(4);
@@ -55,7 +59,7 @@ impl TrayManager {
             hIcon: icon_green,
             ..Default::default()
         };
-        copy_wide(&mut nid.szTip, "NetWatch - Aman");
+        copy_wide(&mut nid.szTip, t(lang, StrKey::TrayTipSafe));
         unsafe {
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         }
@@ -66,20 +70,22 @@ impl TrayManager {
             icon_yellow,
             icon_red,
             current_status: TrayStatus::Green,
+            current_lang: lang,
             last_notified_by_proc: HashMap::new(),
         }
     }
 
-    pub fn update_status(&mut self, status: TrayStatus) {
-        if self.current_status == status {
+    pub fn update_status(&mut self, status: TrayStatus, lang: LanguageSetting) {
+        if self.current_status == status && self.current_lang == lang {
             return;
         }
         self.current_status = status;
+        self.current_lang = lang;
 
         let (icon, tip) = match status {
-            TrayStatus::Green => (self.icon_green, "NetWatch - Aman"),
-            TrayStatus::Yellow => (self.icon_yellow, "NetWatch - Ada koneksi Unusual"),
-            TrayStatus::Red => (self.icon_red, "NetWatch - ADA KONEKSI SUSPICIOUS!"),
+            TrayStatus::Green => (self.icon_green, t(lang, StrKey::TrayTipSafe)),
+            TrayStatus::Yellow => (self.icon_yellow, t(lang, StrKey::TrayTipUnusual)),
+            TrayStatus::Red => (self.icon_red, t(lang, StrKey::TrayTipSuspicious)),
         };
 
         let mut nid = NOTIFYICONDATAW {
@@ -96,8 +102,32 @@ impl TrayManager {
         }
     }
 
+    /// Show a tray balloon notification with explicit title, body, and Win32 `NIIF_*` info flags.
+    pub fn show_balloon(&self, title: &str, body: &str, info_flags: u32) {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NOTIFY_ICON_INFOTIP_FLAGS(info_flags),
+            ..Default::default()
+        };
+        copy_wide(&mut nid.szInfoTitle, title);
+        copy_wide(&mut nid.szInfo, body);
+
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
     /// Tampilkan notifikasi balloon hanya untuk koneksi Suspicious baru (maks 1 per proses per 5 menit).
-    pub fn notify_suspicious(&mut self, process_name: &str, remote: &str, reason: &str) {
+    pub fn notify_suspicious(
+        &mut self,
+        process_name: &str,
+        remote: &str,
+        reason: &str,
+        lang: LanguageSetting,
+    ) {
         let now = Instant::now();
         let key = process_name.to_ascii_lowercase();
         if let Some(last) = self.last_notified_by_proc.get(&key) {
@@ -107,54 +137,42 @@ impl TrayManager {
         }
         self.last_notified_by_proc.insert(key, now);
 
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: 1,
-            uFlags: NIF_INFO,
-            dwInfoFlags: NIIF_WARNING,
-            ..Default::default()
-        };
-        copy_wide(&mut nid.szInfoTitle, "NetWatch: Koneksi Mencurigakan");
-        let msg = format!("{} -> {}\n{}", process_name, remote, reason);
-        copy_wide(&mut nid.szInfo, &msg);
-
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-        }
+        let title = t(lang, StrKey::NotifySuspiciousTitle);
+        let msg = format!("{process_name} -> {remote}\n{reason}");
+        self.show_balloon(title, &msg, NIIF_WARNING.0);
     }
 
-    pub fn show_context_menu(&self, paused: bool, wfp_active: bool) {
+    pub fn show_context_menu(&self, paused: bool, wfp_active: bool, lang: LanguageSetting) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
             };
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                IDM_TRAY_OPEN,
-                windows::core::w!("Buka NetWatch"),
-            );
-            let pause_label = if paused {
-                windows::core::w!("Lanjutkan Pemantauan")
-            } else {
-                windows::core::w!("Jeda Pemantauan")
-            };
-            let _ = AppendMenuW(menu, MF_STRING, IDM_TRAY_PAUSE, pause_label);
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                IDM_TRAY_LOGS,
-                windows::core::w!("Buka Folder Log"),
-            );
-            let wfp_label = if wfp_active {
-                windows::core::w!("Matikan WFP Audit")
-            } else {
-                windows::core::w!("Aktifkan WFP Audit")
-            };
-            let _ = AppendMenuW(menu, MF_STRING, IDM_TRAY_WFP, wfp_label);
+            let open_h = HSTRING::from(t(lang, StrKey::TrayOpen));
+            let pause_h = HSTRING::from(t(
+                lang,
+                if paused {
+                    StrKey::TrayResume
+                } else {
+                    StrKey::TrayPause
+                },
+            ));
+            let logs_h = HSTRING::from(t(lang, StrKey::TrayOpenLogs));
+            let wfp_h = HSTRING::from(t(
+                lang,
+                if wfp_active {
+                    StrKey::TrayDisableWfp
+                } else {
+                    StrKey::TrayEnableWfp
+                },
+            ));
+            let exit_h = HSTRING::from(t(lang, StrKey::TrayExit));
+
+            let _ = AppendMenuW(menu, MF_STRING, IDM_TRAY_OPEN, PCWSTR(open_h.as_ptr()));
+            let _ = AppendMenuW(menu, MF_STRING, IDM_TRAY_PAUSE, PCWSTR(pause_h.as_ptr()));
+            let _ = AppendMenuW(menu, MF_STRING, IDM_TRAY_LOGS, PCWSTR(logs_h.as_ptr()));
+            let _ = AppendMenuW(menu, MF_STRING, IDM_TRAY_WFP, PCWSTR(wfp_h.as_ptr()));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, windows::core::w!("Keluar"));
+            let _ = AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, PCWSTR(exit_h.as_ptr()));
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);

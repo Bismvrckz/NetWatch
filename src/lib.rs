@@ -12,5 +12,6 @@ pub mod model;
 pub mod processes;
 pub mod procinfo;
 pub mod stats;
+pub mod strings;
 pub mod tray_host;
 pub mod ui;

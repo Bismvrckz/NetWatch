@@ -24,11 +24,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::aggregator::{SharedState, SuspiciousAlert};
-use crate::config::{SettingsConfig, WhitelistedDestination, WhitelistedProcess};
+use crate::config::{LanguageSetting, SettingsConfig, WhitelistedDestination, WhitelistedProcess};
 use crate::logger::{LogEntry, LogEventType};
 use crate::model::{ConnSource, Connection, ConnectionKey, Direction, Verdict};
 use crate::processes::{ProcessSummary, aggregate_processes};
 use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
+use crate::strings::{Reason, format_reasons_list};
 
 /// Versi protokol IPC. Core menolak `Hello` jika versi UI berbeda agar struktur
 /// pesan tidak salah tafsir saat binary core dan UI tidak sinkron.
@@ -41,7 +42,8 @@ use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 /// - v5: tambah `SnapshotDto::processes` hasil `aggregate_processes` untuk tab Processes (V3)
 /// - v6: tambah `CoreToUi::LogResult::truncated` untuk batas 5.000 entri log (V4)
 /// - v7: tambah `WhitelistDto`, `CoreToUi::WhitelistChanged`, `UiToCore::RemoveTrust*`, dan `ResetLearnedState` (V5)
-pub const VERSION: u32 = 7;
+/// - v8: ubah `ConnectionDto::reasons` & `AlertDto::reasons` ke struktur `Reason { key, args }` untuk i18n EN/ID (B8)
+pub const VERSION: u32 = 8;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -168,7 +170,7 @@ pub struct ConnectionDto {
     pub is_new_destination: bool,
     pub verdict: Verdict,
     pub score: u8,
-    pub reasons: Vec<(String, i32)>,
+    pub reasons: Vec<(Reason, i32)>,
 }
 
 impl ConnectionDto {
@@ -257,11 +259,16 @@ impl ConnectionDto {
         }
     }
 
-    /// Gabungkan alasan tanpa bobot menjadi satu string ringkas.
+    /// Gabungkan alasan tanpa bobot menjadi satu string ringkas (bahasa Inggris).
     pub fn reasons_text(&self) -> String {
+        self.reasons_text_lang(LanguageSetting::En)
+    }
+
+    /// Gabungkan alasan tanpa bobot dalam bahasa tertentu (`En` / `Id`).
+    pub fn reasons_text_lang(&self, lang: LanguageSetting) -> String {
         self.reasons
             .iter()
-            .map(|(r, _)| r.as_str())
+            .map(|(r, _)| r.format(lang))
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -278,7 +285,13 @@ impl From<&Connection> for ConnectionDto {
 pub struct AlertDto {
     pub process_name: String,
     pub remote: String,
-    pub reason: String,
+    pub reasons: Vec<Reason>,
+}
+
+impl AlertDto {
+    pub fn reason_text(&self, lang: LanguageSetting) -> String {
+        format_reasons_list(&self.reasons, lang)
+    }
 }
 
 impl From<&SuspiciousAlert> for AlertDto {
@@ -286,7 +299,7 @@ impl From<&SuspiciousAlert> for AlertDto {
         Self {
             process_name: alert.process_name.clone(),
             remote: alert.remote.clone(),
-            reason: alert.reason.clone(),
+            reasons: alert.reasons.clone(),
         }
     }
 }
@@ -296,7 +309,7 @@ impl From<SuspiciousAlert> for AlertDto {
         Self {
             process_name: alert.process_name,
             remote: alert.remote,
-            reason: alert.reason,
+            reasons: alert.reasons,
         }
     }
 }
@@ -593,8 +606,8 @@ mod tests {
             },
             score: (idx % 101) as u8,
             reasons: vec![
-                ("Unsigned binary in user folder".to_string(), 30),
-                ("Uncommon remote port".to_string(), 15),
+                (Reason::simple(crate::strings::ReasonKey::UnsignedRiskyDir), 30),
+                (Reason::with_arg(crate::strings::ReasonKey::UncommonPort, "8443"), 15),
             ],
         }
     }
@@ -660,7 +673,10 @@ mod tests {
             CoreToUi::Alert(AlertDto::from(&SuspiciousAlert {
                 process_name: "curl.exe".to_string(),
                 remote: "198.51.100.9:4444".to_string(),
-                reason: "Suspicious port".to_string(),
+                reasons: vec![Reason::with_arg(
+                    crate::strings::ReasonKey::SuspiciousPort,
+                    "4444",
+                )],
             })),
             CoreToUi::LogResult {
                 entries: vec![sample_log_entry()],
