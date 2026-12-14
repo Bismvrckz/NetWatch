@@ -20,7 +20,7 @@ use chrono::Local;
 use chrono::NaiveDate;
 use windows::core::{HSTRING, PCWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT,
     InvalidateRect, PAINTSTRUCT, ScreenToClient, SetBkColor, SetTextColor, ValidateRect,
@@ -71,12 +71,12 @@ use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore, WhitelistDto};
 use crate::model::ConnectionKey;
 use crate::strings::{StrKey, t};
 use crate::ui::anim::{
-    AMBIENT_OVERVIEW_INTERVAL_MS, AnimBank, AnimKey, DUR_BEAM_CARD_MS, DUR_DETAIL_FADE_MS,
+    AnimBank, AnimKey, DUR_BEAM_CARD_MS, DUR_DETAIL_FADE_MS,
     DUR_MODAL_MS, DUR_SEGMENT_MS, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS, DUR_TOGGLE_MS, FramePacing,
     SEG_CONN_DIR, SEG_CONN_MODE, SEG_LOG_RANGE, SEG_PROCS_SORT, SEG_SET_EFFECTS, SEG_SET_KEEP_LOG,
     SEG_SET_LANG, SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST, TOGGLE_NOTIFY_LOST,
     TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_OPEN_DASHBOARD_ON_START, TOGGLE_QUIET_HOURS,
-    TOGGLE_START_WITH_WINDOWS, TOGGLE_WFP_AUDIT, choose_frame_pacing,
+    TOGGLE_START_WITH_WINDOWS, TOGGLE_WFP_AUDIT, choose_frame_pacing, vblank_divisor,
 };
 use crate::ui::d2d::{D2dRenderer, ScrollingStripParams};
 use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
@@ -95,7 +95,7 @@ use crate::ui::layout::frame::{
     layout_frame_animated, modal_hit_hover_id,
 };
 use crate::ui::overview::{
-    OverviewHoverSig, build_overview_events_strip_shapes, layout_overview_beams_pulses,
+    OverviewHoverSig, build_overview_events_strip_shapes,
     layout_overview_events_overlay_only, layout_overview_split, layout_overview_tab_animated,
     layout_overview_tab_with_selection, snapshot_to_beams_lang, snapshot_to_events_lang,
     snapshot_to_flow_lang, snapshot_to_status,
@@ -508,8 +508,9 @@ struct WindowState {
     anim: AnimBank,
     system_animations: bool,
     last_anim_tick: Instant,
-    last_ambient_paint: Instant,
-    ambient_phase_secs: f32,
+    /// Display refresh rate (Hz) used to pick the vblank divisor; re-read about once a second.
+    refresh_hz: f32,
+    refresh_checked: Option<Instant>,
     was_animating: bool,
     pending_repaint: bool,
     is_hidden: bool,
@@ -701,8 +702,8 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             anim: AnimBank::new(),
             system_animations: system_animations_enabled(),
             last_anim_tick: Instant::now(),
-            last_ambient_paint: Instant::now(),
-            ambient_phase_secs: 0.0,
+            refresh_hz: 60.0,
+            refresh_checked: None,
             was_animating: false,
             pending_repaint: false,
             is_hidden: false,
@@ -744,16 +745,17 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
 
-        // Display-driven message loop (U2b):
-        // - When nothing is animating (`FramePacing::Idle`), block inside `GetMessageW` (~0% CPU).
-        // - When an interactive transition is running (`DisplaySync`), drain input via `PeekMessageW`,
-        //   paint with true `Instant` `dt`, and pace cleanly to the DWM compositor via `DwmFlush()`.
-        // - When only continuous Overview motion is running (`AmbientCapped`), cap redraws at ~30 fps
-        //   and sleep interruptibly in `MsgWaitForMultipleObjects` so user input wakes instantly.
+        // Display-driven message loop (D1a):
+        // - Nothing animating (`FramePacing::Idle`): block inside `GetMessageW` (~0% CPU).
+        // - Otherwise render one frame, then wait `divisor` vblanks with `DwmFlush()`. The divisor is
+        //   the whole number of refreshes closest to ~60 fps (170 Hz -> every 3rd vblank), so every
+        //   frame interval is identical. The old 25 fps sleep timer drifted against a 170 Hz screen
+        //   and against Windows' 15.6 ms timer tick, which the owner saw as stutter.
         let mut msg = MSG::default();
         loop {
+            refresh_display_rate(&mut *state_ptr);
             let pacing = current_frame_pacing(hwnd, &*state_ptr);
-            match pacing {
+            let divisor = match pacing {
                 FramePacing::Idle => {
                     (*state_ptr).was_animating = false;
                     let gm = GetMessageW(&mut msg, None, 0, 0);
@@ -762,84 +764,69 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    continue;
                 }
-                FramePacing::DisplaySync | FramePacing::AmbientCapped { .. } => {
-                    let mut quit = false;
-                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                        if msg.message == WM_QUIT {
-                            quit = true;
-                            break;
-                        }
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                    if quit {
-                        break;
-                    }
+                FramePacing::DisplaySync => vblank_divisor((*state_ptr).refresh_hz),
+                FramePacing::VBlankDivisor { divisor } => divisor,
+            };
 
-                    let state = &mut *state_ptr;
-                    let pacing = current_frame_pacing(hwnd, state);
-                    if pacing == FramePacing::Idle {
-                        state.was_animating = false;
-                        continue;
-                    }
-
-                    let now = Instant::now();
-                    if !state.was_animating {
-                        state.was_animating = true;
-                        state.last_anim_tick = now;
-                        state.last_ambient_paint = now - Duration::from_millis(AMBIENT_OVERVIEW_INTERVAL_MS as u64);
-                    }
-
-                    if let FramePacing::AmbientCapped { interval_ms } = pacing {
-                        let min_interval = Duration::from_millis(interval_ms as u64);
-                        let elapsed = now.saturating_duration_since(state.last_ambient_paint);
-                        if elapsed < min_interval {
-                            let wait_ms = (min_interval - elapsed)
-                                .as_millis()
-                                .clamp(1, interval_ms as u128) as u32;
-                            let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
-                            continue;
-                        }
-                        state.last_ambient_paint = now;
-                    }
-
-                    let dt_ms = (now
-                        .saturating_duration_since(state.last_anim_tick)
-                        .as_secs_f32()
-                        * 1000.0)
-                        .clamp(0.5, 64.0);
-                    state.last_anim_tick = now;
-
-                    let tweens_changed = state.anim.tick(dt_ms);
-                    let overview_ambient = state.active_tab == Tab::Overview
-                        && !state.animations_instant()
-                        && !state.paused
-                        && !state.disconnected
-                        && state.confirm_modal.is_none();
-                    let events_changed = overview_ambient && state.events_interp.tick(dt_ms, false);
-                    let pulses_changed = overview_ambient
-                        && (!state.beams_data.strands.is_empty()
-                            || !state.beams_data.alerts.is_empty());
-                    if pulses_changed {
-                        state.ambient_phase_secs =
-                            (state.ambient_phase_secs + dt_ms / 1000.0).rem_euclid(3600.0);
-                    }
-
-                    if tweens_changed || events_changed || pulses_changed || state.pending_repaint {
-                        state.pending_repaint = false;
-                        if paint_frame(hwnd, state) {
-                            let _ = ValidateRect(Some(hwnd), None);
-                        }
-                    }
-
-                    if pacing == FramePacing::DisplaySync {
-                        // Lock interactive transitions cleanly to monitor VBlank without WM_TIMER beat.
-                        if DwmFlush().is_err() {
-                            let _ = MsgWaitForMultipleObjects(None, false, 16, QS_ALLINPUT);
-                        }
-                    }
+            let mut quit = false;
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    quit = true;
+                    break;
                 }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if quit {
+                break;
+            }
+
+            let state = &mut *state_ptr;
+            if current_frame_pacing(hwnd, state) == FramePacing::Idle {
+                state.was_animating = false;
+                continue;
+            }
+
+            let now = Instant::now();
+            if !state.was_animating {
+                state.was_animating = true;
+                state.last_anim_tick = now;
+            }
+            let dt_ms = (now
+                .saturating_duration_since(state.last_anim_tick)
+                .as_secs_f32()
+                * 1000.0)
+                .clamp(0.5, 100.0);
+            state.last_anim_tick = now;
+
+            let tweens_changed = state.anim.tick(dt_ms);
+            let overview_motion = overview_motion_active(state);
+            let events_changed = overview_motion && state.events_interp.tick(dt_ms, false);
+
+            if tweens_changed || events_changed || state.pending_repaint {
+                state.pending_repaint = false;
+                if paint_frame(hwnd, state) {
+                    let _ = ValidateRect(Some(hwnd), None);
+                }
+            }
+
+            // Wait `divisor` vblanks. If DWM returns at once (monitor off, remote session,
+            // composition paused), sleep one frame period instead so the loop never spins.
+            let flush_start = Instant::now();
+            let mut flushed = true;
+            for _ in 0..divisor.max(1) {
+                if DwmFlush().is_err() {
+                    flushed = false;
+                    break;
+                }
+            }
+            if !flushed || flush_start.elapsed() < Duration::from_millis(2) {
+                let period_ms = (1000.0 * divisor.max(1) as f32 / state.refresh_hz.max(30.0))
+                    .round()
+                    .clamp(4.0, 50.0) as u32;
+                let _ = MsgWaitForMultipleObjects(None, false, period_ms, QS_ALLINPUT);
             }
         }
 
@@ -1453,24 +1440,52 @@ fn request_repaint(hwnd: HWND) {
     }
 }
 
+/// `true` while the Overview "Events per second" chart should scroll continuously.
+fn overview_motion_active(state: &WindowState) -> bool {
+    state.active_tab == Tab::Overview
+        && !state.animations_instant()
+        && !state.paused
+        && !state.disconnected
+        && state.confirm_modal.is_none()
+        && state.events_interp.is_scrolling()
+}
+
 /// Decide the active message-loop frame pacing mode for `hwnd`.
 fn current_frame_pacing(hwnd: HWND, state: &WindowState) -> FramePacing {
     let visible = !state.is_hidden
         && unsafe { !IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() };
-    let has_ambient_overview = state.active_tab == Tab::Overview
-        && !state.paused
-        && !state.disconnected
-        && state.confirm_modal.is_none()
-        && (state.events_interp.is_scrolling()
-            || !state.beams_data.strands.is_empty()
-            || !state.beams_data.alerts.is_empty());
     choose_frame_pacing(
         visible,
         state.animations_instant(),
         state.anim.is_animating(),
-        has_ambient_overview,
-        AMBIENT_OVERVIEW_INTERVAL_MS,
+        overview_motion_active(state),
+        state.refresh_hz,
     )
+}
+
+/// Re-read the display refresh rate about once a second (handles monitor moves and
+/// refresh-rate changes without needing extra window messages).
+fn refresh_display_rate(state: &mut WindowState) {
+    if state
+        .refresh_checked
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+    {
+        return;
+    }
+    state.refresh_checked = Some(Instant::now());
+    let mut info = DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut info) }.is_ok() {
+        let r = info.rateRefresh;
+        if r.uiDenominator > 0 {
+            let hz = r.uiNumerator as f32 / r.uiDenominator as f32;
+            if hz.is_finite() && (24.0..=500.0).contains(&hz) {
+                state.refresh_hz = hz;
+            }
+        }
+    }
 }
 
 /// Record that a transition just started so the display-driven loop computes a clean first `dt`.
@@ -1695,7 +1710,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
                 .as_ref()
                 .expect("checked above")
                 .content_rect;
-            let mut ev_strip = layout_overview_events_overlay_only(
+            let ev_strip = layout_overview_events_overlay_only(
                 &ev_data,
                 content_rect,
                 state.hover_pos,
@@ -1705,17 +1720,6 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
                 ev_anim,
                 legend_opt,
             );
-            if !state.animations_instant() {
-                ev_strip.overlay_shapes.extend(layout_overview_beams_pulses(
-                    &state.beams_data,
-                    content_rect,
-                    state.last_overview_hover.beam,
-                    state.selected_overview_beam,
-                    state.ambient_phase_secs,
-                    dark,
-                    state.effects_mode,
-                ));
-            }
             let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
                 strip_key,
                 clip_rect: sl.clip_rect,
@@ -1760,7 +1764,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
             Some(&state.anim),
         );
         let beam_card_t = state.anim.beam_card_appear();
-        let (ov, mut ev_strip) = layout_overview_split(
+        let (ov, ev_strip) = layout_overview_split(
             &state.flow_data,
             &state.beams_data,
             &ev_data,
@@ -1776,17 +1780,6 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
             legend_opt,
             beam_card_t,
         );
-        if !state.animations_instant() {
-            ev_strip.overlay_shapes.extend(layout_overview_beams_pulses(
-                &state.beams_data,
-                frame.content_rect,
-                ov.beams_layout.hovered_beam,
-                state.selected_overview_beam,
-                state.ambient_phase_secs,
-                dark,
-                state.effects_mode,
-            ));
-        }
         let mut base_shapes = std::mem::take(&mut frame.shapes);
         base_shapes.extend(ov.shapes);
 

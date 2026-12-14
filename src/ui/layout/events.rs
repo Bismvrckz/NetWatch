@@ -5,6 +5,8 @@
 //! bundles across each second's `[min..max]` 100 ms bucket spread; the quieter types
 //! stay single thin lines so the lower range never tangles.
 
+use std::collections::VecDeque;
+
 use crate::config::LanguageSetting;
 use crate::stats::{EventKind, EventRateSnapshot};
 use crate::strings::{StrKey, t, tf1};
@@ -202,28 +204,49 @@ pub struct EventsAnimParams {
 
 /// Pure-Rust continuous-scroll and value-easing state for the Overview "Events per second" chart.
 ///
-/// Between 1-second snapshots, the chart smoothly glides left by one second-column (`scroll_frac`
-/// from `0.0` to `1.0`) while easing any revised bucket values and the newest right-hand point in.
+/// Why a small queue: snapshots arrive about once a second but with jitter (core timer + 100 ms
+/// IPC poll). Scrolling straight from "last" to "newest" made the chart stop when a snapshot was
+/// late and jump when it was early (owner: "jalan, berenti, jalan lagi"). Instead the chart plays
+/// back ~1 snapshot behind: the pair (`prev` -> `curr`) glides one column, and when it finishes the
+/// next queued snapshot is taken with the leftover fraction carried over, so motion never resets.
+/// Playback speed is nudged at most ±15% (slowly, via a filtered buffer depth) to keep about one
+/// snapshot buffered, which is invisible but absorbs arrival jitter.
 /// In `EffectsMode::Simple` or with Windows animations off, pass `instant = true` to keep step updates.
 #[derive(Debug, Clone, Default)]
 pub struct EventsInterpolator {
     prev: Option<EventsData>,
     curr: EventsData,
+    /// Snapshots received but not yet scrolled in (oldest first).
+    queue: VecDeque<EventsData>,
+    /// Scroll progress of the current pair, `0.0..=1.0` (1.0 = settled / waiting).
+    frac: f32,
+    /// Kept as `frac * interval_sec` so the sampling helpers below stay unchanged.
     elapsed_sec: f32,
     interval_sec: f32,
+    since_push_sec: f32,
+    depth_filt: f32,
     scroll_epoch: f32,
     display_max_rate: f32,
     snapshot_gen: u64,
     initialized: bool,
 }
 
+/// Columns of buffered data playback tries to keep ahead (queued + unfinished part of the pair).
+const TARGET_BUFFER_COLS: f32 = 1.5;
+/// More than this many queued snapshots means we fell far behind: skip ahead (one visible jump).
+const MAX_QUEUE: usize = 3;
+
 impl EventsInterpolator {
     pub fn new() -> Self {
         Self {
             prev: None,
             curr: EventsData::default(),
-            elapsed_sec: 0.0,
+            queue: VecDeque::new(),
+            frac: 1.0,
+            elapsed_sec: 1.0,
             interval_sec: 1.0,
+            since_push_sec: 0.0,
+            depth_filt: TARGET_BUFFER_COLS,
             scroll_epoch: 0.0,
             display_max_rate: 60.0,
             snapshot_gen: 1,
@@ -233,32 +256,50 @@ impl EventsInterpolator {
 
     /// Feed a new 1-second snapshot into the interpolator.
     pub fn push_snapshot(&mut self, next: EventsData, instant: bool) {
-        self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
-        let target_max = compute_target_max_rate(&next);
         if !self.initialized || instant {
+            self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
+            self.display_max_rate = compute_target_max_rate(&next);
             self.prev = None;
+            self.queue.clear();
             self.curr = next;
-            self.elapsed_sec = 0.0;
-            self.interval_sec = 1.0;
-            self.display_max_rate = target_max;
+            self.frac = 1.0;
+            self.elapsed_sec = self.interval_sec;
+            self.since_push_sec = 0.0;
             self.initialized = true;
             return;
         }
 
-        if self.elapsed_sec > 0.25 {
-            self.interval_sec = (self.interval_sec * 0.7
-                + self.elapsed_sec.clamp(0.5, 2.0) * 0.3)
+        if self.since_push_sec > 0.25 {
+            self.interval_sec = (self.interval_sec * 0.8
+                + self.since_push_sec.clamp(0.5, 2.0) * 0.2)
                 .clamp(0.5, 2.0);
         }
-        self.scroll_epoch += 1.0;
-        let previous = std::mem::replace(&mut self.curr, next);
-        self.prev = Some(previous);
-        self.elapsed_sec = 0.0;
+        self.since_push_sec = 0.0;
+        self.queue.push_back(next);
+        while self.queue.len() > MAX_QUEUE {
+            self.advance_pair();
+            self.frac = 0.0;
+        }
+    }
+
+    /// Move to the next queued snapshot: `curr` becomes `prev`, the queue head becomes `curr`.
+    fn advance_pair(&mut self) {
+        if let Some(next) = self.queue.pop_front() {
+            self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
+            self.scroll_epoch += 1.0;
+            let previous = std::mem::replace(&mut self.curr, next);
+            self.prev = Some(previous);
+        }
     }
 
     /// Snap immediately to the latest snapshot (called when switching to Simple/instant mode).
     pub fn finish(&mut self) {
+        if let Some(last) = self.queue.drain(..).last() {
+            self.curr = last;
+            self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
+        }
         self.prev = None;
+        self.frac = 1.0;
         self.elapsed_sec = self.interval_sec;
         self.display_max_rate = compute_target_max_rate(&self.curr);
     }
@@ -269,9 +310,30 @@ impl EventsInterpolator {
         if !self.initialized || paused || !dt_ms.is_finite() || dt_ms <= 0.0 {
             return false;
         }
-        let dt_sec = dt_ms / 1000.0;
-        let prev_elapsed = self.elapsed_sec;
-        self.elapsed_sec = (self.elapsed_sec + dt_sec).min(self.interval_sec);
+        let dt_sec = (dt_ms / 1000.0).min(1.0);
+        self.since_push_sec += dt_sec;
+        let prev_frac = self.frac;
+        let prev_gen = self.snapshot_gen;
+
+        // Start only once one snapshot is buffered beyond the first pair, so the very first
+        // glide already has a cushion against a late snapshot.
+        let can_start = self.prev.is_some() || self.queue.len() >= 2;
+        if can_start {
+            let depth = self.queue.len() as f32 + (1.0 - self.frac);
+            let a = 1.0 - (-dt_sec / 3.0).exp();
+            self.depth_filt += (depth - self.depth_filt) * a;
+            let k = (1.0 + 0.25 * (self.depth_filt - TARGET_BUFFER_COLS)).clamp(0.85, 1.15);
+            self.frac += dt_sec / self.interval_sec.max(0.1) * k;
+            while self.frac >= 1.0 {
+                if self.queue.is_empty() {
+                    self.frac = 1.0; // starved: hold until the next snapshot arrives
+                    break;
+                }
+                self.advance_pair();
+                self.frac -= 1.0;
+            }
+        }
+        self.elapsed_sec = self.frac * self.interval_sec;
 
         let target_max = compute_target_max_rate(&self.curr);
         let prev_max = self.display_max_rate;
@@ -281,18 +343,14 @@ impl EventsInterpolator {
             self.display_max_rate = target_max;
         }
 
-        (self.elapsed_sec - prev_elapsed).abs() > 1e-5
+        (self.frac - prev_frac).abs() > 1e-5
+            || self.snapshot_gen != prev_gen
             || (self.display_max_rate - prev_max).abs() > 1e-4
     }
 
-    /// Returns `true` while the chart still has active sub-second scrolling or Y-scale easing.
+    /// `true` while the chart has data to scroll; the UI keeps a steady frame cadence then.
     pub fn is_scrolling(&self) -> bool {
-        if !self.initialized || self.prev.is_none() {
-            return false;
-        }
-        let target_max = compute_target_max_rate(&self.curr);
-        self.elapsed_sec < self.interval_sec - 1e-4
-            || (self.display_max_rate - target_max).abs() > 0.05
+        self.initialized && (self.prev.is_some() || !self.queue.is_empty())
     }
 
     /// Quantized Y-axis upper bound (in tenths) so cached static backdrops know when Y ticks change.
@@ -1494,12 +1552,25 @@ mod tests {
         interp.push_snapshot(snap1.clone(), false);
         assert!(!interp.is_scrolling());
 
+        // One snapshot alone is not enough to start: playback waits for a one-snapshot cushion.
         interp.push_snapshot(snap2.clone(), false);
         assert!(interp.is_scrolling());
+        interp.tick(100.0, false);
+        let (_, p_wait) = interp.sample();
+        assert!(!p_wait.has_leading_sample);
+
+        let mut snap3 = snap2.clone();
+        for s in &mut snap3.series {
+            s.points.remove(0);
+            s.points.push(EventRatePoint { avg: 30.0, min: 20.0, max: 40.0 });
+        }
+        interp.push_snapshot(snap3.clone(), false);
+        // Tiny tick: takes the first pair (snap1 -> snap2) with ~0 progress.
+        interp.tick(0.5, false);
 
         let (d0, p0) = interp.sample();
         assert!(p0.has_leading_sample);
-        assert_eq!(p0.scroll_frac, 0.0);
+        assert!(p0.scroll_frac < 0.01);
         assert_eq!(d0.series[0].points.len(), 61);
         // At t=0.0, slot 0..59 matches snap1[0..59] (zero jump on arrival).
         assert!((d0.series[0].points[0].avg - snap1.series[0].points[0].avg).abs() < 1e-3);
@@ -1519,12 +1590,21 @@ mod tests {
         );
         assert!(all_shapes_finite(&out_mid.shapes));
 
-        // At t=1.0: settled cleanly at snap2 values.
+        // Past the end of the pair: motion carries straight into the queued pair (snap2 -> snap3)
+        // instead of stopping, with the leftover fraction kept (no reset to 0).
         interp.tick(600.0, false);
         let (d1, p1) = interp.sample();
-        assert!((p1.scroll_frac - 1.0).abs() < 1e-3);
-        assert!((d1.series[0].points[60].avg - 48.0).abs() < 1e-3);
-        assert!(!interp.is_scrolling());
+        assert!(p1.scroll_frac > 0.02 && p1.scroll_frac < 0.25, "carried frac {}", p1.scroll_frac);
+        assert!((d1.series[0].points[59].avg - 48.0).abs() < 1.0);
+
+        // Starved (no new snapshot): holds at the end of the pair, never runs past the data.
+        interp.tick(250.0, false);
+        interp.tick(250.0, false);
+        interp.tick(250.0, false);
+        interp.tick(250.0, false);
+        let (d_end, p_end) = interp.sample();
+        assert!((p_end.scroll_frac - 1.0).abs() < 1e-3);
+        assert!((d_end.series[0].points[60].avg - 30.0).abs() < 1e-3);
 
         // Instant / Simple mode snaps immediately without scrolling.
         let mut step_interp = EventsInterpolator::new();

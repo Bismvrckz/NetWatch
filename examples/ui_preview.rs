@@ -27,7 +27,7 @@ use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
 use netwatch::strings::{Reason, ReasonKey};
 use netwatch::ui::anim::{
-    AMBIENT_OVERVIEW_INTERVAL_MS, AnimBank, AnimKey, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS,
+    AnimBank, AnimKey, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS,
 };
 use netwatch::ui::d2d::{D2dRenderer, ScrollingStripParams};
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
@@ -39,7 +39,7 @@ use netwatch::ui::layout::frame::{
     layout_frame_animated,
 };
 use netwatch::ui::overview::{
-    build_overview_events_strip_shapes, layout_overview_beams_pulses,
+    build_overview_events_strip_shapes,
     layout_overview_events_overlay_only, layout_overview_split, overview_panels, snapshot_to_beams,
     snapshot_to_events, snapshot_to_flow, snapshot_to_status,
 };
@@ -1535,7 +1535,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     let mut renderer = D2dRenderer::new()?;
 
     // 1. Overview (default dark theme, including a mid-motion snapshot of U2a strand/beam pulses)
-    let mut ov_scene = build_dashboard_scene(
+    let ov_scene = build_dashboard_scene(
         &DashboardSceneInput {
             snapshot: &snap,
             flow: &flow,
@@ -1567,15 +1567,6 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         },
         size_dip,
     );
-    ov_scene.shapes.extend(layout_overview_beams_pulses(
-        &beams,
-        ov_scene.frame.content_rect,
-        None,
-        None,
-        1.4,
-        true,
-        EffectsMode::Full,
-    ));
     assert!(all_shapes_finite(&ov_scene.shapes));
     renderer.set_clear_color(frame_colors(true).bg);
     renderer.render_to_png(
@@ -1619,7 +1610,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         beams_origin.y + (target_hit.start_y + target_hit.end_y) * 0.5,
     );
 
-    let mut ov_hover_scene = build_dashboard_scene(
+    let ov_hover_scene = build_dashboard_scene(
         &DashboardSceneInput {
             snapshot: &snap,
             flow: &flow,
@@ -1651,15 +1642,6 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         },
         size_dip,
     );
-    ov_hover_scene.shapes.extend(layout_overview_beams_pulses(
-        &beams,
-        ov_hover_scene.frame.content_rect,
-        ov_hover_scene.overview_hover.beam,
-        None,
-        1.4,
-        true,
-        EffectsMode::Full,
-    ));
     assert!(all_shapes_finite(&ov_hover_scene.shapes));
     assert!(
         ov_hover_scene.overview_hover.beam.is_some(),
@@ -2280,8 +2262,8 @@ fn run_animation_cpu_bench() -> Result<()> {
     let mut next_ev_snap = t2;
     let mut last_ov_tick = t2;
     let mut tick_idx = 0u32;
-    let mut pulse_phase = 0.0_f32;
-    let interval = Duration::from_millis(AMBIENT_OVERVIEW_INTERVAL_MS as u64);
+    // Same cadence the live UI uses on a 170 Hz screen: every 3rd vblank (~56.7 fps).
+    let interval = Duration::from_micros(17_647);
     while t2.elapsed() < ov_dur {
         let now = Instant::now();
         if now >= next_ev_snap {
@@ -2309,7 +2291,6 @@ fn run_animation_cpu_bench() -> Result<()> {
             .clamp(0.5, 64.0);
         last_ov_tick = now;
         interp.tick(dt_ms, false);
-        pulse_phase = (pulse_phase + dt_ms / 1000.0).rem_euclid(3600.0);
 
         let (ev_data, ev_anim, legend_vals) = interp.sample_for_strip();
         let legend_opt = (!legend_vals.is_empty()).then_some(legend_vals.as_slice());
@@ -2318,7 +2299,7 @@ fn run_animation_cpu_bench() -> Result<()> {
         let strip_key = interp.strip_key() ^ 2;
 
         if renderer.has_cached_base(base_key) {
-            let mut ev_strip = layout_overview_events_overlay_only(
+            let ev_strip = layout_overview_events_overlay_only(
                 &ev_data,
                 cached_content_rect,
                 None,
@@ -2328,15 +2309,6 @@ fn run_animation_cpu_bench() -> Result<()> {
                 ev_anim,
                 legend_opt,
             );
-            ev_strip.overlay_shapes.extend(layout_overview_beams_pulses(
-                &beams,
-                cached_content_rect,
-                None,
-                None,
-                pulse_phase,
-                true,
-                EffectsMode::Full,
-            ));
             let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
                 strip_key,
                 clip_rect: sl.clip_rect,
@@ -2376,7 +2348,7 @@ fn run_animation_cpu_bench() -> Result<()> {
                 Some(&anim),
             );
             cached_content_rect = fr.content_rect;
-            let (ov, mut ev_strip) = layout_overview_split(
+            let (ov, ev_strip) = layout_overview_split(
                 &flow,
                 &beams,
                 &ev_data,
@@ -2392,15 +2364,6 @@ fn run_animation_cpu_bench() -> Result<()> {
                 legend_opt,
                 1.0,
             );
-            ev_strip.overlay_shapes.extend(layout_overview_beams_pulses(
-                &beams,
-                fr.content_rect,
-                None,
-                None,
-                pulse_phase,
-                true,
-                EffectsMode::Full,
-            ));
             let mut base_shapes = std::mem::take(&mut fr.shapes);
             base_shapes.extend(ov.shapes);
             let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
@@ -2469,7 +2432,7 @@ fn run_animation_cpu_bench() -> Result<()> {
     );
     println!(
         "{:<38} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
-        "Overview Full (25fps Events+Pulses)",
+        "Overview Full (57fps Events)    ",
         ov_frames,
         ov_wall.as_secs_f64(),
         ov_cpu_ms,
