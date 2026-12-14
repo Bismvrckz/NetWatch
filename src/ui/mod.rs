@@ -1,3 +1,4 @@
+pub mod d2d;
 pub mod layout;
 pub mod shapes;
 pub mod theme;

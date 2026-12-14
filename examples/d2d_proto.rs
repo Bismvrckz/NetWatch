@@ -1,9 +1,8 @@
-//! NetWatch R1 — Direct2D "events/sec glow bundles" prototype + RAM/CPU benchmark.
+//! NetWatch R1/R2 — Direct2D "events/sec glow bundles" prototype + RAM/CPU benchmark.
 //!
-//! Tujuan prototipe ini: membuktikan bahwa menggambar grafik "events/sec glow bundles"
-//! (seperti di `design/mockup/index.html`) memakai Direct2D + DirectWrite tetap hemat RAM,
-//! dan yang paling penting: saat jendela disembunyikan/diminimize, SEMUA objek Direct2D
-//! dan DirectWrite dilepas agar RAM kembali rendah (seperti saat NetWatch diam di tray).
+//! Menggunakan backend `netwatch::ui::d2d::D2dRenderer` dan layout portabel
+//! `netwatch::ui::layout::events` untuk menguji rendering live HWND, ekspor PNG WIC,
+//! dan pelepasan resource total saat jendela disembunyikan/diminimize.
 //!
 //! Cara menjalankan (tidak butuh admin / UAC):
 //!   - Jendela interaktif (animasi 1 detik/tick, minimize untuk test lepas resource):
@@ -14,91 +13,42 @@
 //!       cargo run --release --example d2d_proto -- --png design/r1-proto.png
 //!   - Jalankan unit test layout murni:
 //!       cargo test --example d2d_proto
-//!
-//! Struktur file ini sengaja dipisah per tanggung jawab supaya mudah dibaca:
-//!   1. `synthetic` — penghasil data sintetis 60 detik memakai `netwatch::stats::EventRateTracker`.
-//!   2. `layout`    — matematika murni (data -> `Vec<Shape>`), TANPA tipe Win32/Direct2D;
-//!                    siap dipindah ke `src/ui/shapes.rs` di task R3.
-//!   3. Resource Direct2D/DirectWrite:
-//!        - `create_device_independent_resources` (Factory D2D, Factory DirectWrite, font, stroke style)
-//!        - `create_device_resources` (HwndRenderTarget, DeviceContext, brush)
-//!        - `release_device_resources` (dipanggil saat `D2DERR_RECREATE_TARGET` / GPU reset)
-//!        - `release_all_resources` (dipanggil saat window disembunyikan/minimized)
-//!   4. `draw_shapes` — menggambar daftar `Shape` ke `ID2D1RenderTarget` apa pun (HWND maupun WIC).
-//!   5. `create_window` + `wnd_proc` — jendela Win32 DPI-aware (per-monitor v2).
-//!   6. `render_to_png` (WIC offscreen) dan `run_benchmark` (`--bench`).
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context, Result};
-use windows::core::{w, Interface, HSTRING, PCWSTR};
-use windows::Foundation::Numerics::{Matrix3x2, Vector2};
-use windows::Win32::Foundation::{
-    D2DERR_RECREATE_TARGET, FILETIME, GENERIC_WRITE, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
-    WPARAM,
-};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
-    D2D_RECT_F, D2D_SIZE_U,
-};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DeviceContext, ID2D1Factory, ID2D1HwndRenderTarget,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-};
-use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING,
-};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use anyhow::{Context, Result, anyhow};
+use netwatch::ui::d2d::D2dRenderer;
+use netwatch::ui::shapes::Color;
+use windows::Win32::Foundation::{FILETIME, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
-    IWICBitmapFrameEncode, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapEncoderNoCache,
-};
-use windows::Win32::System::Com::StructuredStorage::IPropertyBag2;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForWindow, SetProcessDpiAwarenessContext,
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
+    SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetMessageW, GetWindowLongPtrW, KillTimer, LoadCursorW, MsgWaitForMultipleObjects,
-    PeekMessageW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, HMENU, IDC_ARROW,
-    MSG, PM_REMOVE, QS_ALLINPUT, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+    CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HMENU, IDC_ARROW, KillTimer,
+    LoadCursorW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostQuitMessage,
+    QS_ALLINPUT, RegisterClassW, SIZE_MINIMIZED, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
     WM_ERASEBKGND, WM_PAINT, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
+use windows::core::w;
 
 const DEFAULT_WIDTH_DIP: f32 = 900.0;
 const DEFAULT_HEIGHT_DIP: f32 = 260.0;
-const BG_COLOR: [f32; 4] = [11.0 / 255.0, 17.0 / 255.0, 24.0 / 255.0, 1.0]; // #0b1118
+const BG_COLOR: Color = Color::rgb8(11, 17, 24); // #0b1118
 const IDT_TICK_1S: usize = 1;
 
 // ============================================================================
@@ -123,7 +73,6 @@ mod synthetic {
         pub fn new() -> Self {
             let mut feed = Self {
                 tracker: EventRateTracker::new(),
-                // Mulai di detik 59 sehingga window awal [0..=59] terisi penuh 60 detik.
                 current_sec: 0,
                 seed: 7, // seed sama dengan mockup JS supaya pola awal terasa akrab
             };
@@ -151,10 +100,10 @@ mod synthetic {
             let start_sec = self.current_sec.saturating_sub(59);
             let mut marks = Vec::new();
 
-            // Penanda burst periodik tiap 60 detik (detik 18 dan 40 pada frame pertama, sama seperti mockup).
-            for offset_in_cycle in [(18u64, "firefox.exe · burst", Color::rgb8(127, 211, 255)), (40u64, "node.exe · 40 conns", Color::rgb8(255, 181, 71))] {
-                let (phase, label, color) = offset_in_cycle;
-                // Cari kelipatan 60 + phase yang jatuh di dalam [start_sec..=current_sec].
+            for (phase, label, color) in [
+                (18u64, "firefox.exe · burst", Color::rgb8(127, 211, 255)),
+                (40u64, "node.exe · 40 conns", Color::rgb8(255, 181, 71)),
+            ] {
                 let base = (start_sec / 60) * 60 + phase;
                 let candidate = if base < start_sec { base + 60 } else { base };
                 if candidate <= self.current_sec {
@@ -167,8 +116,6 @@ mod synthetic {
                 }
             }
 
-            // Penanda merah otomatis dari `snapshot.lost_per_sec` (prioritas nomor 1 README:
-            // kalau ada event yang hilang, NetWatch WAJIB menampilkannya secara jelas).
             if let Some((idx, &count)) = snapshot
                 .lost_per_sec
                 .iter()
@@ -198,11 +145,9 @@ mod synthetic {
         }
 
         fn generate_second(&mut self, sec: u64) {
-            // Pola berulang halus tiap 60 detik agar animasi selalu punya burst yang menarik.
             let phase = (sec % 60) as f64;
 
-            let udp_rate =
-                12.0 + self.next_f64() * 5.0 + Self::burst(phase, 40.0, 34.0, 3.0);
+            let udp_rate = 12.0 + self.next_f64() * 5.0 + Self::burst(phase, 40.0, 34.0, 3.0);
             let tcp_conn_rate = 6.0
                 + self.next_f64() * 4.0
                 + Self::burst(phase, 18.0, 22.0, 2.0)
@@ -211,10 +156,8 @@ mod synthetic {
                 + self.next_f64() * 4.0
                 + Self::burst(phase, 18.0, 14.0, 2.0)
                 + Self::burst(phase, 40.0, 12.0, 3.0);
-            let dns_rate =
-                3.0 + self.next_f64() * 3.0 + Self::burst(phase, 18.0, 12.0, 1.5);
-            let tcp_acc_rate =
-                1.0 + self.next_f64() * 2.0 + Self::burst(phase, 31.0, 6.0, 1.0);
+            let dns_rate = 3.0 + self.next_f64() * 3.0 + Self::burst(phase, 18.0, 12.0, 1.5);
+            let tcp_acc_rate = 1.0 + self.next_f64() * 2.0 + Self::burst(phase, 31.0, 6.0, 1.0);
             let wfp5157_rate =
                 if self.next_f64() < 0.25 { 1.0 } else { 0.0 } + Self::burst(phase, 47.0, 4.0, 1.2);
             let proc_rate: f64 = if self.next_f64() < 0.15 { 2.0 } else { 0.0 };
@@ -233,15 +176,11 @@ mod synthetic {
                 self.record_distributed(kind, sec, total);
             }
 
-            // Satu burst events lost di detik 47 (sama seperti mockup: 12 events lost).
             if sec % 60 == 47 {
                 self.tracker.record_lost_at(sec, 12);
             }
         }
 
-        /// Sebar `total` event ke 10 bucket 100 ms dalam detik `sec` dengan variasi realistis.
-        /// Kenapa tidak seragam? Karena di grafik glow bundles, ketebalan bundle mencerminkan
-        /// rentang min..max antar bucket 100 ms (seberapa "bursty" trafik dalam 1 detik).
         fn record_distributed(&mut self, kind: EventKind, sec: u64, total: u32) {
             if total == 0 {
                 return;
@@ -253,8 +192,6 @@ mod synthetic {
                 buckets[(i * 3) % 10] += 1;
             }
 
-            // Pindahkan sebagian kecil event dari bucket genap ke ganjil agar ada spread min..max
-            // yang proporsional (~20–35% dari avg), mirip karakter trafik jaringan nyata & mockup.
             let swing = ((total as f64) * (0.015 + self.next_f64() * 0.02)).round() as u32;
             let swing = swing.max(if total >= 6 { 1 } else { 0 });
             for pair in 0..5 {
@@ -281,15 +218,14 @@ mod synthetic {
 // ============================================================================
 
 pub mod layout {
-    pub use netwatch::ui::layout::events::{ChartMark, EventsData, SERIES_SPECS};
-    pub use netwatch::ui::shapes::{
-        BlendMode, Brush, Color, DashKind, FontWeight, PathSegment, Point, Shape, Stroke,
-        TextAlign, all_shapes_finite, catmull_rom_to_beziers,
-    };
     use netwatch::stats::{EventKind, EventRateSnapshot};
+    pub use netwatch::ui::layout::events::{ChartMark, EventsData, SERIES_SPECS};
     use netwatch::ui::layout::events::layout_events;
+    pub use netwatch::ui::shapes::{
+        Brush, Point, Shape, Stroke, all_shapes_finite, catmull_rom_to_beziers,
+    };
 
-    /// Bangun daftar `Shape` untuk jendela prototipe R1 memakai modul layout portabel di library.
+    /// Bangun daftar `Shape` untuk jendela prototipe memakai modul layout portabel di library.
     pub fn build_eps_chart_shapes(
         snapshot: &EventRateSnapshot,
         marks: &[ChartMark],
@@ -304,7 +240,6 @@ pub mod layout {
 
     /// Self-check deterministik untuk memverifikasi layout murni (dipanggil dari `--bench` & unit test).
     pub fn self_check() {
-        // 1. Cek Catmull-Rom -> Cubic Bezier menghasilkan N-1 segmen dan ujung tepat di titik input.
         let pts = [
             Point::new(0.0, 100.0),
             Point::new(10.0, 80.0),
@@ -318,8 +253,6 @@ pub mod layout {
             assert_eq!(seg.end, *expected_end);
         }
 
-        // 2. Cek Versi B: hanya 3 tipe (UDP=24, TCP connect=20, WFP 5156=16 -> 60 serat) +
-        //    7 garis rata-rata utama = total 67 kurva; 1 detik lost menghasilkan pita merah.
         let feed = super::synthetic::SyntheticFeed::new();
         let snap = feed.snapshot();
         let marks = feed.marks(&snap);
@@ -390,572 +323,13 @@ mod tests {
 }
 
 // ============================================================================
-// 3. Direct2D + DirectWrite resource lifecycle
-// ============================================================================
-
-/// Resource yang TIDAK bergantung pada GPU/HWND (Factory, DirectWrite font, StrokeStyle).
-///
-/// Catatan penting untuk NetWatch:
-/// - Saat terjadi `D2DERR_RECREATE_TARGET` (misal GPU driver reset), kita cukup melepas
-///   `DeviceResources` saja dan mempertahankan `DeviceIndependentResources`.
-/// - Saat jendela **disembunyikan / minimized**, kita melepas KEDUANYA (`DeviceResources`
-///   DAN `DeviceIndependentResources`) supaya RAM di tray kembali serendah mungkin.
-struct DeviceIndependentResources {
-    d2d_factory: ID2D1Factory,
-    #[allow(dead_code)] // disimpan agar Factory DirectWrite tetap hidup selama TextFormat dipakai
-    dwrite_factory: IDWriteFactory,
-    fmt_title: IDWriteTextFormat,
-    fmt_axis_right: IDWriteTextFormat,
-    fmt_axis_center: IDWriteTextFormat,
-    fmt_label_left: IDWriteTextFormat,
-    fmt_label_right: IDWriteTextFormat,
-    stroke_smooth: ID2D1StrokeStyle,
-    stroke_grid_dash: ID2D1StrokeStyle,
-    stroke_mark_dash: ID2D1StrokeStyle,
-}
-
-/// Resource yang bergantung pada render target (HwndRenderTarget, DeviceContext, Brush).
-struct DeviceResources {
-    render_target: ID2D1HwndRenderTarget,
-    /// Hasil `QueryInterface` ke `ID2D1DeviceContext` (Direct2D 1.1+, selalu ada di Windows 10/11).
-    /// Kita membutuhkannya untuk `SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD)` agar garis yang
-    /// tumpang tindih menjumlahkan warna (efek additive glow seperti `lighter` di HTML Canvas).
-    device_context: Option<ID2D1DeviceContext>,
-    brushes: TargetBrushes,
-}
-
-/// Brush yang diikat ke satu `ID2D1RenderTarget` (bisa HWND maupun WIC offscreen).
-/// Disimpan dan dipakai ulang lewat `SetColor`/`SetCenter` agar 0 alokasi COM per frame.
-struct TargetBrushes {
-    solid: ID2D1SolidColorBrush,
-    peak_glow: ID2D1RadialGradientBrush,
-}
-
-fn create_text_format(
-    dwrite: &IDWriteFactory,
-    size_dip: f32,
-    weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
-    align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
-    valign: windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT,
-) -> Result<IDWriteTextFormat> {
-    unsafe {
-        let fmt = dwrite
-            .CreateTextFormat(
-                w!("Segoe UI"),
-                None,
-                weight,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size_dip,
-                w!("en-US"),
-            )
-            .context("CreateTextFormat failed")?;
-        fmt.SetTextAlignment(align)?;
-        fmt.SetParagraphAlignment(valign)?;
-        Ok(fmt)
-    }
-}
-
-/// Membuat semua resource device-independent (Direct2D Factory, DirectWrite Factory, font, stroke style).
-fn create_device_independent_resources() -> Result<DeviceIndependentResources> {
-    unsafe {
-        let d2d_factory: ID2D1Factory =
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
-                .context("D2D1CreateFactory failed")?;
-
-        let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
-            .context("DWriteCreateFactory failed")?;
-
-        let fmt_title = create_text_format(
-            &dwrite_factory,
-            10.5,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-        )?;
-        let fmt_axis_right = create_text_format(
-            &dwrite_factory,
-            9.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        )?;
-        let fmt_axis_center = create_text_format(
-            &dwrite_factory,
-            9.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-        )?;
-        let fmt_label_left = create_text_format(
-            &dwrite_factory,
-            10.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        )?;
-        let fmt_label_right = create_text_format(
-            &dwrite_factory,
-            10.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        )?;
-
-        // Round cap & join agar sambungan segmen Bezier terlihat halus tanpa sudut tajam.
-        let smooth_props = D2D1_STROKE_STYLE_PROPERTIES {
-            startCap: D2D1_CAP_STYLE_ROUND,
-            endCap: D2D1_CAP_STYLE_ROUND,
-            dashCap: D2D1_CAP_STYLE_ROUND,
-            lineJoin: D2D1_LINE_JOIN_ROUND,
-            miterLimit: 10.0,
-            dashStyle: D2D1_DASH_STYLE_SOLID,
-            dashOffset: 0.0,
-        };
-        let stroke_smooth = d2d_factory.CreateStrokeStyle(&smooth_props, None)?;
-
-        let grid_props = D2D1_STROKE_STYLE_PROPERTIES {
-            startCap: D2D1_CAP_STYLE_FLAT,
-            endCap: D2D1_CAP_STYLE_FLAT,
-            dashCap: D2D1_CAP_STYLE_FLAT,
-            lineJoin: D2D1_LINE_JOIN_ROUND,
-            miterLimit: 10.0,
-            dashStyle: D2D1_DASH_STYLE_CUSTOM,
-            dashOffset: 0.0,
-        };
-        let stroke_grid_dash = d2d_factory.CreateStrokeStyle(&grid_props, Some(&[4.0, 6.0]))?;
-        let stroke_mark_dash = d2d_factory.CreateStrokeStyle(&grid_props, Some(&[2.0, 3.0]))?;
-
-        Ok(DeviceIndependentResources {
-            d2d_factory,
-            dwrite_factory,
-            fmt_title,
-            fmt_axis_right,
-            fmt_axis_center,
-            fmt_label_left,
-            fmt_label_right,
-            stroke_smooth,
-            stroke_grid_dash,
-            stroke_mark_dash,
-        })
-    }
-}
-
-fn create_target_brushes(rt: &ID2D1RenderTarget) -> Result<TargetBrushes> {
-    unsafe {
-        let initial_color = D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-        };
-        let solid = rt
-            .CreateSolidColorBrush(&initial_color, None)
-            .context("CreateSolidColorBrush failed")?;
-
-        // Radial gradient brush untuk efek kilau puncak burst (>= 20/s).
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: D2D1_COLOR_F {
-                    r: 220.0 / 255.0,
-                    g: 245.0 / 255.0,
-                    b: 1.0,
-                    a: 0.48,
-                },
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.45,
-                color: D2D1_COLOR_F {
-                    r: 92.0 / 255.0,
-                    g: 200.0 / 255.0,
-                    b: 1.0,
-                    a: 0.16,
-                },
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: D2D1_COLOR_F {
-                    r: 92.0 / 255.0,
-                    g: 200.0 / 255.0,
-                    b: 1.0,
-                    a: 0.0,
-                },
-            },
-        ];
-        let stop_col = rt
-            .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-            .context("CreateGradientStopCollection failed")?;
-        let rad_props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-            center: Vector2 { x: 0.0, y: 0.0 },
-            gradientOriginOffset: Vector2 { x: 0.0, y: 0.0 },
-            radiusX: 24.0,
-            radiusY: 24.0,
-        };
-        let peak_glow = rt
-            .CreateRadialGradientBrush(&rad_props, None, &stop_col)
-            .context("CreateRadialGradientBrush failed")?;
-
-        Ok(TargetBrushes { solid, peak_glow })
-    }
-}
-
-/// Membuat resource GPU/target untuk HWND tertentu (dipanggil saat pertama kali tampil,
-/// setelah show dari keadaan hidden, atau setelah `D2DERR_RECREATE_TARGET`).
-fn create_device_resources(
-    indep: &DeviceIndependentResources,
-    hwnd: HWND,
-    dpi: f32,
-    force_software: bool,
-) -> Result<DeviceResources> {
-    unsafe {
-        let mut rc = RECT::default();
-        GetClientRect(hwnd, &mut rc)?;
-        let pixel_size = D2D_SIZE_U {
-            width: (rc.right - rc.left).max(1) as u32,
-            height: (rc.bottom - rc.top).max(1) as u32,
-        };
-
-        let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: if force_software {
-                D2D1_RENDER_TARGET_TYPE_SOFTWARE
-            } else {
-                D2D1_RENDER_TARGET_TYPE_DEFAULT
-            },
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_IGNORE,
-            },
-            dpiX: dpi,
-            dpiY: dpi,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd,
-            pixelSize: pixel_size,
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-        };
-
-        let render_target = indep
-            .d2d_factory
-            .CreateHwndRenderTarget(&rt_props, &hwnd_props)
-            .context("CreateHwndRenderTarget failed")?;
-        render_target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        render_target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-
-        // `ID2D1HwndRenderTarget` mewarisi `ID2D1RenderTarget`; kita cast ke keduanya.
-        let base_rt: ID2D1RenderTarget = render_target.cast()?;
-        let device_context = render_target.cast::<ID2D1DeviceContext>().ok();
-        let brushes = create_target_brushes(&base_rt)?;
-
-        Ok(DeviceResources {
-            render_target,
-            device_context,
-            brushes,
-        })
-    }
-}
-
-/// Lepas hanya device resources (target & brush) saat Direct2D melaporkan `D2DERR_RECREATE_TARGET`.
-fn release_device_resources(state: &mut AppState) {
-    state.device = None;
-}
-
-/// Lepas SEMUA objek Direct2D & DirectWrite saat jendela disembunyikan/minimized.
-/// Urutan penting: `device` (child) dilepas lebih dulu, baru `independent` (factory).
-fn release_all_resources(state: &mut AppState) {
-    state.device = None;
-    state.independent = None;
-}
-
-// ============================================================================
-// 4. Drawing backend (Shape -> Direct2D)
-// ============================================================================
-
-fn to_d2d_color(c: layout::Color) -> D2D1_COLOR_F {
-    D2D1_COLOR_F {
-        r: c.r,
-        g: c.g,
-        b: c.b,
-        a: c.a,
-    }
-}
-
-fn to_vec2(p: layout::Point) -> Vector2 {
-    Vector2 { x: p.x, y: p.y }
-}
-
-/// Menggambar daftar `Shape` ke `ID2D1RenderTarget` apa pun (live HWND atau WIC offscreen).
-///
-/// Kenapa ada `BeginDraw` / `EndDraw`?
-/// Direct2D mengumpulkan semua perintah gambar dalam satu batch GPU lalu mengeksekusinya
-/// sekaligus di `EndDraw()`. Kalau di tengah frame terjadi reset GPU atau perubahan display,
-/// `EndDraw()` mengembalikan `Err` dengan kode `D2DERR_RECREATE_TARGET` supaya caller tahu
-/// device resources harus dibuang dan dibuat ulang.
-fn draw_shapes(
-    indep: &DeviceIndependentResources,
-    rt: &ID2D1RenderTarget,
-    dc: Option<&ID2D1DeviceContext>,
-    brushes: &TargetBrushes,
-    shapes: &[layout::Shape],
-) -> windows::core::Result<()> {
-    unsafe {
-        rt.BeginDraw();
-        rt.SetTransform(&Matrix3x2::identity());
-        rt.Clear(Some(&D2D1_COLOR_F {
-            r: BG_COLOR[0],
-            g: BG_COLOR[1],
-            b: BG_COLOR[2],
-            a: BG_COLOR[3],
-        }));
-
-        let mut current_blend = layout::BlendMode::Normal;
-        if let Some(ctx) = dc {
-            ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-        }
-
-        let set_blend = |target: layout::BlendMode, current: &mut layout::BlendMode| {
-            if *current == target {
-                return;
-            }
-            if let Some(ctx) = dc {
-                let d2d_blend = match target {
-                    layout::BlendMode::Normal => D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
-                    layout::BlendMode::Additive => D2D1_PRIMITIVE_BLEND_ADD,
-                };
-                ctx.SetPrimitiveBlend(d2d_blend);
-            }
-            *current = target;
-        };
-
-        for shape in shapes {
-            match shape {
-                layout::Shape::Line {
-                    from,
-                    to,
-                    color,
-                    width,
-                    dash,
-                    blend,
-                } => {
-                    set_blend(*blend, &mut current_blend);
-                    brushes.solid.SetColor(&to_d2d_color(*color));
-                    let style = match dash {
-                        layout::DashKind::Solid => Some(&indep.stroke_smooth),
-                        layout::DashKind::Grid => Some(&indep.stroke_grid_dash),
-                        layout::DashKind::Mark => Some(&indep.stroke_mark_dash),
-                    };
-                    rt.DrawLine(to_vec2(*from), to_vec2(*to), &brushes.solid, *width, style);
-                }
-                layout::Shape::Rect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    fill,
-                    stroke,
-                    blend,
-                }
-                | layout::Shape::RoundRect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    fill,
-                    stroke,
-                    blend,
-                    ..
-                } => {
-                    set_blend(*blend, &mut current_blend);
-                    let rect = D2D_RECT_F {
-                        left: *x,
-                        top: *y,
-                        right: x + w,
-                        bottom: y + h,
-                    };
-                    if let Some(layout::Brush::Solid(c)) = fill {
-                        brushes.solid.SetColor(&to_d2d_color(*c));
-                        rt.FillRectangle(&rect, &brushes.solid);
-                    }
-                    if let Some(st) = stroke {
-                        if let layout::Brush::Solid(c) = st.brush {
-                            brushes.solid.SetColor(&to_d2d_color(c));
-                            rt.DrawRectangle(&rect, &brushes.solid, st.width, None);
-                        }
-                    }
-                }
-                layout::Shape::Polyline {
-                    points,
-                    stroke,
-                    blend,
-                } => {
-                    set_blend(*blend, &mut current_blend);
-                    if let layout::Brush::Solid(c) = stroke.brush {
-                        brushes.solid.SetColor(&to_d2d_color(c));
-                        let style = match stroke.dash {
-                            layout::DashKind::Solid => Some(&indep.stroke_smooth),
-                            layout::DashKind::Grid => Some(&indep.stroke_grid_dash),
-                            layout::DashKind::Mark => Some(&indep.stroke_mark_dash),
-                        };
-                        for win in points.windows(2) {
-                            rt.DrawLine(
-                                to_vec2(win[0]),
-                                to_vec2(win[1]),
-                                &brushes.solid,
-                                stroke.width,
-                                style,
-                            );
-                        }
-                    }
-                }
-                layout::Shape::Path {
-                    start,
-                    segments,
-                    stroke,
-                    blend,
-                    ..
-                } => {
-                    set_blend(*blend, &mut current_blend);
-                    let Some(st) = stroke else { continue };
-                    let layout::Brush::Solid(color) = st.brush else {
-                        continue;
-                    };
-                    if let Ok(path) = indep.d2d_factory.CreatePathGeometry() {
-                        if let Ok(sink) = path.Open() {
-                            sink.BeginFigure(to_vec2(*start), D2D1_FIGURE_BEGIN_HOLLOW);
-                            for seg in segments {
-                                match seg {
-                                    layout::PathSegment::LineTo(p) => sink.AddLine(to_vec2(*p)),
-                                    layout::PathSegment::CubicTo { c1, c2, end } => {
-                                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                                            point1: to_vec2(*c1),
-                                            point2: to_vec2(*c2),
-                                            point3: to_vec2(*end),
-                                        });
-                                    }
-                                }
-                            }
-                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                            let _ = sink.Close();
-
-                            // Untuk garis rata-rata pada glow bundle, gambar 3 lapisan lebar
-                            // ber-alpha rendah dengan additive blend untuk meniru `shadowBlur = 10`
-                            // di HTML Canvas TANPA mengalokasikan bitmap offscreen Gaussian blur.
-                            if st.glow_halo {
-                                for (halo_w, halo_a) in
-                                    [(11.0_f32, 0.045_f32), (6.0, 0.085), (3.0, 0.16)]
-                                {
-                                    brushes
-                                        .solid
-                                        .SetColor(&to_d2d_color(color.with_alpha(halo_a)));
-                                    rt.DrawGeometry(
-                                        &path,
-                                        &brushes.solid,
-                                        halo_w,
-                                        Some(&indep.stroke_smooth),
-                                    );
-                                }
-                            }
-
-                            brushes.solid.SetColor(&to_d2d_color(color));
-                            rt.DrawGeometry(
-                                &path,
-                                &brushes.solid,
-                                st.width,
-                                Some(&indep.stroke_smooth),
-                            );
-                        }
-                    }
-                }
-                layout::Shape::Circle {
-                    center,
-                    radius,
-                    fill,
-                    blend,
-                    ..
-                } => {
-                    set_blend(*blend, &mut current_blend);
-                    let ellipse = D2D1_ELLIPSE {
-                        point: to_vec2(*center),
-                        radiusX: *radius,
-                        radiusY: *radius,
-                    };
-                    match fill {
-                        Some(layout::Brush::RadialGradient { .. }) => {
-                            brushes.peak_glow.SetCenter(to_vec2(*center));
-                            brushes.peak_glow.SetRadiusX(*radius);
-                            brushes.peak_glow.SetRadiusY(*radius);
-                            rt.FillEllipse(&ellipse, &brushes.peak_glow);
-                        }
-                        Some(layout::Brush::Solid(c)) => {
-                            brushes.solid.SetColor(&to_d2d_color(*c));
-                            rt.FillEllipse(&ellipse, &brushes.solid);
-                        }
-                        _ => {}
-                    }
-                }
-                layout::Shape::Text {
-                    pos,
-                    text,
-                    size,
-                    weight,
-                    color,
-                    align,
-                } => {
-                    set_blend(layout::BlendMode::Normal, &mut current_blend);
-                    brushes.solid.SetColor(&to_d2d_color(*color));
-                    let fmt = match (weight, align, *size <= 9.5) {
-                        (layout::FontWeight::SemiBold | layout::FontWeight::Bold, _, _) => {
-                            &indep.fmt_title
-                        }
-                        (_, layout::TextAlign::Center, _) => &indep.fmt_axis_center,
-                        (_, layout::TextAlign::Right, true) => &indep.fmt_axis_right,
-                        (_, layout::TextAlign::Right, false) => &indep.fmt_label_right,
-                        (_, layout::TextAlign::Left, _) => &indep.fmt_label_left,
-                    };
-                    let utf16: Vec<u16> = text.encode_utf16().collect();
-                    let box_w = 320.0;
-                    let (left, right) = match align {
-                        layout::TextAlign::Left => (pos.x, pos.x + box_w),
-                        layout::TextAlign::Center => (pos.x - box_w * 0.5, pos.x + box_w * 0.5),
-                        layout::TextAlign::Right => (pos.x - box_w, pos.x),
-                    };
-                    let rect = D2D_RECT_F {
-                        left,
-                        top: pos.y - size * 1.05,
-                        right,
-                        bottom: pos.y + size * 0.35,
-                    };
-                    rt.DrawText(
-                        &utf16,
-                        fmt,
-                        &rect,
-                        &brushes.solid,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-            }
-        }
-
-        // Kembalikan ke source-over sebelum EndDraw agar state selalu bersih.
-        if let Some(ctx) = dc {
-            ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-        }
-
-        rt.EndDraw(None, None)
-    }
-}
-
-// ============================================================================
-// 5. Win32 window state, creation, and window procedure
+// 3. Win32 window state, creation, and window procedure (using ui::d2d)
 // ============================================================================
 
 struct AppState {
     feed: synthetic::SyntheticFeed,
-    independent: Option<DeviceIndependentResources>,
-    device: Option<DeviceResources>,
+    /// `None` saat jendela tersembunyi/minimized agar seluruh objek Direct2D & DirectWrite dilepas.
+    renderer: Option<D2dRenderer>,
     dpi: f32,
     frames_drawn: u64,
     additive_active: bool,
@@ -967,8 +341,7 @@ impl AppState {
     fn new(interactive: bool, force_software: bool) -> Self {
         Self {
             feed: synthetic::SyntheticFeed::new(),
-            independent: None,
-            device: None,
+            renderer: None,
             dpi: 96.0,
             frames_drawn: 0,
             additive_active: false,
@@ -977,57 +350,45 @@ impl AppState {
         }
     }
 
-    /// Pastikan resource Direct2D siap lalu gambar satu frame ke `hwnd`.
+    /// Lepas seluruh objek Direct2D & DirectWrite saat jendela disembunyikan/minimized.
+    fn release_all_resources(&mut self) {
+        self.renderer = None;
+    }
+
+    /// Pastikan `D2dRenderer` siap dan terhubung ke `hwnd`, lalu gambar satu frame.
     fn paint(&mut self, hwnd: HWND) -> Result<()> {
-        if self.independent.is_none() {
-            self.independent = Some(create_device_independent_resources()?);
-        }
-        if self.device.is_none() {
-            let indep = self.independent.as_ref().expect("independent created");
-            let dev = create_device_resources(indep, hwnd, self.dpi, self.force_software)?;
-            self.additive_active = dev.device_context.is_some();
-            self.device = Some(dev);
+        if self.renderer.is_none() {
+            let mut r = D2dRenderer::new_with_software(self.force_software)?;
+            r.set_clear_color(BG_COLOR);
+            r.set_dpi(self.dpi);
+            r.attach(hwnd)?;
+            self.additive_active = r.additive_supported();
+            self.renderer = Some(r);
         }
 
-        let indep = self.independent.as_ref().expect("independent present");
-        let dev = self.device.as_ref().expect("device present");
-        let base_rt: ID2D1RenderTarget = dev.render_target.cast()?;
-        let size = unsafe { base_rt.GetSize() };
+        let renderer = self.renderer.as_mut().expect("renderer present");
+        if !renderer.is_attached() {
+            renderer.set_dpi(self.dpi);
+            renderer.attach(hwnd)?;
+            self.additive_active = renderer.additive_supported();
+        }
+
+        let (width, height) = renderer
+            .target_size_dip()
+            .unwrap_or((DEFAULT_WIDTH_DIP, DEFAULT_HEIGHT_DIP));
 
         let snap = self.feed.snapshot();
         let marks = self.feed.marks(&snap);
-        let shapes = layout::build_eps_chart_shapes(&snap, &marks, size.width, size.height);
+        let shapes = layout::build_eps_chart_shapes(&snap, &marks, width, height);
 
-        let result = draw_shapes(
-            indep,
-            &base_rt,
-            dev.device_context.as_ref(),
-            &dev.brushes,
-            &shapes,
-        );
-
-        match result {
-            Ok(()) => {
-                self.frames_drawn += 1;
-                Ok(())
-            }
-            Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
-                // GPU driver reset / ganti adapter / sleep-wake:
-                // buang device resources lalu minta repaint agar dibuat ulang otomatis.
-                release_device_resources(self);
-                unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-                Ok(())
-            }
-            Err(err) => Err(err.into()),
-        }
+        renderer.draw(&shapes)?;
+        self.frames_drawn += 1;
+        Ok(())
     }
 }
 
 /// Membuat jendela Win32 polos (900x260 DIP, dark title bar, DPI-aware).
-/// Penting: jendela dibuat dalam keadaan TERSEMBUNYI dulu (`WS_OVERLAPPEDWINDOW` tanpa `WS_VISIBLE`)
-/// dan belum membuat objek Direct2D apa pun, sehingga `--bench` bisa mengukur baseline RAM (a).
+/// Jendela dibuat dalam keadaan tersembunyi dulu agar `--bench` bisa mengukur baseline RAM (a).
 fn create_window(state: &mut AppState) -> Result<HWND> {
     unsafe {
         let hinstance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -1042,8 +403,6 @@ fn create_window(state: &mut AppState) -> Result<HWND> {
         };
         RegisterClassW(&wc);
 
-        // Hitung ukuran window luar agar area client tepat 900x260 DIP pada 96 DPI (lalu disesuaikan
-        // dengan DPI monitor setelah HWND dibuat).
         let mut rect = RECT {
             left: 0,
             top: 0,
@@ -1057,7 +416,7 @@ fn create_window(state: &mut AppState) -> Result<HWND> {
         let hwnd = CreateWindowExW(
             ex_style,
             class_name,
-            w!("NetWatch R1 — Direct2D Glow Bundles Prototype (minimize to release D2D)"),
+            w!("NetWatch R2 — Direct2D Glow Bundles (via ui::d2d)"),
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -1069,7 +428,6 @@ fn create_window(state: &mut AppState) -> Result<HWND> {
             Some((state as *mut AppState).cast::<c_void>()),
         )?;
 
-        // Aktifkan dark title bar Windows 10/11 agar serasi dengan latar #0b1118.
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -1078,7 +436,6 @@ fn create_window(state: &mut AppState) -> Result<HWND> {
             size_of::<i32>() as u32,
         );
 
-        // Sesuaikan ukuran awal terhadap DPI monitor aktual tempat jendela muncul.
         let dpi = GetDpiForWindow(hwnd);
         let dpi_f = if dpi > 0 { dpi as f32 } else { 96.0 };
         state.dpi = dpi_f;
@@ -1126,11 +483,7 @@ unsafe extern "system" fn wnd_proc(
     let state = unsafe { &mut *ptr };
 
     match msg {
-        WM_ERASEBKGND => {
-            // Direct2D menimpa seluruh area client dengan `Clear()`, jadi kita skip erase GDI
-            // supaya tidak ada kedipan putih saat resize.
-            LRESULT(1)
-        }
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             unsafe {
@@ -1146,19 +499,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_SIZE => {
             if wparam.0 as u32 == SIZE_MINIMIZED {
-                // Saat minimized: lepas SEMUA resource Direct2D + DirectWrite.
-                release_all_resources(state);
+                state.release_all_resources();
             } else {
                 let width = (lparam.0 & 0xFFFF) as u32;
                 let height = ((lparam.0 >> 16) & 0xFFFF) as u32;
                 if width > 0 && height > 0 {
-                    if let Some(dev) = &state.device {
-                        let res = unsafe { dev.render_target.Resize(&D2D_SIZE_U { width, height }) };
-                        if let Err(err) = res {
-                            if err.code() == D2DERR_RECREATE_TARGET {
-                                release_device_resources(state);
-                            }
-                        }
+                    if let Some(renderer) = &mut state.renderer {
+                        let _ = renderer.resize(width, height);
                     }
                     unsafe {
                         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1169,8 +516,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_SHOWWINDOW => {
             if wparam.0 == 0 {
-                // Window disembunyikan (`SW_HIDE`): lepas SEMUA objek Direct2D & DirectWrite!
-                release_all_resources(state);
+                state.release_all_resources();
             } else {
                 unsafe {
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1182,13 +528,10 @@ unsafe extern "system" fn wnd_proc(
             let new_dpi = (wparam.0 & 0xFFFF) as f32;
             if new_dpi > 0.0 {
                 state.dpi = new_dpi;
-                if let Some(dev) = &state.device {
-                    unsafe {
-                        dev.render_target.SetDpi(new_dpi, new_dpi);
-                    }
+                if let Some(renderer) = &mut state.renderer {
+                    renderer.set_dpi(new_dpi);
                 }
             }
-            // Pindahkan & ubah ukuran jendela sesuai saran Windows untuk DPI monitor baru.
             let suggested = unsafe { &*(lparam.0 as *const RECT) };
             unsafe {
                 let _ = SetWindowPos(
@@ -1207,8 +550,7 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER => {
             if wparam.0 == IDT_TICK_1S {
                 state.feed.advance_one_second();
-                // Hanya minta gambar ulang jika window tidak sedang hidden/released.
-                if state.device.is_some() {
+                if state.renderer.is_some() {
                     unsafe {
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
@@ -1217,14 +559,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            release_all_resources(state);
+            state.release_all_resources();
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
         }
         WM_DESTROY => {
-            release_all_resources(state);
+            state.release_all_resources();
             if state.interactive {
                 unsafe {
                     PostQuitMessage(0);
@@ -1237,99 +579,34 @@ unsafe extern "system" fn wnd_proc(
 }
 
 // ============================================================================
-// 6. Offscreen PNG rendering via WIC (`--png <path>`)
+// 4. Offscreen PNG rendering via `netwatch::ui::d2d` (`--png <path>`)
 // ============================================================================
 
-/// Render 1 frame offscreen ke PNG memakai WIC (`IWICBitmap` + `CreateWicBitmapRenderTarget`).
-/// Tidak membuka jendela sama sekali, memakai fungsi `layout` dan `draw_shapes` yang persis sama.
-fn render_to_png(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-
+fn render_to_png(path: &Path, force_software: bool) -> Result<()> {
     let width = DEFAULT_WIDTH_DIP as u32;
     let height = DEFAULT_HEIGHT_DIP as u32;
 
-    let indep = create_device_independent_resources()?;
     let feed = synthetic::SyntheticFeed::new();
     let snap = feed.snapshot();
     let marks = feed.marks(&snap);
     let shapes = layout::build_eps_chart_shapes(&snap, &marks, width as f32, height as f32);
 
-    unsafe {
-        let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                .context("CoCreateInstance(CLSID_WICImagingFactory) failed")?;
+    let mut renderer = D2dRenderer::new_with_software(force_software)?;
+    renderer.set_clear_color(BG_COLOR);
+    let additive = renderer.render_to_png(&shapes, (width, height), 96.0, path)?;
 
-        let bitmap = wic
-            .CreateBitmap(
-                width,
-                height,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapCacheOnLoad,
-            )
-            .context("IWICImagingFactory::CreateBitmap failed")?;
-
-        let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-        let rt = indep
-            .d2d_factory
-            .CreateWicBitmapRenderTarget(&bitmap, &rt_props)
-            .context("CreateWicBitmapRenderTarget failed")?;
-        rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-
-        let dc = rt.cast::<ID2D1DeviceContext>().ok();
-        let brushes = create_target_brushes(&rt)?;
-
-        draw_shapes(&indep, &rt, dc.as_ref(), &brushes, &shapes)
-            .context("draw_shapes on WIC render target failed")?;
-
-        // Tulis bitmap WIC ke file PNG.
-        let stream = wic.CreateStream()?;
-        let path_h = HSTRING::from(path.as_os_str());
-        stream.InitializeFromFilename(PCWSTR(path_h.as_ptr()), GENERIC_WRITE.0)?;
-
-        let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
-
-        let mut frame_opt: Option<IWICBitmapFrameEncode> = None;
-        let mut props_opt: Option<IPropertyBag2> = None;
-        encoder.CreateNewFrame(&mut frame_opt, &mut props_opt)?;
-        let frame = frame_opt.ok_or_else(|| anyhow!("CreateNewFrame returned None"))?;
-        frame.Initialize(props_opt.as_ref())?;
-        frame.SetSize(width, height)?;
-        let mut fmt_guid = GUID_WICPixelFormat32bppPBGRA;
-        frame.SetPixelFormat(&mut fmt_guid)?;
-        frame.WriteSource(&bitmap, std::ptr::null())?;
-        frame.Commit()?;
-        encoder.Commit()?;
-
-        println!(
-            "Saved PNG: {} ({}x{}, additive_blend={})",
-            path.display(),
-            width,
-            height,
-            dc.is_some()
-        );
-    }
-
+    println!(
+        "Saved PNG: {} ({}x{}, additive_blend={})",
+        path.display(),
+        width,
+        height,
+        additive
+    );
     Ok(())
 }
 
 // ============================================================================
-// 7. Benchmark mode (`--bench`): RAM & CPU measurement
+// 5. Benchmark mode (`--bench`): RAM & CPU measurement
 // ============================================================================
 
 #[derive(Debug, Clone, Copy)]
@@ -1390,8 +667,6 @@ fn read_cpu_times() -> Result<CpuTimes> {
     })
 }
 
-/// Kuras semua pesan Win32 yang sedang antre (non-blocking) agar `WM_SHOWWINDOW` / `WM_PAINT`
-/// dieksekusi sebelum kita mengambil angka memori.
 fn pump_pending_messages() {
     unsafe {
         let mut msg = MSG::default();
@@ -1402,7 +677,6 @@ fn pump_pending_messages() {
     }
 }
 
-/// Gambar `count` frame secara langsung (maju 1 detik tiap 10 frame agar kurva benar-benar berubah).
 fn draw_n_frames(state: &mut AppState, hwnd: HWND, count: usize) -> Result<()> {
     for i in 0..count {
         if i % 10 == 0 {
@@ -1414,8 +688,6 @@ fn draw_n_frames(state: &mut AppState, hwnd: HWND, count: usize) -> Result<()> {
     Ok(())
 }
 
-/// Jalankan animasi selama `duration` dengan laju `fps` menggunakan `MsgWaitForMultipleObjects`
-/// (tidur beneran di antara frame, bukan busy-loop) dan ukur CPU time lewat `GetProcessTimes`.
 fn measure_cpu_window(
     state: &mut AppState,
     hwnd: HWND,
@@ -1475,14 +747,13 @@ fn measure_cpu_window(
 }
 
 fn run_benchmark(force_software: bool) -> Result<()> {
-    // Pastikan logika layout murni sehat sebelum mulai benchmark.
     layout::self_check();
     let mode_label = if force_software {
         "SOFTWARE (D2D1_RENDER_TARGET_TYPE_SOFTWARE / WARP)"
     } else {
         "DEFAULT (hardware GPU if available)"
     };
-    println!("=== NetWatch R1 Direct2D Prototype Benchmark ===");
+    println!("=== NetWatch R2 Direct2D Backend Benchmark (via ui::d2d) ===");
     println!("Render target type: {mode_label}");
     println!("Layout self-check: PASS");
 
@@ -1491,7 +762,7 @@ fn run_benchmark(force_software: bool) -> Result<()> {
     pump_pending_messages();
 
     // (a) Sebelum membuat objek Direct2D / DirectWrite apa pun.
-    assert!(state.independent.is_none() && state.device.is_none());
+    assert!(state.renderer.is_none());
     let mem_a = read_memory()?;
 
     // (b) Tampilkan jendela dan gambar 120 frame.
@@ -1509,7 +780,7 @@ fn run_benchmark(force_software: bool) -> Result<()> {
     }
     pump_pending_messages();
     assert!(
-        state.device.is_none() && state.independent.is_none(),
+        state.renderer.is_none(),
         "D2D/DWrite objects must all be released when hidden"
     );
     std::thread::sleep(Duration::from_millis(150));
@@ -1528,7 +799,7 @@ fn run_benchmark(force_software: bool) -> Result<()> {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         pump_pending_messages();
-        assert!(state.device.is_none() && state.independent.is_none());
+        assert!(state.renderer.is_none());
         if cycle % 5 == 0 {
             let m = read_memory()?;
             cycle_samples.push((cycle, m));
@@ -1582,7 +853,6 @@ fn run_benchmark(force_software: bool) -> Result<()> {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     pump_pending_messages();
-    // Warm-up 1 frame agar pembuatan resource tidak masuk hitungan CPU animasi.
     state.paint(hwnd)?;
     pump_pending_messages();
 
@@ -1622,12 +892,11 @@ fn run_benchmark(force_software: bool) -> Result<()> {
         pct30
     );
 
-    // Bersih-bersih sebelum keluar.
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
     pump_pending_messages();
-    release_all_resources(&mut state);
+    state.release_all_resources();
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
@@ -1637,7 +906,7 @@ fn run_benchmark(force_software: bool) -> Result<()> {
 }
 
 // ============================================================================
-// 8. Interactive mode + CLI entrypoint
+// 6. Interactive mode + CLI entrypoint
 // ============================================================================
 
 fn run_interactive(force_software: bool) -> Result<()> {
@@ -1646,7 +915,6 @@ fn run_interactive(force_software: bool) -> Result<()> {
 
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        // Timer 1 detik untuk menggeser data sintetis & menggambar ulang grafik.
         SetTimer(Some(hwnd), IDT_TICK_1S, 1000, None);
     }
 
@@ -1672,7 +940,6 @@ impl Drop for ComGuard {
 }
 
 fn main() -> Result<()> {
-    // Per-monitor DPI awareness v2 harus dipanggil sebelum membuat jendela apa pun.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -1691,7 +958,7 @@ fn main() -> Result<()> {
         .collect();
     match filtered.as_slice() {
         ["--bench"] => run_benchmark(force_software),
-        ["--png", out] => render_to_png(Path::new(out)),
+        ["--png", out] => render_to_png(Path::new(out), force_software),
         [] => run_interactive(force_software),
         _ => {
             eprintln!("Usage:");
