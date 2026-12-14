@@ -874,3 +874,74 @@ Seluruh paket **U2 (U2c, U2b, U2a)** selesai dikerjakan berurutan di branch **`g
 1. **Laju animasi ambient Overview (25 fps):** saat ini scroll grafik Events/s dan pulsa strand/beam dibatasi 25 fps (40 ms) agar CPU tetap nyaman di **2,79%** (< 3% target). Jika ingin sedikit lebih cepat (30 fps ≈ ~3,4% CPU) atau lebih hemat daya lagi (20 fps ≈ ~2,1% CPU), cukup ubah satu konstanta `AMBIENT_OVERVIEW_INTERVAL_MS` di `src/ui/anim.rs`.
 2. **Intensitas pulsa cahaya di Overview (U2a):** apakah kilau simpul strand dan pulsa cahaya yang turun di sepanjang beam sudah pas dilihat langsung di layar, atau mau dibuat lebih halus / lebih terang lagi?
 3. **Modal konfirmasi kaca buram:** saat ini modal kaca in-window dipakai untuk *"Reset learned state…"* di Settings. Apakah pemilik ingin dialog lain (seperti dialog *"NetWatch core is not running"* saat `--ui` dibuka tanpa core) tetap memakai `MessageBoxW` native OS (karena jendela utama belum ada) — sudah pas seperti sekarang?
+
+---
+
+## Laporan Gemini (U3)
+
+Seluruh paket **U3 (U3a & U3b)** selesai dikerjakan di branch **`gemini/U3`** (dibuat dari `devel`, belum di-push; `main` dan riwayat lama tidak disentuh). Semua commit lulus build release, build examples, unit test, dan verifikasi `dumpbin` dengan **0 warning**.
+
+### Status & Commit per Sub-Task
+
+| Sub-task | Status | Commit | Ringkasan |
+|---|---|---|---|
+| **U3a** | ◐ | `74b6866` | **Perilaku saat pertama kali dibuka + `--autostart` + toggle Settings:** saat user menjalankan `netwatch.exe` secara manual dan core belum berjalan, core langsung mengirim `IpcControl::OpenOrFocusUi` agar dashboard langsung terbuka (jalur yang sama seperti klik "Open" di tray, ditambah `AllowSetForegroundWindow` + `SetForegroundWindow`). Ditambahkan flag `--autostart` di `src/cli.rs` (`LaunchMode::Core { autostart }`) dan fungsi murni `should_open_dashboard_on_start(autostart, open_dashboard_on_start)` sehingga `--autostart` **selalu** diam di tray apa pun isi setting. Ditambahkan field `open_dashboard_on_start: bool` di `SettingsConfig` (`#[serde(default = "default_true")]` supaya `settings.toml` lama tetap terbaca normal dengan nilai `true`), terjemahan EN/ID di `strings.rs` (*"Open dashboard on start"* / *"Buka dashboard saat mulai"*), toggle baru di **Settings → General**, dan `VERSION` IPC naik ke `10`. |
+| **U3b** | ◐ | `7d5bcee` | **Peluncuran kedua buka/fokuskan dashboard (lintas UIPI):** pesan `WM_APP + 2` diganti menjadi pesan jendela terdaftar `RegisterWindowMessageW("NetWatch.OpenOrFocusDashboard")` yang unik di sistem. Jendela tray tersembunyi milik core (`NetWatchCoreHost`) memanggil `ChangeWindowMessageFilterEx(hwnd, open_msg, MSGFLT_ALLOW, None)` pada `WM_CREATE` agar **hanya** pesan terdaftar ini yang diizinkan melewati UIPI dari proses non-elevated (pesan lain seperti `WM_COMMAND`/`WM_CLOSE`/`WM_DESTROY` tetap diblokir UIPI). Di `core_app.rs`, `try_acquire_single_instance` juga menangani `ERROR_ACCESS_DENIED` dari `CreateMutexW("Global\\NetWatchSingleInstance")` saat proses kedua non-elevated bertemu core elevated, lalu mengirim pesan terdaftar dan keluar bersih (bila `--autostart`, langsung keluar diam tanpa membuka UI). Jika UI sudah terbuka, `CoreToUi::Focus` memulihkan jendela jika diminimize lalu memanggil `BringWindowToTop` + `SetForegroundWindow`. |
+
+*(Status `◐` menunggu uji langsung sebagai Administrator oleh pemilik.)*
+
+### File Berubah
+- `src/cli.rs` — ubah `LaunchMode::Core` menjadi `LaunchMode::Core { autostart: bool }`, parse `--autostart`, tambah helper `should_open_dashboard_on_start`, dan tambah unit test.
+- `src/main.rs` — teruskan `autostart` ke `run_core_process(autostart)`.
+- `src/config.rs` — tambah `open_dashboard_on_start: bool` (default `true`, serde default `true`) pada `SettingsConfig` + test kompatibilitas file `settings.toml` lama.
+- `src/ipc/protocol.rs` — naikkan `VERSION` ke `10` (catatan perubahan `SettingsConfig::open_dashboard_on_start`).
+- `src/core_app.rs` — `run_core_process(autostart)`, langsung kirim `IpcControl::OpenOrFocusUi` pada peluncuran manual jika diaktifkan, dan helper `try_acquire_single_instance` untuk `ERROR_ALREADY_EXISTS` serta `ERROR_ACCESS_DENIED` (non-elevated → elevated).
+- `src/core_ipc.rs` — panggil `AllowSetForegroundWindow(child_pid)` saat `spawn_and_accept_ui` agar jendela UI baru langsung naik ke depan.
+- `src/tray_host.rs` — ganti `WM_RESTORE_INSTANCE` dengan `open_dashboard_message_id()` (`RegisterWindowMessageW`), `allow_open_dashboard_message()` (`ChangeWindowMessageFilterEx` + komentar UIPI), `existing_core_window_present()`, `notify_existing_core_instance()`, dan 2 unit test Win32.
+- `src/strings.rs` — tambah `StrKey::SetOpenDashboardOnStart` (EN: `"Open dashboard on start"`, ID: `"Buka dashboard saat mulai"`).
+- `src/ui/anim.rs` — tambah konstanta animasi toggle `TOGGLE_OPEN_DASHBOARD_ON_START`.
+- `src/ui/tabs/settings.rs` — tambah `SettingsHit::ToggleOpenDashboardOnStart`, baris toggle di kartu **General** (tinggi kartu `206` DIP, `row_h = 32` DIP — semua 7 kartu tetap muat rapi di `1440×900` tanpa scroll), dan assertion hit-test di unit test.
+- `src/ui/window.rs` — tangani klik `ToggleOpenDashboardOnStart`, panggil `SetForegroundWindow` saat jendela baru tampil, dan tambah `BringWindowToTop` sebelum `SetForegroundWindow` pada `UiEvent::Focus`.
+- `design/ui-preview/settings.png` & `design/ui-preview/settings-small.png` — dirender ulang dan diperiksa visual.
+
+### Verifikasi Build & Test
+- `cargo test`: **112/112 lulus** (0 gagal, 0 warning), termasuk 5 unit test baru:
+  - `cli::tests::autostart_flag_selects_core_autostart`
+  - `cli::tests::should_open_dashboard_respects_autostart_and_setting`
+  - `config::tests::settings_old_file_without_open_dashboard_defaults_to_true`
+  - `tray_host::tests::open_dashboard_message_id_is_registered_and_stable`
+  - `tray_host::tests::registered_message_filter_and_notify_delivers_to_hidden_window`
+- `cargo test --examples`: **5/5 lulus** (0 warning).
+- `cargo build --release`: **lulus, 0 warning**.
+- `cargo build --release --examples`: **lulus, 0 warning**.
+
+### Preview PNG yang Diperbarui (`design/ui-preview/`)
+- `design/ui-preview/settings.png` (1440×900, 2 kolom): kartu **General** menampilkan baris baru **Open dashboard on start** (toggle ON biru) tepat di bawah **Start with Windows** (OFF); seluruh 7 kartu tetap muat bersih tanpa scrollbar atau teks terpotong.
+- `design/ui-preview/settings-small.png` (1000×620, 1 kolom + scrollbar): kartu **General** rapi sejajar tanpa tumpang tindih.
+
+### Verifikasi `dumpbin` pada `target\release\netwatch.exe`
+- **`dumpbin /dependents`:**
+  - **Normal imports:** hanya DLL OS & capture standar — **tidak ada** `d2d1.dll`, `dwrite.dll`, `d3d11.dll`, `dxgi.dll`, atau `windowscodecs.dll`.
+  - **Delay load imports:** tetap hanya **`d2d1.dll`** dan **`dwrite.dll`**.
+- **`dumpbin /headers`:**
+  - **Resource Directory:** `26B000 [37F68]` (`.rsrc = 0x38000` — ikon aplikasi, ikon tray, dan manifest tetap utuh; `build.rs` tidak disentuh).
+
+### Audit "Start with Windows" Saat Ini (Belum Diubah)
+- **Yang sudah ada hari ini:** field `start_with_windows: bool` (default `false`) di `SettingsConfig` (`src/config.rs`) dan toggle *"Start with Windows"* di **Settings → General** (`src/ui/tabs/settings.rs` + `src/ui/window.rs`). Saat diubah, nilainya hanya disimpan ke `%ProgramData%\NetWatch\settings.toml` (*store-only*).
+- **Yang belum ada (belum diimplementasikan sesuai instruksi):** belum ada kode yang mendaftarkan atau menghapus autostart di Windows — tidak ada penulisan registry `CurrentVersion\Run`, tidak ada tugas Task Scheduler (`schtasks` / COM `ITaskService`), dan tidak ada shortcut di folder Startup.
+- **Catatan penting untuk implementasi nanti:** karena `netwatch.exe` memakai manifest `requireAdministrator`, entri registry biasa `HKCU\...\CurrentVersion\Run` akan diblokir diam-diam oleh Windows saat login (tidak jalan karena butuh UAC). Cara yang benar di Windows nanti adalah membuat **Scheduled Task** (pemicu *At log on*, *Run with highest privileges*) yang menjalankan `"<path>\netwatch.exe" --autostart` — flag `--autostart` sudah siap dari U3a ini.
+
+### Checklist Uji Manual untuk Pemilik (jalankan sebagai Administrator)
+*(Tutup dulu `netwatch.exe` lama di tray sebelum `cargo build --release` setelah merge `gemini/U3`.)*
+1. **Peluncuran manual pertama (default ON):** pastikan tidak ada `netwatch.exe` berjalan, lalu jalankan `target\release\netwatch.exe` (klik ganda / terminal admin) → ikon tray muncul **dan** jendela dashboard langsung terbuka di depan layar.
+2. **Cek Settings → General:** buka tab **Settings** → pastikan toggle **Open dashboard on start** terlihat di kartu **General** dalam posisi ON (cek juga saat bahasa diubah ke **Bahasa Indonesia** → tampil *"Buka dashboard saat mulai"*).
+3. **Peluncuran kedua saat dashboard sudah terbuka (terhalang / minimize):** tutup jendela lain di depan NetWatch (atau minimize NetWatch), lalu jalankan `target\release\netwatch.exe` lagi → tidak muncul proses/jendela kedua; jendela dashboard yang sudah ada langsung muncul/naik ke depan layar, lalu proses kedua keluar.
+4. **Peluncuran kedua saat dashboard ditutup (core di tray):** tutup jendela dashboard (`X`), pastikan hanya core di tray, lalu jalankan `target\release\netwatch.exe` lagi → dashboard langsung terbuka kembali dan proses kedua keluar.
+5. **Peluncuran kedua non-elevated → core elevated (uji UIPI):** dengan core berjalan elevated, jalankan `cmd /c "set __COMPAT_LAYER=RunAsInvoker && target\release\netwatch.exe"` dari terminal biasa (non-admin) → tidak ada prompt UAC, proses kedua langsung mengirim pesan terdaftar lewat UIPI, dashboard terbuka/naik ke depan, dan proses kedua keluar bersih.
+6. **Matikan "Open dashboard on start":** matikan toggle di Settings → General, keluar total dari NetWatch (*Exit* di tray), lalu jalankan `target\release\netwatch.exe` manual → hanya ikon tray yang muncul (dashboard tidak otomatis terbuka).
+7. **Uji `--autostart`:** nyalakan kembali toggle **Open dashboard on start** ke ON, keluar total dari NetWatch, lalu jalankan `target\release\netwatch.exe --autostart` → tetap diam di tray saja (dashboard tidak terbuka). Jalankan `target\release\netwatch.exe --autostart` sekali lagi saat core sudah aktif → tetap diam, tidak membuka dashboard.
+8. **Cek RAM core:** tutup UI (`X`) → proses `--ui` hilang, RAM core tetap rendah (~3–15 MB) tanpa `d2d1.dll` / `dwrite.dll`.
+
+### Pertanyaan Terbuka untuk Pemilik
+1. **Implementasi registrasi "Start with Windows" berikutnya:** apakah nanti pemilik ingin memakai **Task Scheduler** (*At log on*, *Run with highest privileges*, argumen `--autostart`) agar bisa langsung aktif elevated tanpa prompt UAC saat login?
+2. **Perilaku dialog WFP saat `--autostart`:** saat ini jika WFP audit belum aktif dan core baru mulai, `core_app.rs` menampilkan `MessageBoxW` izin WFP. Apakah saat `--autostart` nanti dialog WFP itu sebaiknya dilewati (tidak muncul popup saat baru login Windows)?
