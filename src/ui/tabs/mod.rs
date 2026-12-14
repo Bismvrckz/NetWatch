@@ -59,9 +59,152 @@ pub fn truncate_text(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Approximate advance width (in DIP) of one Segoe UI character at `font_size` and `weight`.
+///
+/// Why a proportional estimator instead of a fixed `chars * 0.56`?
+/// Narrow characters (`i`, `l`, `.`, `:`, `1`, spaces) are roughly half the width of `m`/`W`,
+/// so measuring glyph-by-glyph keeps truncation consistent across IPs, domains, paths, and
+/// prose without requiring a DirectWrite COM call inside pure layout code.
+pub fn char_width_dip(ch: char, font_size: f32, weight: FontWeight) -> f32 {
+    if !font_size.is_finite() || font_size <= 0.0 {
+        return 0.0;
+    }
+    let weight_scale = match weight {
+        FontWeight::Light => 0.96,
+        FontWeight::Normal => 1.0,
+        FontWeight::SemiBold => 1.04,
+        FontWeight::Bold => 1.08,
+    };
+    let factor = match ch {
+        ' ' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' | '·' => 0.27,
+        'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '(' | ')' | '[' | ']' | '/' | '\\' | '-' => 0.34,
+        '1' => 0.46,
+        '0'..='9' => 0.53,
+        'm' | 'w' => 0.81,
+        'M' | 'W' => 0.90,
+        'A'..='Z' => 0.66,
+        '—' | '–' => 0.76,
+        '…' => 0.70,
+        _ => 0.525,
+    };
+    font_size * factor * weight_scale
+}
+
+/// Estimate the rendered width (in DIP) of a single-line Segoe UI string.
+pub fn measure_text_w(text: &str, font_size: f32, weight: FontWeight) -> f32 {
+    text.chars()
+        .map(|ch| char_width_dip(ch, font_size, weight))
+        .sum()
+}
+
+/// Truncate `text` to fit within `max_w` DIP (appending `…` when clipped).
+///
+/// Uses [`measure_text_w`] so narrow columns (e.g. IPs with dots/ones vs uppercase words)
+/// truncate consistently by visual width rather than raw character count.
+pub fn truncate_text_to_width(
+    text: &str,
+    max_w: f32,
+    font_size: f32,
+    weight: FontWeight,
+) -> String {
+    if !max_w.is_finite() || max_w <= 0.0 || text.is_empty() {
+        return String::new();
+    }
+    if measure_text_w(text, font_size, weight) <= max_w {
+        return text.to_string();
+    }
+    let ellipsis_w = char_width_dip('…', font_size, weight);
+    if max_w <= ellipsis_w {
+        return "…".to_string();
+    }
+    let budget = max_w - ellipsis_w;
+    let mut used = 0.0_f32;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let cw = char_width_dip(ch, font_size, weight);
+        if used + cw > budget {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    // Trim trailing spaces so we don't render awkward `"word …"`.
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push('…');
+    out
+}
+
+/// Draw single-line text with explicit inter-character letter spacing (in DIP),
+/// matching CSS `letter-spacing` on uppercase table headers (`table.t th`).
+#[allow(clippy::too_many_arguments)]
+pub fn push_tracked_text(
+    shapes: &mut Vec<Shape>,
+    x: f32,
+    baseline_y: f32,
+    text: &str,
+    size: f32,
+    weight: FontWeight,
+    color: Color,
+    tracking: f32,
+) {
+    let mut cursor_x = x;
+    for ch in text.chars() {
+        let adv = char_width_dip(ch, size, weight);
+        if ch != ' ' {
+            shapes.push(Shape::Text {
+                pos: Point::new(cursor_x + adv * 0.5, baseline_y),
+                text: ch.to_string(),
+                size,
+                weight,
+                color,
+                align: TextAlign::Center,
+            });
+        }
+        cursor_x += adv + tracking;
+    }
+}
+
+/// Draw a minimal translucent vertical scrollbar thumb inside `track` when `max_scroll > 0`.
+/// Returns the thumb rect so callers can support mouse dragging if desired.
+pub fn push_scrollbar(
+    shapes: &mut Vec<Shape>,
+    track: Rect,
+    scroll: f32,
+    max_scroll: f32,
+    viewport_h: f32,
+    dark_theme: bool,
+) -> Option<Rect> {
+    if max_scroll <= 0.5 || track.h <= 12.0 || track.w <= 2.0 {
+        return None;
+    }
+    let total_h = viewport_h + max_scroll;
+    let thumb_h = ((viewport_h / total_h) * track.h).clamp(24.0, track.h);
+    let frac = (scroll / max_scroll).clamp(0.0, 1.0);
+    let thumb_y = track.y + frac * (track.h - thumb_h);
+    let thumb = Rect::new(track.x, thumb_y, track.w, thumb_h);
+    let fill = if dark_theme {
+        Color::rgba8(160, 190, 220, 0.22)
+    } else {
+        Color::rgba8(40, 62, 86, 0.24)
+    };
+    shapes.push(Shape::RoundRect {
+        x: thumb.x,
+        y: thumb.y,
+        w: thumb.w,
+        h: thumb.h,
+        radius: (thumb.w * 0.5).min(4.0),
+        fill: Some(Brush::Solid(fill)),
+        stroke: None,
+        blend: BlendMode::Normal,
+    });
+    Some(thumb)
+}
+
 /// Estimate the width in DIP of a single-line Segoe UI label.
 pub fn approx_text_w(text: &str, font_size: f32) -> f32 {
-    text.chars().count() as f32 * font_size * 0.56
+    measure_text_w(text, font_size, FontWeight::Normal)
 }
 
 /// Format byte counts compactly matching `kb()` in `design/mockup/index.html`.

@@ -557,3 +557,59 @@ App jalan sebagai admin, Overview/Connections/Settings tampil. Catatan:
 1. **Overview → Connection activity (kanan):** label beam saling tumpang tindih kalau banyak alert di waktu/skor berdekatan (mis. 4 alert wininit/spoolsv di 16:06:20). Dicatat dulu, solusi belum diputuskan (opsi: gabung beam berdekatan jadi satu "×N", atau label cuma untuk hover/yang terpilih).
 2. **Connections → tabel:** masih kasar, perlu dipoles + tambah kolom lokasi file (path exe). → dikerjakan (P-polish).
 3. **Settings → sidebar kiri:** nggak berguna, semua section udah kelihatan di satu layar. → dihapus, grid pakai lebar penuh (P-polish).
+
+---
+
+## Laporan Gemini (polish)
+
+Dua catatan pemilik dari uji pertama (**poin 2: tabel Connections** dan **poin 3: Settings tanpa sidebar kiri**) selesai dikerjakan di branch **`gemini/polish`** (dibuat dari `devel`, belum di-push; `main`, history lama, dan grafik Overview beams pada poin 1 tidak disentuh).
+
+### Apa yang berubah
+1. **P-polish 1 — Tabel Connections & kolom Path (`9d5ec19`):**
+   - Mengganti Win32 ListView native (`WC_LISTVIEWW`) di tab Connections dengan tabel **Direct2D virtual** (hanya menggambar baris yang tampak di layar, sehingga tetap ringan untuk ribuan koneksi dan tampilan runtime `--ui` 100% identik dengan preview PNG & panel kaca buram).
+   - **Gaya baris sesuai mockup:** baris `SUS` memakai tint merah sangat tipis (`rgba(255,77,61,.07)`) + bilah aksen 3 px di kiri; `UNUSUAL` memakai tint amber tipis (`rgba(255,181,71,.05)`) + bilah aksen 3 px; `NEW` hanya memakai bilah biru 3 px tanpa blok warna latar; `WIN` dan `LOCAL` memakai teks redup (`#9aa7b4` / `#6f7d8b`).
+   - **Pil verdict (`span.v`):** kolom Verdict kini menampilkan pil badge ringkas (`push_verdict_pill`) yang konsisten dengan bagian lain aplikasi.
+   - **Kolom responsif & isi panel penuh:** kolom `Local` dan `Service` dihapus dari tabel (Service ditampilkan sebagai teks redup ` · svc` di belakang nama proses + PID; alamat Local tetap ada di panel detail). Enam kolom kecil dibuat tetap (`Time`, `Verdict`, `Dir`, `Proto`, `Port`, `Sent / Recv`), sementara sisa lebar dibagi secara proporsional untuk `Process (PID)`, `Remote`, `Domain`, `Path`, dan `Reason` lewat helper murni `solve_connection_column_widths` (dengan batas atas 152 DIP untuk `Remote` supaya layar lebar 2000 px memberi ruang lega ke `Path` dan `Reason`).
+   - **Header & garis pemisah:** header huruf kapital 10 px redup dengan *letter spacing* `1.1 px`, garis antar-baris sangat tipis (`rgba(160,190,220,.06)`), tanpa garis kisi vertikal.
+   - **Kolom Path:** menampilkan lokasi exe dari `process_path` secara ringkas dengan mempertahankan bagian akhir path (mis. `…\Temp\updater_x.exe`, `…\app\claude.exe`) lewat helper murni `shorten_path_to_width`; path lengkap tetap ada di panel detail, dan kotak pencarian mencocokkan isi path.
+   - **Pemotongan teks & footer:** pemotongan teks memakai perkiraan lebar proporsional Segoe UI (`measure_text_w` / `truncate_text_to_width`) agar konsisten di semua kolom; footer `"N rows"` dijaga ketat di dalam `content_rect` agar tidak pernah terpotong di bawah jendela.
+   - **Interaksi tetap lengkap:** klik baris untuk pilih, klik kanan baris untuk menu *Trust process* / *Trust destination*, scroll roda mouse + tarik scrollbar, navigasi tombol panah Atas/Bawah/PageUp/PageDown/Home/End, serta semua chip filter & pencarian.
+2. **P-polish 2 — Settings tanpa sidebar kiri (`6ca20c4`):**
+   - Menghapus panel navigasi kiri, enum `SettingsSection`, `SettingsHit::Nav`, serta state/offset scroll terkait dari `src/ui/tabs/settings.rs` dan `src/ui/window.rs`.
+   - Ketujuh kartu pengaturan kini memakai **lebar penuh** dalam grid 2 kolom dengan jarak (*gutter*) rata 14 px dan tinggi baris sejajar di tiap pasangan kartu.
+   - Pada ukuran 1440×900, seluruh 7 kartu (termasuk kartu `About` di kiri bawah) muat utuh tanpa terpotong (`body_max_scroll == 0.0`). Jika jendela dibuat pendek (mis. 1280×600) atau daftar *Trusted list* panjang, area panel **bisa di-scroll vertikal** dengan roda mouse dan menampilkan indikator scrollbar tipis di sisi kanan tanpa tumpang tindih.
+
+### Commits (`gemini/polish`)
+- `9d5ec19` — `P-polish 1: polish Connections table with responsive columns, verdict pills, and Path column`
+- `6ca20c4` — `P-polish 2: remove Settings left nav and use full-width 2-column grid`
+- *(commit laporan ini di `ROADMAP.md` menyusul tepat setelahnya)*
+
+### Verifikasi Build, Test & `dumpbin`
+- `cargo test`: **81/81 lulus** (0 gagal, 0 warning), termasuk test baru/diperbarui:
+  - `ui::tabs::connections::tests::column_width_solver_fills_panel_at_normal_wide_and_narrow_widths`
+  - `ui::tabs::connections::tests::path_shortening_keeps_end_of_path_and_fits_width`
+  - `ui::tabs::connections::tests::filtering_respects_verdict_direction_history_loopback_and_path_search`
+  - `ui::tabs::connections::tests::table_row_hit_testing_scrolling_and_footer_bounds_work_at_all_sizes`
+  - `ui::tabs::settings::tests::layout_settings_uses_full_width_two_column_grid_and_scrolls_when_short`
+- `cargo test --examples`: **5/5 lulus** (termasuk verifikasi PNG 1440×900 dan `connections-wide.png` 2000×1000 di `ui_preview`).
+- `cargo build --release --examples`: lulus, **0 warning**.
+- `cargo build --release`: saat dijalankan langsung ke `target\release\netwatch.exe`, Windows mengembalikan `Access is denied (os error 5)` karena proses `netwatch.exe` (PID 8708) sedang berjalan di mesin pemilik. Untuk memverifikasi kompilasi, linking penuh, dan `dumpbin`, build release dijalankan bersih ke folder target sementara (`cargo build --release --target-dir %TEMP%\netwatch-polish-check`) → **lulus, 0 warning**. (Setelah pemilik menutup NetWatch yang sedang jalan di tray, `cargo build --release` biasa akan memperbarui `target\release\netwatch.exe`.)
+- **`dumpbin /dependents` pada `netwatch.exe` hasil build release:**
+  - **Normal imports:** hanya DLL standar Windows & capture (tidak ada `d2d1.dll`, `dwrite.dll`, `windowscodecs.dll`, `d3d11.dll`, maupun `dxgi.dll`).
+  - **Delay load imports:** hanya **`d2d1.dll`** dan **`dwrite.dll`**.
+
+### Preview PNG yang diperbarui
+- `design/ui-preview/connections.png` (1440×900) — tabel Connections polesan + kolom `PATH` + footer `"212 rows"` utuh.
+- `design/ui-preview/connections-wide.png` (2000×1000) — bukti tabel mengisi 100% lebar panel di jendela lebar dengan `PATH` dan `REASON` lega.
+- `design/ui-preview/settings.png` (1440×900) — Settings grid 2 kolom lebar penuh tanpa sidebar kiri, seluruh 7 kartu utuh tanpa terpotong.
+
+### Perbedaan jujur dibanding `design/mockup/index.html`
+1. **Kolom `PATH` menggantikan `SIGNER` di tabel Connections:** sesuai permintaan pemilik, tabel menampilkan kolom `PATH` (lokasi exe yang dipersingkat) dan tetap menampilkan `Signer` di panel detail kanan; mockup HTML asli tidak punya kolom `Path`.
+2. **Pengukuran lebar teks pemotongan (`…`):** belum memanggil `IDWriteTextLayout` per sel karena fungsi layout dijaga murni Rust tanpa ketergantungan DirectWrite/Win32 (agar semua unit test jalan tanpa COM/GPU). Pemotongan memakai estimator lebar karakter proporsional Segoe UI (`measure_text_w`) yang jauh lebih konsisten daripada hitungan jumlah karakter datar dan sudah dikalibrasi terhadap hasil render PNG.
+3. **Settings tanpa sidebar kiri:** sengaja berbeda dari `#v-settings` mockup sesuai catatan pemilik (poin 3). Kontrol di dalamnya tetap sama dengan V5 (segmented control kaca untuk *Language* & *Keep log*, tombol jam klik untuk *Quiet hours*, serta info *Exits UI (frees GPU RAM)* untuk arsitektur 2 proses).
+4. **Teks alasan Indonesia:** belum diterjemahkan ke bahasa Inggris (memang masuk task terpisah **B8**).
+
+### Pertanyaan terbuka untuk pemilik
+1. **Urutan kolom `PATH`:** saat ini `PATH` diletakkan sebelum `REASON` (menjaga kolom `Time`–`Sent / Recv` sama persis dengan urutan mockup). Apakah posisi ini sudah pas, atau lebih nyaman jika `PATH` langsung di sebelah kanan `PROCESS (PID)`?
+2. **Kartu `About` di Settings:** saat ini menempati kolom kiri baris terakhir (lebar 50% sama dengan kartu lain) agar pasangan key-value tidak terlalu renggang. Apakah mau dibiarkan seperti ini atau direntangkan lebar penuh?
+3. **Build ulang exe produksi:** jangan lupa keluar dari `netwatch.exe` yang sedang aktif di tray (PID 8708) sebelum menjalankan `cargo build --release` setelah merge `gemini/polish`.
