@@ -778,3 +778,8 @@ Saat tidak ada gerakan mouse / transisi selesai, timer 60 fps otomatis mati dan 
 2. **Klik beam di Overview untuk pin label (U1d):** selain tampil saat hover, saat ini klik pada sebuah beam akan me-pin label beam tersebut (klik lagi atau klik area kosong untuk melepas). Apakah perilaku pin ini terasa membantu, atau lebih suka murni hover saja?
 3. **Kecepatan animasi (U1e):** durasi saat ini 140 ms (hover), 150–160 ms (fade & toggle), 180–200 ms (segmented & slide tab). Kalau terasa terlalu cepat atau terlalu lambat, tinggal ubah konstanta `DUR_*_MS` di `src/ui/anim.rs`.
 
+
+## Catatan pemilik (14 Des, setelah U1)
+1. **Strands Overview ngebosenin**, dan beam yang naik ke atas gak jelas nyambung ke mana (ujung atasnya pudar, gak keliatan nempel ke strand proses di ribbon). → U2a.
+2. **Animasi masih patah-patah**: modal muncul, ganti tab, highlight, grafik events per second. → U2b.
+3. **Resize jendela masih clunky** di semua tab. → U2c.
