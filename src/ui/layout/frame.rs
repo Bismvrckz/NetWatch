@@ -14,6 +14,8 @@
 
 use std::f32::consts::TAU;
 
+use crate::config::LanguageSetting;
+use crate::strings::{StrKey, t, tf1};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::sanitize_f32;
 use crate::ui::shapes::{
@@ -41,12 +43,16 @@ impl Tab {
     ];
 
     pub const fn label(self) -> &'static str {
+        self.label_lang(LanguageSetting::En)
+    }
+
+    pub const fn label_lang(self, lang: LanguageSetting) -> &'static str {
         match self {
-            Tab::Overview => "Overview",
-            Tab::Connections => "Connections",
-            Tab::Processes => "Processes",
-            Tab::Log => "Log",
-            Tab::Settings => "Settings",
+            Tab::Overview => t(lang, StrKey::TabOverview),
+            Tab::Connections => t(lang, StrKey::TabConnections),
+            Tab::Processes => t(lang, StrKey::TabProcesses),
+            Tab::Log => t(lang, StrKey::TabLog),
+            Tab::Settings => t(lang, StrKey::TabSettings),
         }
     }
 }
@@ -78,6 +84,7 @@ pub struct FrameInput {
     pub active_tab: Tab,
     pub dark_theme: bool,
     pub effects: EffectsMode,
+    pub lang: LanguageSetting,
     pub paused: bool,
     pub status: StatusBarData,
     pub hover: Option<Point>,
@@ -225,6 +232,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         (w, h),
         input.dark_theme,
         input.effects,
+        input.lang,
         &c,
     );
     push_icon_buttons(
@@ -243,6 +251,7 @@ pub fn layout_frame(input: &FrameInput, size: (f32, f32)) -> FrameLayout {
         &mut shapes,
         Rect::new(pad_x, status_y, (w - pad_x * 2.0).max(40.0), status_h),
         &input.status,
+        input.lang,
         &c,
     );
 
@@ -384,7 +393,7 @@ pub fn layout_placeholder_tab(
     let center = content_rect.center();
     shapes.push(Shape::Text {
         pos: Point::new(center.x, center.y - 4.0),
-        text: "Coming soon".to_string(),
+        text: t(LanguageSetting::En, StrKey::ComingSoon).to_string(),
         size: 20.0,
         weight: FontWeight::Light,
         color: c.text,
@@ -644,6 +653,7 @@ fn push_tab_pill(
     window_size: (f32, f32),
     dark_theme: bool,
     effects: EffectsMode,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) {
     // Frosted pill container (flat in Simple mode).
@@ -714,7 +724,7 @@ fn push_tab_pill(
         };
         shapes.push(Shape::Text {
             pos: Point::new(label_x, r.y + r.h * 0.5 + 4.2),
-            text: tab.label().to_string(),
+            text: tab.label_lang(lang).to_string(),
             size: 12.0,
             weight: if is_active {
                 FontWeight::SemiBold
@@ -891,17 +901,18 @@ fn push_status_bar(
     shapes: &mut Vec<Shape>,
     rect: Rect,
     status: &StatusBarData,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) {
     let y = rect.y + rect.h * 0.5 + 4.0;
 
     // Left badge: live status / paused / disconnected.
     let (dot_col, state_label) = if status.disconnected {
-        (c.red, "Disconnected from NetWatch core")
+        (c.red, t(lang, StrKey::StatusDisconnected))
     } else if status.paused {
-        (c.amber, "Capture paused")
+        (c.amber, t(lang, StrKey::StatusPaused))
     } else {
-        (c.green, "Monitoring active")
+        (c.green, t(lang, StrKey::StatusMonitoring))
     };
 
     let dot_center = Point::new(rect.x + 6.0, rect.y + rect.h * 0.5);
@@ -934,14 +945,14 @@ fn push_status_bar(
         _ => "--".to_string(),
     };
     let wfp_val = if status.wfp_active {
-        "active"
+        t(lang, StrKey::StatusWfpActive)
     } else {
-        "inactive"
+        t(lang, StrKey::StatusWfpInactive)
     };
     let segments: Vec<(&str, String, Color)> = vec![
         (
-            "Events lost ",
-            format!("{} (60 s)", status.events_lost_60s),
+            t(lang, StrKey::StatusEventsLostPrefix),
+            tf1(lang, StrKey::StatusEventsLostWindow, status.events_lost_60s),
             if status.events_lost_60s > 0 {
                 c.red
             } else {
@@ -949,13 +960,13 @@ fn push_status_bar(
             },
         ),
         (
-            "WFP ",
+            t(lang, StrKey::StatusWfpPrefix),
             wfp_val.to_string(),
             if status.wfp_active { c.green } else { c.amber },
         ),
-        ("RAM ", ram_val, c.text),
+        (t(lang, StrKey::StatusRamPrefix), ram_val, c.text),
         (
-            "Active connections ",
+            t(lang, StrKey::StatusActiveConnsPrefix),
             status.active_connections.to_string(),
             c.text,
         ),
@@ -1024,6 +1035,7 @@ mod tests {
             active_tab: tab,
             dark_theme: dark,
             effects: EffectsMode::Full,
+            lang: LanguageSetting::En,
             paused: false,
             status: StatusBarData {
                 events_lost_60s: 12,

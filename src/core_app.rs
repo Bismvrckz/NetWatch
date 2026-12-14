@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossbeam_channel::unbounded;
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO};
@@ -31,6 +32,7 @@ use crate::ipc::pipe::PipeServer;
 use crate::ipc::protocol::init_process_epoch;
 use crate::logger::{load_state, JsonlLogger};
 use crate::model::ConnEvent;
+use crate::strings::{StrKey, t};
 use crate::tray_host::{notify_existing_core_instance, run_tray_host, TrayHostContext};
 
 /// Titik masuk utama untuk proses **core** NetWatch.
@@ -82,15 +84,17 @@ pub fn run_core_process() -> Result<()> {
     let wfp_prev_path = paths.data_dir.join("wfp_audit_prev.txt");
     let mut audit_state = query_wfp_audit_state();
     if matches!(audit_state, AuditPolState::Disabled | AuditPolState::Partial) {
+        let lang = shared_settings
+            .read()
+            .map(|s| s.language)
+            .unwrap_or_default();
+        let body = HSTRING::from(t(lang, StrKey::WfpDialogBody));
+        let title = HSTRING::from(t(lang, StrKey::WfpDialogTitle));
         let answer = unsafe {
             MessageBoxW(
                 None,
-                windows::core::w!(
-                    "WFP Audit ('Filtering Platform Connection') belum aktif.\n\n\
-                     Aktifkan sekarang agar ICMP (ping) & raw socket ikut terpantau?\n\
-                     (Catatan: Security log Windows akan lebih cepat terisi. Bisa dimatikan lagi kapan saja dari menu tray.)"
-                ),
-                windows::core::w!("NetWatch — Izin WFP Audit"),
+                PCWSTR(body.as_ptr()),
+                PCWSTR(title.as_ptr()),
                 MB_YESNO | MB_ICONQUESTION,
             )
         };

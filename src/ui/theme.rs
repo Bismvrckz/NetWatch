@@ -46,11 +46,12 @@ impl ThemeMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: crate::config::LanguageSetting) -> &'static str {
+        use crate::strings::{StrKey, t};
         match self {
-            Self::System => "Tema: Sistem",
-            Self::Light => "Tema: Terang",
-            Self::Dark => "Tema: Gelap",
+            Self::System => t(lang, StrKey::ThemeSystem),
+            Self::Light => t(lang, StrKey::ThemeLight),
+            Self::Dark => t(lang, StrKey::ThemeDark),
         }
     }
 

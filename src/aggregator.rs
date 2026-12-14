@@ -17,12 +17,19 @@ use crate::procinfo::{ProcCache, SignatureStatus};
 use crate::stats::{
     EventKind, EventRateSnapshot, EventRateTracker, ProcessByteSnapshot, ProcessByteTracker,
 };
+use crate::strings::{Reason, ReasonKey, format_reasons_list};
 
 #[derive(Debug, Clone)]
 pub struct SuspiciousAlert {
     pub process_name: String,
     pub remote: String,
-    pub reason: String,
+    pub reasons: Vec<Reason>,
+}
+
+impl SuspiciousAlert {
+    pub fn reason_text(&self, lang: crate::config::LanguageSetting) -> String {
+        format_reasons_list(&self.reasons, lang)
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -241,7 +248,7 @@ impl Aggregator {
                         self.pending_alerts.push(SuspiciousAlert {
                             process_name: conn.process_name.clone(),
                             remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
-                            reason: conn.reasons_text(),
+                            reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
                         });
                     }
                     self.logger.log_connection(&conn, "new");
@@ -353,7 +360,7 @@ impl Aggregator {
                     {
                         conn.verdict = Verdict::App;
                         conn.score = 0;
-                        conn.reasons = vec![("Whitelist proses".to_string(), 0)];
+                        conn.reasons = vec![(Reason::simple(ReasonKey::WhitelistProcess), 0)];
                         self.logger.log_connection(conn, "verdict_change");
                     }
                 }
@@ -386,7 +393,7 @@ impl Aggregator {
                     if host_match && port_match && conn.verdict != Verdict::Local {
                         conn.verdict = Verdict::App;
                         conn.score = 0;
-                        conn.reasons = vec![("Whitelist tujuan".to_string(), 0)];
+                        conn.reasons = vec![(Reason::simple(ReasonKey::WhitelistDestination), 0)];
                         self.logger.log_connection(conn, "verdict_change");
                     }
                 }
@@ -755,7 +762,7 @@ impl Aggregator {
             wfp_blocked_count: blocked_count,
         });
         if blocked && blocked_count < 3 {
-            reasons.push(("Diblokir firewall (WFP 5157)".to_string(), 0));
+            reasons.push((Reason::simple(ReasonKey::WfpBlockedOnce), 0));
         }
 
         let is_new_destination = self.classifier.check_and_mark_destination(

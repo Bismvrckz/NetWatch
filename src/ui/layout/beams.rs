@@ -9,6 +9,8 @@
 //! - Hover: hovering a beam highlights it, dims other beams, and fills `hover_card` data;
 //!   hovering the top ribbon highlights the nearest process strand.
 
+use crate::config::LanguageSetting;
+use crate::strings::{StrKey, t};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::{Lcg, sanitize_f32};
 use crate::ui::shapes::{
@@ -42,10 +44,14 @@ impl BeamVerdict {
     }
 
     pub fn card_title(self) -> &'static str {
+        self.card_title_lang(LanguageSetting::En)
+    }
+
+    pub fn card_title_lang(self, lang: LanguageSetting) -> &'static str {
         match self {
-            BeamVerdict::Sus => "Suspicious connection",
-            BeamVerdict::Unusual => "Unusual connection",
-            BeamVerdict::New => "New destination",
+            BeamVerdict::Sus => t(lang, StrKey::BeamTitleSus),
+            BeamVerdict::Unusual => t(lang, StrKey::BeamTitleUnusual),
+            BeamVerdict::New => t(lang, StrKey::BeamTitleNew),
         }
     }
 }
@@ -280,6 +286,17 @@ pub fn layout_beams_with_effects(
     hover: Option<Point>,
     effects: EffectsMode,
 ) -> BeamsLayout {
+    layout_beams_with_options(data, size, hover, effects, LanguageSetting::En)
+}
+
+/// Full-options variant of [`layout_beams`] taking [`EffectsMode`] and [`LanguageSetting`].
+pub fn layout_beams_with_options(
+    data: &BeamsData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+) -> BeamsLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     let Some(frame) = BeamsFrame::new(data, w, h) else {
         return BeamsLayout {
@@ -315,14 +332,14 @@ pub fn layout_beams_with_effects(
 
     // Resolve hover first so ribbon dimming & beam dimming are baked into the emitted shapes.
     let (hovered_strand_idx, hovered_strand, hovered_beam, hover_card) =
-        resolve_hover(data, &computed, &frame, hover);
+        resolve_hover(data, &computed, &frame, hover, lang);
 
     let mut shapes = Vec::with_capacity(256);
-    push_time_axis(&mut shapes, &frame);
-    push_risk_ruler(&mut shapes, &frame);
+    push_time_axis(&mut shapes, &frame, lang);
+    push_risk_ruler(&mut shapes, &frame, lang);
     push_ribbon(&mut shapes, &data.strands, hovered_strand_idx, &frame, effects);
     push_beams(&mut shapes, &computed, hovered_beam, effects);
-    push_beam_labels(&mut shapes, &computed, hovered_beam, &frame);
+    push_beam_labels(&mut shapes, &computed, hovered_beam, &frame, lang);
 
     let beam_hits = computed
         .iter()
@@ -356,6 +373,7 @@ fn resolve_hover(
     computed: &[ComputedBeam<'_>],
     f: &BeamsFrame,
     hover: Option<Point>,
+    lang: LanguageSetting,
 ) -> (
     Option<usize>,
     Option<StrandHoverInfo>,
@@ -406,7 +424,7 @@ fn resolve_hover(
         return (None, None, None, None);
     };
 
-    let card = build_hover_card(beam, f);
+    let card = build_hover_card(beam, f, lang);
     (None, None, Some(beam.alert.id), Some(card))
 }
 
@@ -440,7 +458,7 @@ fn rects_overlap_area(a: Rect, b: Rect) -> f32 {
     }
 }
 
-fn build_hover_card(beam: &ComputedBeam<'_>, f: &BeamsFrame) -> BeamHoverCard {
+fn build_hover_card(beam: &ComputedBeam<'_>, f: &BeamsFrame, lang: LanguageSetting) -> BeamHoverCard {
     let a = beam.alert;
     let card_w = 262.0_f32.min((f.w - 16.0).max(160.0));
     let card_h = 132.0 + (a.details.len() as f32) * 24.0;
@@ -514,9 +532,14 @@ fn build_hover_card(beam: &ComputedBeam<'_>, f: &BeamsFrame) -> BeamHoverCard {
     BeamHoverCard {
         alert_id: a.id,
         verdict: a.verdict,
-        title: a.verdict.card_title().to_string(),
+        title: a.verdict.card_title_lang(lang).to_string(),
         subtitle: format!("{} · {}", a.process, a.time_label),
-        endpoint_label: if a.inbound { "From" } else { "Remote" }.to_string(),
+        endpoint_label: if a.inbound {
+            t(lang, StrKey::DetailFrom)
+        } else {
+            t(lang, StrKey::DetailRemote)
+        }
+        .to_string(),
         endpoint_value: format!("{}:{}", a.dest, a.port),
         rows: a.details.clone(),
         risk: a.risk,
@@ -525,13 +548,14 @@ fn build_hover_card(beam: &ComputedBeam<'_>, f: &BeamsFrame) -> BeamHoverCard {
     }
 }
 
-fn push_time_axis(shapes: &mut Vec<Shape>, f: &BeamsFrame) {
+fn push_time_axis(shapes: &mut Vec<Shape>, f: &BeamsFrame, lang: LanguageSetting) {
+    let now_label = t(lang, StrKey::ChartNow);
     for &(minute, label) in &[
         (0.0_f32, "-60m"),
         (15.0, "-45m"),
         (30.0, "-30m"),
         (45.0, "-15m"),
-        (60.0, "now"),
+        (60.0, now_label),
     ] {
         let x = f.x_at(minute);
         shapes.push(Shape::Text {
@@ -553,7 +577,7 @@ fn push_time_axis(shapes: &mut Vec<Shape>, f: &BeamsFrame) {
     }
 }
 
-fn push_risk_ruler(shapes: &mut Vec<Shape>, f: &BeamsFrame) {
+fn push_risk_ruler(shapes: &mut Vec<Shape>, f: &BeamsFrame, lang: LanguageSetting) {
     let ruler_x = 30.0_f32.min(f.x0 * 0.5);
     shapes.push(Shape::Line {
         from: Point::new(ruler_x, f.rt),
@@ -602,7 +626,7 @@ fn push_risk_ruler(shapes: &mut Vec<Shape>, f: &BeamsFrame) {
 
     shapes.push(Shape::Text {
         pos: Point::new(6.0, f.rt - 14.0),
-        text: "RISK".to_string(),
+        text: t(lang, StrKey::ChartRisk).to_string(),
         size: 8.0,
         weight: FontWeight::Normal,
         color: MUTED_TEXT,
@@ -769,6 +793,7 @@ fn push_beam_labels(
     computed: &[ComputedBeam<'_>],
     hovered_beam: Option<u64>,
     f: &BeamsFrame,
+    lang: LanguageSetting,
 ) {
     for b in computed {
         let a = b.alert;
@@ -799,9 +824,12 @@ fn push_beam_labels(
         };
 
         let short_proc = a.process.split(' ').next().unwrap_or(&a.process);
-        let suffix = if a.conns == 1 { "" } else { "S" };
-        let meta = format!("{} · :{} · {} CONN{}", short_proc, a.port, a.conns, suffix)
-            .to_uppercase();
+        let unit = if a.conns == 1 {
+            t(lang, StrKey::BeamConnSingular)
+        } else {
+            t(lang, StrKey::BeamConnPlural)
+        };
+        let meta = format!("{} · :{} · {} {}", short_proc, a.port, a.conns, unit).to_uppercase();
 
         shapes.push(Shape::Text {
             pos: Point::new(tx, b.y_end - 6.0),
@@ -836,6 +864,11 @@ fn push_beam_labels(
 /// rounded panel, thin verdict-tinted border, gradient divider under the endpoint row,
 /// key-value detail rows, and a highlighted Risk score pill when `card.high_risk` is true).
 pub fn layout_beam_hover_card(card: &BeamHoverCard) -> Vec<Shape> {
+    layout_beam_hover_card_lang(card, LanguageSetting::En)
+}
+
+/// Localized variant of [`layout_beam_hover_card`].
+pub fn layout_beam_hover_card_lang(card: &BeamHoverCard, lang: LanguageSetting) -> Vec<Shape> {
     let r = card.card_rect;
     if !r.is_finite() || r.w < 80.0 || r.h < 80.0 {
         return Vec::new();
@@ -1020,7 +1053,7 @@ pub fn layout_beam_hover_card(card: &BeamHoverCard) -> Vec<Shape> {
     let risk_baseline = box_y + 18.0;
     shapes.push(Shape::Text {
         pos: Point::new(lx, risk_baseline),
-        text: "Risk score".to_string(),
+        text: t(lang, StrKey::ChartRiskScore).to_string(),
         size: 11.5,
         weight: FontWeight::Normal,
         color: if card.high_risk {

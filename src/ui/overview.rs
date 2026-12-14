@@ -9,18 +9,20 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
 
+use crate::config::LanguageSetting;
 use crate::ipc::protocol::{ConnectionDto, SnapshotDto};
 use crate::model::{Direction, Verdict};
+use crate::strings::{StrKey, t, tf1, tf2};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::beams::{
     AlertBeam, BeamVerdict, BeamsData, BeamsLayout, ProcessStrand, StrandHoverInfo,
-    layout_beam_hover_card, layout_beams_with_effects,
+    layout_beam_hover_card_lang, layout_beams_with_options,
 };
 use crate::ui::layout::events::{
-    ChartMark, EventsData, EventsHoverInfo, layout_events_with_effects,
+    ChartMark, EventsData, EventsHoverInfo, layout_events_with_options,
 };
 use crate::ui::layout::flow::{
-    FlowData, FlowDestination, FlowHover, FlowProcess, FlowSeverity, layout_flow_with_effects,
+    FlowData, FlowDestination, FlowHover, FlowProcess, FlowSeverity, layout_flow_with_options,
 };
 use crate::ui::layout::frame::{StatusBarData, frame_colors, push_glass_panel};
 use crate::ui::shapes::{
@@ -109,12 +111,17 @@ pub fn snapshot_to_status(snap: &SnapshotDto, disconnected: bool) -> StatusBarDa
     }
 }
 
-/// Convert a [`SnapshotDto`] into Overview left-panel [`FlowData`].
+/// Convert a [`SnapshotDto`] into Overview left-panel [`FlowData`] (English).
+pub fn snapshot_to_flow(snap: &SnapshotDto) -> FlowData {
+    snapshot_to_flow_lang(snap, LanguageSetting::En)
+}
+
+/// Convert a [`SnapshotDto`] into Overview left-panel [`FlowData`] in `lang`.
 ///
 /// Selects up to 4 top processes (prioritizing Suspicious, then Unusual, then highest
 /// connection count) and up to 8 destinations connected to them (prioritizing SUS/UNUSUAL,
 /// then highest connection count).
-pub fn snapshot_to_flow(snap: &SnapshotDto) -> FlowData {
+pub fn snapshot_to_flow_lang(snap: &SnapshotDto, lang: LanguageSetting) -> FlowData {
     if snap.connections.is_empty() {
         return FlowData::default();
     }
@@ -202,14 +209,15 @@ pub fn snapshot_to_flow(snap: &SnapshotDto) -> FlowData {
         proc_index.insert(key, idx);
 
         let pid_label = if acc.pids.len() > 1 {
-            format!("{} instances", acc.pids.len())
+            tf1(lang, StrKey::FlowInstances, acc.pids.len())
         } else {
             let pid = acc.pids.iter().next().copied().unwrap_or(0);
             format!("PID {pid}")
         };
-        let subtitle = format_proc_subtitle(&acc.signer, acc.sample_path.as_deref(), acc.services.len());
+        let subtitle =
+            format_proc_subtitle(&acc.signer, acc.sample_path.as_deref(), acc.services.len(), lang);
 
-        processes.push(FlowProcess::from_counts(
+        processes.push(FlowProcess::from_counts_lang(
             (idx + 1) as u64,
             acc.display_name,
             pid_label,
@@ -217,6 +225,7 @@ pub fn snapshot_to_flow(snap: &SnapshotDto) -> FlowData {
             acc.sus,
             acc.unusual,
             acc.normal,
+            lang,
         ));
     }
 
@@ -291,8 +300,8 @@ pub fn snapshot_to_flow(snap: &SnapshotDto) -> FlowData {
         .enumerate()
         .map(|(j, d)| {
             let dir_str = match d.direction {
-                Direction::Inbound => Some("in"),
-                Direction::Outbound => Some("out"),
+                Direction::Inbound => Some(t(lang, StrKey::DirInShort)),
+                Direction::Outbound => Some(t(lang, StrKey::DirOutShort)),
                 _ => None,
             };
             let port_part = if d.port > 0 {
@@ -332,12 +341,17 @@ pub fn snapshot_to_flow(snap: &SnapshotDto) -> FlowData {
     }
 }
 
-/// Convert a [`SnapshotDto`] into Overview right-panel [`BeamsData`].
+/// Convert a [`SnapshotDto`] into Overview right-panel [`BeamsData`] (English).
+pub fn snapshot_to_beams(snap: &SnapshotDto) -> BeamsData {
+    snapshot_to_beams_lang(snap, LanguageSetting::En)
+}
+
+/// Convert a [`SnapshotDto`] into Overview right-panel [`BeamsData`] in `lang`.
 ///
 /// - Top ribbon: up to 10 process byte-history strands from `snap.process_bytes`.
 /// - Alert beams: connections with `Suspicious`, `Unusual`, or `is_new_destination`, grouped
 ///   by `(process, service, dest, port, verdict)` so bursts combine into `conns`, capped at 7.
-pub fn snapshot_to_beams(snap: &SnapshotDto) -> BeamsData {
+pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> BeamsData {
     // 1. Collect alert connections (SUS, UNUSUAL, or new destination).
     let latest_unix_ms = snap
         .connections
@@ -445,7 +459,7 @@ pub fn snapshot_to_beams(snap: &SnapshotDto) -> BeamsData {
             _ => g.rep.process_name.clone(),
         };
         let inbound = g.rep.direction == Direction::Inbound;
-        let details = build_beam_details(g.rep, g.verdict, g.conns, g.total_sent, g.total_recv);
+        let details = build_beam_details(g.rep, g.verdict, g.conns, g.total_sent, g.total_recv, lang);
 
         // Stable FNV-1a hash from process + dest + port so fibre wobble never jitters across snapshots.
         let id = stable_beam_id(&process_label, &g.dest, g.rep.key.remote_port);
@@ -510,8 +524,13 @@ pub fn snapshot_to_beams(snap: &SnapshotDto) -> BeamsData {
     BeamsData { strands, alerts }
 }
 
-/// Convert a [`SnapshotDto`] into Overview bottom-panel [`EventsData`].
+/// Convert a [`SnapshotDto`] into Overview bottom-panel [`EventsData`] (English).
 pub fn snapshot_to_events(snap: &SnapshotDto) -> EventsData {
+    snapshot_to_events_lang(snap, LanguageSetting::En)
+}
+
+/// Convert a [`SnapshotDto`] into Overview bottom-panel [`EventsData`] in `lang`.
+pub fn snapshot_to_events_lang(snap: &SnapshotDto, lang: LanguageSetting) -> EventsData {
     let mut marks = Vec::new();
 
     // 1. Mark peak events-lost second if any ETW events were dropped in the 60s window.
@@ -526,7 +545,7 @@ pub fn snapshot_to_events(snap: &SnapshotDto) -> EventsData {
     {
         marks.push(ChartMark {
             sec_index: sec,
-            label: format!("{lost} events lost"),
+            label: tf1(lang, StrKey::ChartEventsLostCount, lost),
             color: Color::rgb8(255, 77, 61),
         });
     }
@@ -554,7 +573,7 @@ pub fn snapshot_to_events(snap: &SnapshotDto) -> EventsData {
     peak_secs.sort_by(|a, b| b.1.total_cmp(&a.1));
 
     // Label bursts with top alerting/active process if available.
-    let burst_labels = burst_process_labels(snap);
+    let burst_labels = burst_process_labels(snap, lang);
     let mut label_idx = 0usize;
     for (sec, val) in peak_secs {
         if marks.len() >= 3 {
@@ -571,7 +590,7 @@ pub fn snapshot_to_events(snap: &SnapshotDto) -> EventsData {
             (lbl.clone(), *col)
         } else {
             (
-                format!("burst · {}/s", val.round() as u32),
+                tf1(lang, StrKey::ChartBurstRate, val.round() as u32),
                 Color::rgb8(127, 211, 255),
             )
         };
@@ -583,7 +602,7 @@ pub fn snapshot_to_events(snap: &SnapshotDto) -> EventsData {
     }
 
     marks.sort_by_key(|m| m.sec_index);
-    EventsData::from_snapshot(&snap.event_rates, marks)
+    EventsData::from_snapshot_lang(&snap.event_rates, marks, lang)
 }
 
 /// Lay out the full Overview tab (3 frosted glass panels + Flow + Beams + Events + hover overlays).
@@ -598,6 +617,7 @@ pub fn layout_overview_tab(
     hover: Option<Point>,
     dark_theme: bool,
     effects: EffectsMode,
+    lang: LanguageSetting,
 ) -> OverviewRenderResult {
     let panels = overview_panels(content_rect);
     let c = frame_colors(dark_theme);
@@ -616,11 +636,12 @@ pub fn layout_overview_tab(
         effects,
     );
     let flow_hover = hover.and_then(|p| local_point(p, panels.flow_panel));
-    let mut flow_layout = layout_flow_with_effects(
+    let mut flow_layout = layout_flow_with_options(
         flow_data,
         (panels.flow_panel.w, panels.flow_panel.h),
         flow_hover,
         effects,
+        lang,
     );
     if !dark_theme {
         remap_shapes_for_light_theme(&mut flow_layout.shapes);
@@ -642,7 +663,7 @@ pub fn layout_overview_tab(
     );
     shapes.push(Shape::Text {
         pos: Point::new(panels.beams_panel.x + 18.0, panels.beams_panel.y + 24.0),
-        text: "CONNECTION ACTIVITY · 60 MIN".to_string(),
+        text: t(lang, StrKey::OverviewConnActivity60m).to_string(),
         size: 10.0,
         weight: FontWeight::SemiBold,
         color: c.muted,
@@ -657,16 +678,17 @@ pub fn layout_overview_tab(
         (panels.beams_panel.h - 46.0).max(40.0),
     );
     let beams_hover = hover.and_then(|p| local_point(p, beams_inner));
-    let beams_layout = layout_beams_with_effects(
+    let beams_layout = layout_beams_with_options(
         beams_data,
         (beams_inner.w, beams_inner.h),
         beams_hover,
         effects,
+        lang,
     );
 
     let mut beam_shapes = beams_layout.shapes.clone();
     if let Some(card) = &beams_layout.hover_card {
-        beam_shapes.extend(layout_beam_hover_card(card));
+        beam_shapes.extend(layout_beam_hover_card_lang(card, lang));
     }
     if let Some(strand) = &beams_layout.hovered_strand {
         push_strand_tooltip(&mut beam_shapes, strand, (beams_inner.w, beams_inner.h));
@@ -691,7 +713,7 @@ pub fn layout_overview_tab(
     );
     shapes.push(Shape::Text {
         pos: Point::new(panels.events_panel.x + 18.0, panels.events_panel.y + 24.0),
-        text: "EVENTS PER SECOND".to_string(),
+        text: t(lang, StrKey::OverviewEventsPerSec).to_string(),
         size: 10.0,
         weight: FontWeight::SemiBold,
         color: c.muted,
@@ -705,14 +727,15 @@ pub fn layout_overview_tab(
         (panels.events_panel.h - 32.0).max(40.0),
     );
     let events_hover = hover.and_then(|p| local_point(p, events_inner));
-    let mut events_layout = layout_events_with_effects(
+    let mut events_layout = layout_events_with_options(
         events_data,
         (events_inner.w, events_inner.h),
         events_hover,
         effects,
+        lang,
     );
     if let Some(info) = &events_layout.hovered {
-        push_events_tooltip(&mut events_layout.shapes, info, (events_inner.w, events_inner.h));
+        push_events_tooltip(&mut events_layout.shapes, info, (events_inner.w, events_inner.h), lang);
     }
     if !dark_theme {
         remap_shapes_for_light_theme(&mut events_layout.shapes);
@@ -767,26 +790,32 @@ fn beam_verdict_rank(v: BeamVerdict) -> u8 {
     }
 }
 
-fn format_proc_subtitle(signer: &str, path: Option<&str>, service_count: usize) -> String {
+fn format_proc_subtitle(
+    signer: &str,
+    path: Option<&str>,
+    service_count: usize,
+    lang: LanguageSetting,
+) -> String {
+    let unsigned = t(lang, StrKey::TagUnsigned);
     let base = if signer.is_empty() || signer.eq_ignore_ascii_case("unsigned") || signer == "-" {
         if let Some(p) = path {
             let lower = p.to_ascii_lowercase();
             if lower.contains("\\temp\\") || lower.contains("\\tmp\\") {
-                "unsigned · %TEMP%".to_string()
+                format!("{unsigned} · %TEMP%")
             } else if lower.contains("\\appdata\\") {
-                "unsigned · %APPDATA%".to_string()
+                format!("{unsigned} · %APPDATA%")
             } else {
-                "unsigned".to_string()
+                unsigned.to_string()
             }
         } else {
-            "unsigned".to_string()
+            unsigned.to_string()
         }
     } else {
         signer.to_string()
     };
 
     if service_count > 1 {
-        format!("{base} · {service_count} services")
+        tf2(lang, StrKey::FlowServices, &base, service_count)
     } else {
         base
     }
@@ -798,25 +827,29 @@ fn build_beam_details(
     conns: u32,
     total_sent: u64,
     total_recv: u64,
+    lang: LanguageSetting,
 ) -> Vec<(String, String)> {
     let mut rows = Vec::with_capacity(3);
     if c.direction == Direction::Inbound {
-        rows.push(("Direction".to_string(), "inbound".to_string()));
+        rows.push((
+            t(lang, StrKey::DetailDirection).to_string(),
+            t(lang, StrKey::DetailInbound).to_string(),
+        ));
         if let Some(svc) = &c.service_name {
             if !svc.is_empty() {
-                rows.push(("Service".to_string(), svc.clone()));
+                rows.push((t(lang, StrKey::DetailService).to_string(), svc.clone()));
             }
         }
-        rows.push(("Attempts".to_string(), conns.to_string()));
+        rows.push((t(lang, StrKey::DetailAttempts).to_string(), conns.to_string()));
         return rows;
     }
 
     let signer_val = if c.signer.is_empty() || c.signer == "-" {
-        "none".to_string()
+        t(lang, StrKey::DetailNone).to_string()
     } else {
         c.signer.clone()
     };
-    rows.push(("Signer".to_string(), signer_val));
+    rows.push((t(lang, StrKey::DetailSigner).to_string(), signer_val));
 
     if verdict == BeamVerdict::Sus {
         if let Some(path) = &c.process_path {
@@ -830,20 +863,26 @@ fn build_beam_details(
             } else {
                 path.rsplit('\\').nth(1).unwrap_or(path).to_string()
             };
-            rows.push(("File location".to_string(), loc));
+            rows.push((t(lang, StrKey::DetailFileLocation).to_string(), loc));
         } else {
-            rows.push(("Protocol".to_string(), c.key.proto.to_string()));
+            rows.push((t(lang, StrKey::DetailProtocol).to_string(), c.key.proto.to_string()));
         }
     } else if verdict == BeamVerdict::New {
-        rows.push(("First seen".to_string(), "now".to_string()));
+        rows.push((
+            t(lang, StrKey::DetailFirstSeen).to_string(),
+            t(lang, StrKey::ChartNow).to_string(),
+        ));
     } else {
-        rows.push(("Protocol".to_string(), c.key.proto.to_string()));
+        rows.push((t(lang, StrKey::DetailProtocol).to_string(), c.key.proto.to_string()));
     }
 
     if total_sent >= total_recv {
-        rows.push(("Sent".to_string(), fmt_bytes_compact(total_sent)));
+        rows.push((t(lang, StrKey::DetailSent).to_string(), fmt_bytes_compact(total_sent)));
     } else {
-        rows.push(("Received".to_string(), fmt_bytes_compact(total_recv)));
+        rows.push((
+            t(lang, StrKey::DetailReceived).to_string(),
+            fmt_bytes_compact(total_recv),
+        ));
     }
     rows
 }
@@ -879,7 +918,7 @@ fn stable_beam_id(proc_name: &str, dest: &str, port: u16) -> u64 {
     h ^ (port as u64)
 }
 
-fn burst_process_labels(snap: &SnapshotDto) -> Vec<(String, Color)> {
+fn burst_process_labels(snap: &SnapshotDto, lang: LanguageSetting) -> Vec<(String, Color)> {
     // Pick up to 2 notable processes (an unusual burst process and a busy normal process).
     let mut counts: HashMap<String, (String, u32, Verdict)> = HashMap::new();
     for c in &snap.connections {
@@ -901,7 +940,7 @@ fn burst_process_labels(snap: &SnapshotDto) -> Vec<(String, Color)> {
         .find(|(_, _, v)| matches!(v, Verdict::Unusual | Verdict::Suspicious))
     {
         out.push((
-            format!("{name} · {cnt} conns"),
+            tf2(lang, StrKey::ChartBurstConns, name, cnt),
             Color::rgb8(255, 181, 71),
         ));
     }
@@ -909,7 +948,10 @@ fn burst_process_labels(snap: &SnapshotDto) -> Vec<(String, Color)> {
         .iter()
         .find(|(n, _, v)| !matches!(v, Verdict::Suspicious | Verdict::Unusual) && !out.iter().any(|(l, _)| l.starts_with(n)))
     {
-        out.push((format!("{name} · burst"), Color::rgb8(127, 211, 255)));
+        out.push((
+            tf1(lang, StrKey::ChartBurstTag, name),
+            Color::rgb8(127, 211, 255),
+        ));
     }
     out
 }
@@ -948,7 +990,12 @@ fn push_strand_tooltip(shapes: &mut Vec<Shape>, info: &StrandHoverInfo, size: (f
     });
 }
 
-fn push_events_tooltip(shapes: &mut Vec<Shape>, info: &EventsHoverInfo, size: (f32, f32)) {
+fn push_events_tooltip(
+    shapes: &mut Vec<Shape>,
+    info: &EventsHoverInfo,
+    size: (f32, f32),
+    lang: LanguageSetting,
+) {
     let rows = info.values.len() + if info.lost > 0 { 1 } else { 0 };
     let tw = 166.0;
     let th = 22.0 + (rows as f32) * 14.0;
@@ -972,7 +1019,7 @@ fn push_events_tooltip(shapes: &mut Vec<Shape>, info: &EventsHoverInfo, size: (f
     shapes.push(Shape::Text {
         pos: Point::new(x + 8.0, y + 14.0),
         text: if info.seconds_ago == 0 {
-            "now".to_string()
+            t(lang, StrKey::ChartNow).to_string()
         } else {
             format!("-{}s", info.seconds_ago)
         },
@@ -1006,7 +1053,7 @@ fn push_events_tooltip(shapes: &mut Vec<Shape>, info: &EventsHoverInfo, size: (f
         let ry = y + 28.0 + (info.values.len() as f32) * 14.0;
         shapes.push(Shape::Text {
             pos: Point::new(x + 8.0, ry),
-            text: "Events lost".to_string(),
+            text: t(lang, StrKey::ChartEventsLost).to_string(),
             size: 10.0,
             weight: FontWeight::SemiBold,
             color: Color::rgb8(255, 77, 61),
@@ -1215,6 +1262,7 @@ mod tests {
                     active_tab: Tab::Overview,
                     dark_theme: dark,
                     effects: EffectsMode::Full,
+                    lang: LanguageSetting::En,
                     paused: false,
                     status: snapshot_to_status(&snap, false),
                     hover: None,
@@ -1231,6 +1279,7 @@ mod tests {
                 None,
                 dark,
                 EffectsMode::Full,
+                LanguageSetting::En,
             );
             assert!(all_shapes_finite(&res.shapes));
             assert!(!res.shapes.is_empty());
@@ -1249,6 +1298,7 @@ mod tests {
                 active_tab: Tab::Overview,
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 paused: false,
                 status: snapshot_to_status(&snap, false),
                 hover: None,
@@ -1265,6 +1315,7 @@ mod tests {
             None,
             true,
             EffectsMode::Full,
+            LanguageSetting::En,
         );
 
         let simple_frame = layout_frame(
@@ -1272,6 +1323,7 @@ mod tests {
                 active_tab: Tab::Overview,
                 dark_theme: true,
                 effects: EffectsMode::Simple,
+                lang: LanguageSetting::En,
                 paused: false,
                 status: snapshot_to_status(&snap, false),
                 hover: None,
@@ -1288,6 +1340,7 @@ mod tests {
             None,
             true,
             EffectsMode::Simple,
+            LanguageSetting::En,
         );
 
         assert!(all_shapes_finite(&simple.shapes));

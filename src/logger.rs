@@ -107,7 +107,7 @@ impl JsonlLogger {
             remote: Some(format!("{}:{}", conn.key.remote_addr, conn.key.remote_port)),
             domain: conn.domain.clone(),
             source: Some(conn.source.to_string()),
-            reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
+            reasons: conn.reasons.iter().map(|(r, _)| r.to_english()).collect(),
             message: None,
         };
         self.write_entry(&entry);

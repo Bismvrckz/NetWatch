@@ -12,7 +12,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
 
+use crate::config::LanguageSetting;
 use crate::model::Verdict;
+use crate::strings::{StrKey, t};
 use crate::ui::layout::frame::FrameColors;
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
@@ -119,16 +121,35 @@ pub fn derive_process_tags(
     is_new: bool,
     is_trusted: bool,
 ) -> Vec<BadgeTag> {
+    derive_process_tags_lang(
+        proc_name,
+        path,
+        signer,
+        is_new,
+        is_trusted,
+        LanguageSetting::En,
+    )
+}
+
+/// Localized variant of [`derive_process_tags`].
+pub fn derive_process_tags_lang(
+    proc_name: &str,
+    path: Option<&str>,
+    signer: &str,
+    is_new: bool,
+    is_trusted: bool,
+    lang: LanguageSetting,
+) -> Vec<BadgeTag> {
     let mut tags = Vec::new();
     let unsigned = signer.is_empty() || signer == "-" || signer.eq_ignore_ascii_case("unsigned");
     if unsigned {
-        tags.push(BadgeTag::new("unsigned", TagTone::Red));
+        tags.push(BadgeTag::new(t(lang, StrKey::TagUnsigned), TagTone::Red));
     }
     if is_lolbin_name(proc_name) {
         tags.push(BadgeTag::new("LOLBin", TagTone::Red));
     }
     if is_new {
-        tags.push(BadgeTag::new("new", TagTone::Blue));
+        tags.push(BadgeTag::new(t(lang, StrKey::TagNew), TagTone::Blue));
     }
     let is_system_path = path.is_some_and(|p| {
         let l = p.to_ascii_lowercase();
@@ -137,10 +158,10 @@ pub fn derive_process_tags(
             || l.contains(r"\windows defender\")
     });
     if is_system_path && signer.to_ascii_lowercase().contains("microsoft") && !is_lolbin_name(proc_name) {
-        tags.push(BadgeTag::new("system", TagTone::Muted));
+        tags.push(BadgeTag::new(t(lang, StrKey::TagSystem), TagTone::Muted));
     }
     if is_trusted {
-        tags.push(BadgeTag::new("trusted", TagTone::Green));
+        tags.push(BadgeTag::new(t(lang, StrKey::TagTrusted), TagTone::Green));
     }
     tags
 }

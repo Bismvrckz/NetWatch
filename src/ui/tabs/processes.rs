@@ -3,20 +3,22 @@
 
 use std::collections::HashMap;
 
+use crate::config::LanguageSetting;
 use crate::model::Verdict;
 use crate::processes::{DestinationSummary, ListeningPortInfo, ProcessSummary};
 use crate::stats::ProcessByteSnapshot;
+use crate::strings::{StrKey, t, tf1, tf3};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::frame::{FrameColors, frame_colors, push_glass_panel};
 use crate::ui::layout::proc_traffic::{
-    ProcTrafficData, ProcTrafficHover, layout_proc_traffic_with_effects,
+    ProcTrafficData, ProcTrafficHover, layout_proc_traffic_with_options,
 };
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, Point, Rect, Shape, Stroke, TextAlign,
     remap_shapes_for_light_theme, translate_shapes,
 };
 use crate::ui::tabs::{
-    BadgeTag, TagTone, approx_text_w, derive_process_tags, fmt_bytes_short, fmt_unix_hms,
+    BadgeTag, TagTone, approx_text_w, derive_process_tags_lang, fmt_bytes_short, fmt_unix_hms,
     push_button, push_search_box_frame, push_section_header, push_segmented_control,
     push_tag_pill, push_verdict_pill, truncate_text,
 };
@@ -57,6 +59,7 @@ pub struct ProcessesLayoutInput<'a> {
     pub state: &'a ProcessesTabState,
     pub dark_theme: bool,
     pub effects: EffectsMode,
+    pub lang: LanguageSetting,
     pub hover: Option<Point>,
     /// When `true` (offscreen PNG export), draws the search box placeholder/query text.
     pub draw_search_text: bool,
@@ -211,6 +214,8 @@ pub fn layout_processes_tab(
         );
     }
 
+    let lang = input.lang;
+
     // ------------------------------------------------------------------------
     // 1. Left panel: filter box + sort segmented control + process table
     // ------------------------------------------------------------------------
@@ -225,6 +230,7 @@ pub fn layout_processes_tab(
         input.hover,
         input.draw_search_text,
         input.dark_theme,
+        lang,
         &c,
     );
 
@@ -237,6 +243,7 @@ pub fn layout_processes_tab(
         head_panel,
         selected_proc,
         input.hover,
+        lang,
         &c,
     );
 
@@ -251,6 +258,7 @@ pub fn layout_processes_tab(
         input.hover,
         input.dark_theme,
         input.effects,
+        lang,
         &c,
     );
 
@@ -263,6 +271,7 @@ pub fn layout_processes_tab(
         selected_proc.map(|p| p.destination_details.as_slice()).unwrap_or(&[]),
         input.state.dest_scroll,
         input.dark_theme,
+        lang,
         &c,
     );
 
@@ -279,6 +288,7 @@ pub fn layout_processes_tab(
         is_unsigned,
         input.state.listen_scroll,
         input.dark_theme,
+        lang,
         &c,
     );
 
@@ -321,13 +331,23 @@ fn push_left_process_list(
     hover: Option<Point>,
     draw_search_text: bool,
     dark_theme: bool,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> (Rect, f32) {
     let pad = 14.0;
     let toolbar_y = panel.y + pad;
     let toolbar_h = 32.0;
 
-    let sort_widths = [40.0_f32, 48.0, 44.0];
+    let sort_labels = [
+        t(lang, StrKey::SortRisk),
+        t(lang, StrKey::SortTraffic),
+        t(lang, StrKey::SortName),
+    ];
+    let sort_widths = [
+        (approx_text_w(sort_labels[0], 11.0) + 14.0).max(40.0),
+        (approx_text_w(sort_labels[1], 11.0) + 14.0).max(48.0),
+        (approx_text_w(sort_labels[2], 11.0) + 14.0).max(44.0),
+    ];
     let sort_w = sort_widths.iter().sum::<f32>() + 6.0;
     let sort_outer = Rect::new(panel.x + panel.w - pad - sort_w, toolbar_y, sort_w, toolbar_h);
     let search_rect = Rect::new(
@@ -341,7 +361,7 @@ fn push_left_process_list(
         shapes,
         search_rect,
         &state.query,
-        "Filter processes…",
+        t(lang, StrKey::SearchProcessesPlaceholder),
         draw_search_text,
         dark_theme,
         c,
@@ -370,7 +390,7 @@ fn push_left_process_list(
     push_segmented_control(
         shapes,
         sort_outer,
-        &["Risk", "Traffic", "Name"],
+        &sort_labels,
         &sort_widths,
         sort_active,
         seg_hovered,
@@ -422,14 +442,14 @@ fn push_left_process_list(
     let col_conns_x = col_traffic_x - 46.0;
 
     for (x, title) in [
-        (col_proc_x, "PROCESS"),
-        (col_conns_x, "CONNS"),
-        (col_traffic_x, "TRAFFIC"),
-        (col_verdict_x, "VERDICT"),
+        (col_proc_x, t(lang, StrKey::ColProcess).to_string()),
+        (col_conns_x, t(lang, StrKey::ColConns).to_string()),
+        (col_traffic_x, t(lang, StrKey::ColTraffic).to_string()),
+        (col_verdict_x, t(lang, StrKey::ColVerdict).to_uppercase()),
     ] {
         shapes.push(Shape::Text {
             pos: Point::new(x, table_rect.y + 18.0),
-            text: title.to_string(),
+            text: title,
             size: 9.5,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -598,7 +618,7 @@ fn push_left_process_list(
     if filtered.is_empty() {
         shapes.push(Shape::Text {
             pos: Point::new(table_rect.x + table_rect.w * 0.5, body_top + 40.0),
-            text: "No matching processes".to_string(),
+            text: t(lang, StrKey::NoMatchingProcesses).to_string(),
             size: 11.5,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -618,6 +638,7 @@ fn push_identity_header(
     panel: Rect,
     selected: Option<&ProcessSummary>,
     hover: Option<Point>,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) {
     shapes.push(Shape::PushClipRoundRect {
@@ -628,7 +649,7 @@ fn push_identity_header(
     let Some(proc) = selected else {
         shapes.push(Shape::Text {
             pos: Point::new(panel.x + panel.w * 0.5, panel.y + panel.h * 0.5 + 4.0),
-            text: "Select a process on the left to inspect activity".to_string(),
+            text: t(lang, StrKey::SelectProcessHint).to_string(),
             size: 12.0,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -673,15 +694,17 @@ fn push_identity_header(
     let has_path = proc.path.as_deref().is_some_and(|p| !p.is_empty());
     let btn_h = 28.0;
     let btn_y = panel.y + (panel.h - btn_h) * 0.5;
-    let open_w = 104.0;
-    let trust_w = 64.0;
+    let open_lbl = t(lang, StrKey::BtnOpenLocation);
+    let trust_lbl = t(lang, StrKey::BtnTrust);
+    let open_w = (approx_text_w(open_lbl, 11.0) + 22.0).max(104.0);
+    let trust_w = (approx_text_w(trust_lbl, 11.0) + 22.0).max(64.0);
     let open_rect = Rect::new(panel.x + panel.w - pad_x - open_w, btn_y, open_w, btn_h);
     let trust_rect = Rect::new(open_rect.x - 8.0 - trust_w, btn_y, trust_w, btn_h);
 
     let trust_hov = has_path && hover.is_some_and(|pt| trust_rect.contains(pt));
     let open_hov = has_path && hover.is_some_and(|pt| open_rect.contains(pt));
-    push_button(shapes, trust_rect, "Trust", true, trust_hov, !has_path, c);
-    push_button(shapes, open_rect, "Open location", false, open_hov, !has_path, c);
+    push_button(shapes, trust_rect, trust_lbl, true, trust_hov, !has_path, c);
+    push_button(shapes, open_rect, open_lbl, false, open_hov, !has_path, c);
     if has_path {
         hit_targets.push((ProcessesHit::TrustProcess, trust_rect));
         hit_targets.push((ProcessesHit::OpenLocation, open_rect));
@@ -718,7 +741,7 @@ fn push_identity_header(
         .path
         .as_deref()
         .filter(|p| !p.is_empty())
-        .unwrap_or("Path unavailable");
+        .unwrap_or(t(lang, StrKey::PathUnavailable));
     let max_path_ch = (text_max_w / 6.0).max(16.0) as usize;
     shapes.push(Shape::Text {
         pos: Point::new(text_x, panel.y + 54.0),
@@ -730,28 +753,32 @@ fn push_identity_header(
     });
 
     // Tags row: unsigned/LOLBin/new/system + PID + parent + signer
-    let mut tags = derive_process_tags(
+    let mut tags = derive_process_tags_lang(
         &proc.name,
         proc.path.as_deref(),
         &proc.signer,
         proc.has_new_destination,
         false,
+        lang,
     );
     let pid_text = if proc.pids.len() > 1 {
-        format!("{} instances", proc.pids.len())
+        tf1(lang, StrKey::FlowInstances, proc.pids.len())
     } else {
         format!("PID {}", proc.pids.first().copied().unwrap_or(0))
     };
     tags.push(BadgeTag::new(pid_text, TagTone::Muted));
     if let Some(parent) = proc.parent_name.as_deref().filter(|s| !s.is_empty()) {
-        tags.push(BadgeTag::new(format!("parent {parent}"), TagTone::Muted));
+        tags.push(BadgeTag::new(
+            tf1(lang, StrKey::ParentTag, parent),
+            TagTone::Muted,
+        ));
     }
     let has_signer = !proc.signer.is_empty() && proc.signer != "-";
     tags.push(BadgeTag::new(
         if has_signer {
             proc.signer.clone()
         } else {
-            "no signature".to_string()
+            t(lang, StrKey::NoSignature).to_string()
         },
         if has_signer {
             TagTone::Muted
@@ -784,13 +811,15 @@ fn push_traffic_chart_panel(
     hover: Option<Point>,
     dark_theme: bool,
     effects: EffectsMode,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> (Rect, Option<usize>) {
     let pad_x = 18.0;
-    push_section_header(shapes, panel.x + pad_x, panel.y + 24.0, "Traffic · last 60 min", c);
+    let hdr = t(lang, StrKey::TrafficLast60Min);
+    push_section_header(shapes, panel.x + pad_x, panel.y + 24.0, hdr, c);
 
     // Inline legend: `━ received   ━ sent`
-    let legend_x = panel.x + pad_x + 142.0;
+    let legend_x = panel.x + pad_x + approx_text_w(hdr, 10.0).max(130.0) + 22.0;
     let legend_y = panel.y + 20.5;
     shapes.push(Shape::Line {
         from: Point::new(legend_x, legend_y),
@@ -800,16 +829,17 @@ fn push_traffic_chart_panel(
         dash: DashKind::Solid,
         blend: BlendMode::Normal,
     });
+    let recv_lbl = t(lang, StrKey::LegendReceived);
     shapes.push(Shape::Text {
         pos: Point::new(legend_x + 14.0, panel.y + 24.0),
-        text: "received".to_string(),
+        text: recv_lbl.to_string(),
         size: 10.5,
         weight: FontWeight::Normal,
         color: c.muted,
         align: TextAlign::Left,
     });
 
-    let sent_x = legend_x + 70.0;
+    let sent_x = legend_x + 24.0 + approx_text_w(recv_lbl, 10.5).max(46.0);
     shapes.push(Shape::Line {
         from: Point::new(sent_x, legend_y),
         to: Point::new(sent_x + 10.0, legend_y),
@@ -820,7 +850,7 @@ fn push_traffic_chart_panel(
     });
     shapes.push(Shape::Text {
         pos: Point::new(sent_x + 14.0, panel.y + 24.0),
-        text: "sent".to_string(),
+        text: t(lang, StrKey::LegendSent).to_string(),
         size: 10.5,
         weight: FontWeight::Normal,
         color: c.muted,
@@ -852,14 +882,20 @@ fn push_traffic_chart_panel(
         }
     });
 
-    let mut chart_layout = layout_proc_traffic_with_effects(
+    let mut chart_layout = layout_proc_traffic_with_options(
         &data,
         (chart_rect.w, chart_rect.h),
         local_hover,
         effects,
+        lang,
     );
     if let Some(info) = &chart_layout.hovered {
-        push_traffic_tooltip(&mut chart_layout.shapes, info, (chart_rect.w, chart_rect.h));
+        push_traffic_tooltip(
+            &mut chart_layout.shapes,
+            info,
+            (chart_rect.w, chart_rect.h),
+            lang,
+        );
     }
     if !dark_theme {
         remap_shapes_for_light_theme(&mut chart_layout.shapes);
@@ -871,12 +907,18 @@ fn push_traffic_chart_panel(
     (chart_rect, hovered_min)
 }
 
-fn push_traffic_tooltip(shapes: &mut Vec<Shape>, info: &ProcTrafficHover, size: (f32, f32)) {
-    let label = format!(
-        "-{}m  ·  recv {}  ·  sent {}",
+fn push_traffic_tooltip(
+    shapes: &mut Vec<Shape>,
+    info: &ProcTrafficHover,
+    size: (f32, f32),
+    lang: LanguageSetting,
+) {
+    let label = tf3(
+        lang,
+        StrKey::TooltipRecvSent,
         info.minutes_ago,
         fmt_bytes_short(info.recv_bytes),
-        fmt_bytes_short(info.sent_bytes)
+        fmt_bytes_short(info.sent_bytes),
     );
     let tw = (approx_text_w(&label, 10.5) + 18.0).clamp(150.0, 260.0);
     let th = 24.0;
@@ -912,13 +954,14 @@ fn push_destinations_table(
     dests: &[DestinationSummary],
     scroll_y: f32,
     dark_theme: bool,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> f32 {
     shapes.push(Shape::PushClipRoundRect {
         rect: panel,
         radius: 14.0,
     });
-    push_section_header(shapes, panel.x + 16.0, panel.y + 24.0, "Destinations", c);
+    push_section_header(shapes, panel.x + 16.0, panel.y + 24.0, t(lang, StrKey::DestinationsHeading), c);
 
     let table_y = panel.y + 34.0;
     let header_h = 26.0;
@@ -952,10 +995,10 @@ fn push_destinations_table(
     let c1 = c2 - 52.0;
 
     for (x, title) in [
-        (c0, "DESTINATION"),
-        (c1, "CONNS"),
-        (c2, "BYTES"),
-        (c3, "LAST"),
+        (c0, t(lang, StrKey::ColDestination)),
+        (c1, t(lang, StrKey::ColConns)),
+        (c2, t(lang, StrKey::ColBytes)),
+        (c3, t(lang, StrKey::ColLast)),
     ] {
         shapes.push(Shape::Text {
             pos: Point::new(x, table_y + 17.0),
@@ -1066,7 +1109,7 @@ fn push_destinations_table(
     if dests.is_empty() {
         shapes.push(Shape::Text {
             pos: Point::new(panel.x + 16.0, body_top + 24.0),
-            text: "No remote destinations recorded".to_string(),
+            text: t(lang, StrKey::NoRemoteDestinations).to_string(),
             size: 11.0,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -1079,6 +1122,7 @@ fn push_destinations_table(
     max_scroll
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_listening_table(
     shapes: &mut Vec<Shape>,
     panel: Rect,
@@ -1086,13 +1130,14 @@ fn push_listening_table(
     process_unsigned: bool,
     scroll_y: f32,
     dark_theme: bool,
+    lang: LanguageSetting,
     c: &FrameColors,
 ) -> f32 {
     shapes.push(Shape::PushClipRoundRect {
         rect: panel,
         radius: 14.0,
     });
-    push_section_header(shapes, panel.x + 16.0, panel.y + 24.0, "Listening ports", c);
+    push_section_header(shapes, panel.x + 16.0, panel.y + 24.0, t(lang, StrKey::ListeningPortsHeading), c);
 
     let table_y = panel.y + 34.0;
     let header_h = 26.0;
@@ -1124,10 +1169,14 @@ fn push_listening_table(
     let c2 = panel.x + panel.w - 118.0;
     let c1 = c2 - 54.0;
 
-    for (x, title) in [(c0, "LOCAL"), (c1, "PROTO"), (c2, "OPEN TO")] {
+    for (x, title) in [
+        (c0, t(lang, StrKey::ColLocal).to_uppercase()),
+        (c1, t(lang, StrKey::ColProto).to_uppercase()),
+        (c2, t(lang, StrKey::ColOpenTo).to_string()),
+    ] {
         shapes.push(Shape::Text {
             pos: Point::new(x, table_y + 17.0),
-            text: title.to_string(),
+            text: title,
             size: 9.5,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -1209,9 +1258,9 @@ fn push_listening_table(
             align: TextAlign::Left,
         });
         let (open_text, open_col) = if lp.all_interfaces {
-            ("⚠ all interfaces", c.amber)
+            (t(lang, StrKey::OpenAllInterfaces), c.amber)
         } else {
-            ("localhost only", c.muted)
+            (t(lang, StrKey::OpenLocalhostOnly), c.muted)
         };
         shapes.push(Shape::Text {
             pos: Point::new(c2, base_y),
@@ -1230,7 +1279,7 @@ fn push_listening_table(
     if ports.is_empty() {
         shapes.push(Shape::Text {
             pos: Point::new(panel.x + 16.0, body_top + 24.0),
-            text: "Not listening on any port".to_string(),
+            text: t(lang, StrKey::NotListening).to_string(),
             size: 11.0,
             weight: FontWeight::Normal,
             color: c.muted,
@@ -1382,6 +1431,7 @@ mod tests {
                 active_tab: Tab::Processes,
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 paused: false,
                 status: StatusBarData::default(),
                 hover: None,
@@ -1396,6 +1446,7 @@ mod tests {
                 state: &state,
                 dark_theme: true,
                 effects: EffectsMode::Full,
+                lang: LanguageSetting::En,
                 hover: None,
                 draw_search_text: true,
             },
