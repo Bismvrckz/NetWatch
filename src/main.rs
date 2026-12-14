@@ -20,7 +20,7 @@ use netwatch::capture::wfp::{
     enable_wfp_audit, query_wfp_audit_state, start_wfp_subscription, AuditPolState,
 };
 use netwatch::classify::Classifier;
-use netwatch::config::{load_rules, load_whitelist, AppPaths};
+use netwatch::config::{load_rules, load_settings, load_whitelist, AppPaths};
 use netwatch::logger::{load_state, JsonlLogger};
 use netwatch::model::ConnEvent;
 use netwatch::ui::window::{run_gui, UiContext, WINDOW_CLASS_NAME, WM_RESTORE_INSTANCE};
@@ -53,7 +53,12 @@ fn main() -> Result<()> {
     }
 
     let paths = AppPaths::init()?;
-    let rules = load_rules(&paths.rules_path);
+    let settings = load_settings(&paths.settings_path);
+    let mut rules = load_rules(&paths.rules_path);
+    rules.suspicious_threshold = settings.suspicious_threshold;
+    rules.unusual_threshold = settings.unusual_threshold;
+    rules.flag_new_destination = settings.flag_new_destination;
+    rules.log_retention_days = settings.log_retention_days;
     let whitelist = load_whitelist(&paths.whitelist_path);
     let state = load_state(&paths.state_path);
 
@@ -172,6 +177,7 @@ fn main() -> Result<()> {
         theme_path: paths.data_dir.join("theme.txt"),
         wfp_prev_path,
         wfp_sub,
+        settings_path: paths.settings_path,
     };
     let gui_res = run_gui(ui_ctx);
 

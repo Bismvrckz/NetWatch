@@ -59,13 +59,99 @@ pub struct RuleLists {
     pub windows_common_services: Vec<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RulesConfig {
     pub suspicious_threshold: i32,
     pub unusual_threshold: i32,
     pub log_retention_days: u64,
+    #[serde(default = "default_true")]
+    pub flag_new_destination: bool,
     pub weights: RuleWeights,
     pub lists: RuleLists,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguageSetting {
+    #[default]
+    En,
+    Id,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeSetting {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DashboardEffects {
+    #[default]
+    Auto,
+    Full,
+    Simple,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    pub notify_suspicious: bool,
+    pub notify_unusual: bool,
+    pub notify_events_lost: bool,
+    pub quiet_hours_enabled: bool,
+    pub quiet_start_hour: u8,
+    pub quiet_end_hour: u8,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            notify_suspicious: true,
+            notify_unusual: false,
+            notify_events_lost: true,
+            quiet_hours_enabled: false,
+            quiet_start_hour: 23,
+            quiet_end_hour: 7,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsConfig {
+    pub language: LanguageSetting,
+    pub theme: ThemeSetting,
+    pub suspicious_threshold: i32,
+    pub unusual_threshold: i32,
+    pub flag_new_destination: bool,
+    pub notifications: NotificationSettings,
+    pub log_retention_days: u64,
+    pub dashboard_effects: DashboardEffects,
+    pub start_with_windows: bool,
+}
+
+impl Default for SettingsConfig {
+    fn default() -> Self {
+        Self {
+            language: LanguageSetting::En,
+            theme: ThemeSetting::System,
+            suspicious_threshold: 50,
+            unusual_threshold: 20,
+            flag_new_destination: true,
+            notifications: NotificationSettings::default(),
+            log_retention_days: 30,
+            dashboard_effects: DashboardEffects::Auto,
+            start_with_windows: false,
+        }
+    }
 }
 
 pub struct AppPaths {
@@ -73,6 +159,7 @@ pub struct AppPaths {
     pub logs_dir: PathBuf,
     pub whitelist_path: PathBuf,
     pub rules_path: PathBuf,
+    pub settings_path: PathBuf,
     pub state_path: PathBuf,
 }
 
@@ -88,6 +175,7 @@ impl AppPaths {
 
         let whitelist_path = data_dir.join("whitelist.toml");
         let rules_path = data_dir.join("rules.toml");
+        let settings_path = data_dir.join("settings.toml");
         let state_path = data_dir.join("state.json");
 
         if !whitelist_path.exists() {
@@ -98,12 +186,26 @@ impl AppPaths {
             fs::write(&rules_path, DEFAULT_RULES_TOML)
                 .with_context(|| format!("Gagal menulis {}", rules_path.display()))?;
         }
+        if !settings_path.exists() {
+            let mut settings = SettingsConfig::default();
+            // Migrasi otomatis dari legacy `theme.txt` jika ada
+            let legacy_theme = data_dir.join("theme.txt");
+            if let Ok(raw) = fs::read_to_string(&legacy_theme) {
+                settings.theme = match raw.trim() {
+                    "light" => ThemeSetting::Light,
+                    "dark" => ThemeSetting::Dark,
+                    _ => ThemeSetting::System,
+                };
+            }
+            let _ = save_settings(&settings_path, &settings);
+        }
 
         Ok(Self {
             data_dir,
             logs_dir,
             whitelist_path,
             rules_path,
+            settings_path,
             state_path,
         })
     }
@@ -122,6 +224,66 @@ pub fn save_whitelist(path: &Path, cfg: &WhitelistConfig) -> Result<()> {
     let text = toml::to_string_pretty(cfg)?;
     fs::write(path, text)?;
     Ok(())
+}
+
+pub fn load_settings(path: &Path) -> SettingsConfig {
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).unwrap_or_default(),
+        Err(_) => SettingsConfig::default(),
+    }
+}
+
+pub fn save_settings(path: &Path, cfg: &SettingsConfig) -> Result<()> {
+    let text = toml::to_string_pretty(cfg)?;
+    fs::write(path, text)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_settings_path(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("netwatch_settings_{}_{}.toml", tag, nanos))
+    }
+
+    #[test]
+    fn settings_missing_returns_default() {
+        let path = temp_settings_path("missing");
+        assert_eq!(load_settings(&path), SettingsConfig::default());
+    }
+
+    #[test]
+    fn settings_save_load_roundtrip_and_ignore_unknown_fields() {
+        let path = temp_settings_path("roundtrip");
+        let mut cfg = SettingsConfig::default();
+        cfg.language = LanguageSetting::Id;
+        cfg.theme = ThemeSetting::Dark;
+        cfg.suspicious_threshold = 65;
+        cfg.unusual_threshold = 25;
+        cfg.flag_new_destination = false;
+        cfg.notifications.quiet_hours_enabled = true;
+        cfg.log_retention_days = 14;
+        cfg.dashboard_effects = DashboardEffects::Simple;
+        cfg.start_with_windows = true;
+
+        save_settings(&path, &cfg).unwrap();
+        let loaded = load_settings(&path);
+        assert_eq!(loaded, cfg);
+
+        // Tambahkan field tak dikenal; harus diabaikan tanpa error
+        let mut raw = fs::read_to_string(&path).unwrap();
+        raw.push_str("\nunknown_future_field = 12345\n");
+        fs::write(&path, raw).unwrap();
+        assert_eq!(load_settings(&path), cfg);
+
+        let _ = fs::remove_file(&path);
+    }
 }
 
 pub fn load_rules(path: &Path) -> RulesConfig {

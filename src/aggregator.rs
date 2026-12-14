@@ -14,6 +14,9 @@ use crate::model::{
     ConnEvent, ConnSource, Connection, ConnectionKey, Direction, Proto, SnapshotEntry, Verdict,
 };
 use crate::procinfo::{ProcCache, SignatureStatus};
+use crate::stats::{
+    EventKind, EventRateSnapshot, EventRateTracker, ProcessByteSnapshot, ProcessByteTracker,
+};
 
 #[derive(Debug, Clone)]
 pub struct SuspiciousAlert {
@@ -32,6 +35,8 @@ pub struct SharedState {
     pub snapshot_only_count: usize,
     pub wfp_active: bool,
     pub pending_alerts: Vec<SuspiciousAlert>,
+    pub process_bytes: HashMap<String, ProcessByteSnapshot>,
+    pub event_rates: EventRateSnapshot,
 }
 
 pub struct Aggregator {
@@ -42,6 +47,9 @@ pub struct Aggregator {
     dns_cache: DnsCache,
     classifier: Classifier,
     logger: JsonlLogger,
+    byte_tracker: ProcessByteTracker,
+    rate_tracker: EventRateTracker,
+    last_observed_lost: u32,
     state_path: PathBuf,
     whitelist_path: PathBuf,
     paused: Arc<AtomicBool>,
@@ -70,6 +78,9 @@ impl Aggregator {
             dns_cache: DnsCache::new(),
             classifier,
             logger,
+            byte_tracker: ProcessByteTracker::new(),
+            rate_tracker: EventRateTracker::new(),
+            last_observed_lost: 0,
             state_path,
             whitelist_path,
             paused,
@@ -113,6 +124,13 @@ impl Aggregator {
                 at,
             } => {
                 self.events_processed += 1;
+                if proto == Proto::Udp {
+                    self.rate_tracker.record(EventKind::Udp);
+                } else if is_connect {
+                    self.rate_tracker.record(EventKind::TcpConnect);
+                } else if is_accept {
+                    self.rate_tracker.record(EventKind::TcpAccept);
+                }
 
                 // Pada TCP (send/recv/connect/accept): saddr:sport = lokal, daddr:dport = remote.
                 // Pada UDP send: saddr:sport = lokal, daddr:dport = remote.
@@ -164,8 +182,15 @@ impl Aggregator {
 
                     self.classifier
                         .record_connection_time(&proc_info.name, remote_addr, remote_port);
+                    let is_new_destination = self.classifier.check_and_mark_destination(
+                        &proc_info.name,
+                        remote_addr,
+                        remote_port,
+                        domain.as_deref(),
+                        direction,
+                    );
 
-                    let (verdict, reasons) = self.classifier.classify(&ClassifyInput {
+                    let (verdict, score, reasons) = self.classifier.classify(&ClassifyInput {
                         proc_info: &proc_info,
                         parent_name: parent_name.as_deref(),
                         proto,
@@ -195,14 +220,16 @@ impl Aggregator {
                         first_seen: at,
                         last_seen: at,
                         closed: false,
+                        is_new_destination,
                         verdict,
+                        score,
                         reasons,
                     };
                     if conn.verdict == Verdict::Suspicious {
                         self.pending_alerts.push(SuspiciousAlert {
                             process_name: conn.process_name.clone(),
                             remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
-                            reason: conn.reasons.join("; "),
+                            reason: conn.reasons_text(),
                         });
                     }
                     self.logger.log_connection(&conn, "new");
@@ -220,9 +247,11 @@ impl Aggregator {
                 if is_send {
                     conn.bytes_sent = conn.bytes_sent.saturating_add(size);
                     conn.packets_sent = conn.packets_sent.saturating_add(1);
+                    self.byte_tracker.record(&conn.process_name, size, 0);
                 } else if !is_connect && !is_accept && !is_disconnect {
                     conn.bytes_recv = conn.bytes_recv.saturating_add(size);
                     conn.packets_recv = conn.packets_recv.saturating_add(1);
+                    self.byte_tracker.record(&conn.process_name, 0, size);
                 }
                 if is_disconnect {
                     conn.closed = true;
@@ -240,6 +269,7 @@ impl Aggregator {
                 image_name,
                 at,
             } => {
+                self.rate_tracker.record(EventKind::ProcessStart);
                 self.proc_cache
                     .on_process_start(pid, parent_pid, &image_name, at);
             }
@@ -252,6 +282,7 @@ impl Aggregator {
                 query_results,
                 at,
             } => {
+                self.rate_tracker.record(EventKind::Dns);
                 self.dns_cache
                     .record_query(pid, &query_name, &query_results, at);
             }
@@ -296,6 +327,8 @@ impl Aggregator {
                             signer: signer.clone(),
                         });
                     let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                    self.logger
+                        .log_trust_change("trust_process", &format!("{} ({})", path, signer));
                 }
                 for conn in self.map.values_mut() {
                     if conn
@@ -306,7 +339,8 @@ impl Aggregator {
                         && conn.verdict != Verdict::Local
                     {
                         conn.verdict = Verdict::App;
-                        conn.reasons = vec!["Whitelist proses".to_string()];
+                        conn.score = 0;
+                        conn.reasons = vec![("Whitelist proses".to_string(), 0)];
                         self.logger.log_connection(conn, "verdict_change");
                     }
                 }
@@ -323,6 +357,10 @@ impl Aggregator {
                             port,
                         });
                     let _ = save_whitelist(&self.whitelist_path, &self.classifier.whitelist);
+                    self.logger.log_trust_change(
+                        "trust_destination",
+                        &format!("{}:{:?}", host, port),
+                    );
                 }
                 for conn in self.map.values_mut() {
                     let host_match = conn.key.remote_addr.to_string().eq_ignore_ascii_case(&host)
@@ -333,7 +371,8 @@ impl Aggregator {
                     let port_match = port.map_or(true, |p| p == conn.key.remote_port);
                     if host_match && port_match && conn.verdict != Verdict::Local {
                         conn.verdict = Verdict::App;
-                        conn.reasons = vec!["Whitelist tujuan".to_string()];
+                        conn.score = 0;
+                        conn.reasons = vec![("Whitelist tujuan".to_string(), 0)];
                         self.logger.log_connection(conn, "verdict_change");
                     }
                 }
@@ -411,7 +450,7 @@ impl Aggregator {
                     .map(|d| d.domain.clone());
                 let signer = format_signer(&proc_info.signature);
 
-                let (verdict, reasons) = self.classifier.classify(&ClassifyInput {
+                let (verdict, score, reasons) = self.classifier.classify(&ClassifyInput {
                     proc_info: &proc_info,
                     parent_name: parent_name.as_deref(),
                     proto: e.proto,
@@ -423,6 +462,18 @@ impl Aggregator {
                     domain: domain.as_deref(),
                     wfp_blocked_count: 0,
                 });
+
+                let is_new_destination = if is_initial {
+                    false
+                } else {
+                    self.classifier.check_and_mark_destination(
+                        &proc_info.name,
+                        e.remote_addr,
+                        e.remote_port,
+                        domain.as_deref(),
+                        direction,
+                    )
+                };
 
                 let conn = Connection {
                     key: key.clone(),
@@ -441,7 +492,9 @@ impl Aggregator {
                     first_seen: now,
                     last_seen: now,
                     closed: false,
+                    is_new_destination,
                     verdict,
+                    score,
                     reasons,
                 };
                 self.logger.log_connection(&conn, "new");
@@ -483,10 +536,17 @@ impl Aggregator {
             .count();
 
         if let Ok(mut guard) = shared.write() {
+            if guard.events_lost > self.last_observed_lost {
+                let delta = guard.events_lost - self.last_observed_lost;
+                self.rate_tracker.record_lost(delta);
+                self.last_observed_lost = guard.events_lost;
+            }
             guard.connections = list;
             guard.events_processed = self.events_processed;
             guard.events_per_sec = self.events_per_sec;
             guard.snapshot_only_count = snapshot_only_count;
+            guard.process_bytes = self.byte_tracker.snapshot();
+            guard.event_rates = self.rate_tracker.snapshot();
             if !self.pending_alerts.is_empty() {
                 guard.pending_alerts.append(&mut self.pending_alerts);
             }
@@ -508,6 +568,11 @@ impl Aggregator {
         at: Instant,
     ) {
         self.events_processed += 1;
+        if blocked {
+            self.rate_tracker.record(EventKind::Wfp5157);
+        } else {
+            self.rate_tracker.record(EventKind::Wfp5156);
+        }
         self.proc_cache.seed_path_if_missing(pid, application, at);
 
         // Pada WFP 5156/5157: SourceAddress/SourcePort selalu lokal untuk Outbound, dan remote untuk Inbound.
@@ -543,7 +608,7 @@ impl Aggregator {
                 let parent_name = proc_info
                     .parent_pid
                     .map(|ppid| self.proc_cache.get_or_resolve(ppid).name);
-                let (new_verdict, new_reasons) = self.classifier.classify(&ClassifyInput {
+                let (new_verdict, new_score, new_reasons) = self.classifier.classify(&ClassifyInput {
                     proc_info: &proc_info,
                     parent_name: parent_name.as_deref(),
                     proto,
@@ -557,6 +622,7 @@ impl Aggregator {
                 });
                 if new_verdict != conn.verdict {
                     conn.verdict = new_verdict;
+                    conn.score = new_score;
                     conn.reasons = new_reasons;
                     self.logger.log_connection(conn, "verdict_change");
                 }
@@ -579,7 +645,7 @@ impl Aggregator {
             .map(|d| d.domain.clone());
         let signer = format_signer(&proc_info.signature);
 
-        let (verdict, mut reasons) = self.classifier.classify(&ClassifyInput {
+        let (verdict, score, mut reasons) = self.classifier.classify(&ClassifyInput {
             proc_info: &proc_info,
             parent_name: parent_name.as_deref(),
             proto,
@@ -592,8 +658,16 @@ impl Aggregator {
             wfp_blocked_count: blocked_count,
         });
         if blocked && blocked_count < 3 {
-            reasons.push("Diblokir firewall (WFP 5157)".to_string());
+            reasons.push(("Diblokir firewall (WFP 5157)".to_string(), 0));
         }
+
+        let is_new_destination = self.classifier.check_and_mark_destination(
+            &proc_info.name,
+            remote_addr,
+            remote_port,
+            domain.as_deref(),
+            direction,
+        );
 
         let conn = Connection {
             key: key.clone(),
@@ -612,7 +686,9 @@ impl Aggregator {
             first_seen: at,
             last_seen: at,
             closed: blocked,
+            is_new_destination,
             verdict,
+            score,
             reasons,
         };
         self.logger.log_connection(&conn, "new");
@@ -639,6 +715,7 @@ pub fn run_aggregator(
     paused: Arc<AtomicBool>,
 ) {
     let mut agg = Aggregator::new(classifier, logger, state_path, whitelist_path, paused);
+    agg.logger.log_capture("started", "NetWatch capture dimulai");
     let mut last_publish = Instant::now();
 
     loop {
@@ -652,6 +729,7 @@ pub fn run_aggregator(
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 agg.publish(&shared);
+                agg.logger.log_capture("stopped", "NetWatch capture berhenti");
                 agg.logger.flush();
                 save_state(&agg.state_path, &agg.classifier.export_state());
                 break;
