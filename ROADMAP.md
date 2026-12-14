@@ -66,8 +66,8 @@ Referensi bentuk data: fungsi JS di `design/mockup/index.html` (cari `alerts`, `
 | ID | Siapa | Task | Butuh | Selesai kalau |
 |---|---|---|---|---|
 | R1 | G ☑ | **Prototipe:** satu grafik events/s (gaya "glow bundles") digambar Direct2D. Ukur RAM. | A1 | ☑ `examples/d2d_proto.rs`, `design/r1-proto.png`, angka di bawah. Pemilik pilih **opsi C** (dua proses). |
-| I1 | G | **Protokol IPC (Rust murni).** `src/ipc/protocol.rs`: enum pesan core→UI (`Snapshot` tiap 1 dtk: koneksi, `event_rates`, `process_bytes`, statistik capture; `Alert`; `LogResult`) dan UI→core (`TrustProcess`, `TrustDestination`, `Pause`, `Clear`, `SetSettings`, `ReadLog{days,types,query}`, `Bye`). Bingkai = panjang `u32` little-endian + JSON (`serde_json`, sudah ada). Tolak bingkai > 16 MB / JSON rusak tanpa panic. Tipe yang memakai `Instant` diganti angka (ms sejak start) di sisi pesan. | A2 | Test: roundtrip tiap pesan; bingkai kepotong/terlalu besar/JSON rusak → error, bukan panic. |
-| I2 | G | **Named pipe.** `src/ipc/pipe.rs`: server (core) + client (UI), blocking di thread sendiri. Nama `\\.\pipe\netwatch-<session id>`. Keamanan: DACL hanya SYSTEM + Administrators (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, dan server cek `GetNamedPipeClientProcessId` = PID proses UI yang dia jalankan. Satu client sekaligus; client putus → server kembali menunggu. | I1 | Test (tanpa admin: test boleh pakai DACL user saat ini lewat parameter): client kirim/terima pesan; client kedua ditolak; server tetap hidup setelah client putus. |
+| I1 | G ☑ | **Protokol IPC (Rust murni).** `src/ipc/protocol.rs`: enum pesan core→UI (`Snapshot` tiap 1 dtk: koneksi, `event_rates`, `process_bytes`, statistik capture; `Alert`; `LogResult`) dan UI→core (`TrustProcess`, `TrustDestination`, `Pause`, `Clear`, `SetSettings`, `ReadLog{days,types,query}`, `Bye`). Bingkai = panjang `u32` little-endian + JSON (`serde_json`, sudah ada). Tolak bingkai > 16 MB / JSON rusak tanpa panic. Tipe yang memakai `Instant` diganti angka (ms sejak start) di sisi pesan. | A2 | ☑ Test: roundtrip tiap pesan; bingkai kepotong/terlalu besar/JSON rusak → error, bukan panic. |
+| I2 | G ☑ | **Named pipe.** `src/ipc/pipe.rs`: server (core) + client (UI), blocking di thread sendiri. Nama `\\.\pipe\netwatch-<session id>`. Keamanan: DACL hanya SYSTEM + Administrators (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, dan server cek `GetNamedPipeClientProcessId` = PID proses UI yang dia jalankan. Satu client sekaligus; client putus → server kembali menunggu. | I1 | ☑ Test (tanpa admin: test boleh pakai DACL user saat ini lewat parameter): client kirim/terima pesan; client kedua ditolak; server tetap hidup setelah client putus. |
 | S1 | C | **Pisah proses.** Core: tanpa jendela utama (cukup message-only window untuk tray), jalankan pipe server, menu tray "Open" / double-click → spawn `netwatch.exe --ui` (kalau UI sudah jalan → fokuskan saja). UI: jendela sekarang dipindah ke mode `--ui`, ambil data dari pipe, kirim perintah lewat pipe, **exit saat jendela ditutup**. Core mati → UI tampilkan "Disconnected". UI crash → core tidak terpengaruh. | I2 | Buka/tutup UI 20× → RAM core tetap ≤ 20 MB; semua fitur jendela lama tetap jalan. |
 | R2 | C | Modul `ui/d2d.rs` (hanya di proses UI): factory, render target, DirectWrite (font), device lost (`D2DERR_RECREATE_TARGET`). Ambil dari kode R1. | S1 | Jendela UI menggambar grafik R1 dengan data asli dari pipe. |
 | R3 | C+G | **Lapisan bentuk (portable):** `ui/shapes.rs` (`Shape::Line/Curve/Rect/Text/Glow`) + backend Direct2D. Fungsi layout grafik = Rust murni → **G** bisa port layout dari JS mockup (beams, bundles, ribbon) ke fungsi yang mengembalikan `Vec<Shape>`, dengan test. **C** mengerjakan backend gambarnya. | R2 | Test layout (G): jumlah serat = f(koneksi), titik ujung = f(skor). Gambar sama dengan mockup (C, dicek pemilik). |
@@ -142,7 +142,7 @@ A1 ─ A2 ─┬─ B1 ─ B2 ─ B3 ─ B4 ─┐    (Gemini, branch gemini/*; 
          ├─ B5 ─ B6 ───────────┤
          ├─ B7 ────────────────┘
          ├─ R1 ☑
-         └─ I1 ─ I2 ─ S1 ─ R2 ─ R3 ─ R4 ─ V1…V5 ─ P2 ─ P3 ─ P4   (I1, I2 = Gemini; S1, R*, V* = Claude)
+         └─ I1 ☑ ─ I2 ☑ ─ S1 ─ R2 ─ R3 ─ R4 ─ V1…V5 ─ P2 ─ P3 ─ P4   (I1, I2 = Gemini; S1, R*, V* = Claude)
                                          └─ B8 (setelah R4)
 ```
 
@@ -204,3 +204,29 @@ Semua task malam 1 (**A1**, **A2** di `devel`, dan **B1–B7** di `gemini/night-
      - **Opsi A (paling sederhana):** Pakai Hardware Direct2D di proses yang sama, dan naikkan target RAM tray setelah jendela pernah dibuka menjadi ~35–45 MB (CPU super ringan 0.16%, hover 30–60 fps mulus).
      - **Opsi B (hemat RAM di proses yang sama):** Pakai Software Direct2D (`D2D1_RENDER_TARGET_TYPE_SOFTWARE`) untuk chart (~16 MB saat buka, ~9–12.5 MB ekstra saat hide, 1.56% CPU @ 1 fps; cocok jika grafik hanya redraw 1×/detik + cache bitmap untuk hover).
      - **Opsi C (tray benar-benar ~15 MB + GPU penuh):** Pisahkan proses UI dari proses capture/tray; saat jendela ditutup/disembunyikan, proses UI benar-benar exit sehingga driver GPU ikut hilang 100% dari RAM (arsitektur sedikit lebih kompleks karena perlu IPC).
+
+---
+
+## Laporan Gemini (IPC)
+
+Semua task lapisan IPC (**I1** dan **I2**) selesai dikerjakan di branch `gemini/ipc` (dibuat dari `devel`, belum di-push; `main`, `src/main.rs`, dan `src/ui/*` tidak disentuh).
+
+| Task | Status | Commit | File berubah / baru | Test ditambah | Catatan |
+|---|---|---|---|---|---|
+| I1 | ☑ | `ffcc369` | `src/ipc/mod.rs`, `src/ipc/protocol.rs`, `src/lib.rs`, `src/model.rs`, `src/stats.rs`, `src/logger.rs` | 8 unit test (`roundtrip_all_core_to_ui_variants`, `roundtrip_all_ui_to_core_variants`, `validate_hello_checks_protocol_version`, `connection_dto_from_trait_and_conversion`, `read_frame_rejects_truncated_frames`, `read_frame_rejects_oversized_length_without_allocating`, `read_frame_rejects_garbage_json`, `snapshot_with_5000_connections_serializes_and_reports_size`) | Enum `CoreToUi` & `UiToCore`, DTO `ConnectionDto` (`From<&Connection>` + `from_connection` + `to_connection`), `SnapshotDto`, `AlertDto`, `VERSION = 1`, framing `u32` LE + JSON dengan batas 16 MiB dicek sebelum alokasi. |
+| I2 | ☑ | `4e2e8ec` | `Cargo.toml`, `src/ipc/mod.rs`, `src/ipc/pipe.rs` | 6 unit test (`default_pipe_name_contains_session_id`, `client_connects_and_exchanges_messages_both_ways`, `second_client_is_refused_while_first_is_connected`, `client_with_wrong_pid_is_refused_and_server_keeps_waiting`, `server_accepts_new_client_after_first_disconnects`, `second_server_on_same_name_fails_due_to_first_pipe_instance`) | `PipeServer` & `connect` memakai Win32 named pipe (`FILE_FLAG_OVERLAPPED` + reader thread + `mpsc` agar kirim snapshot & terima perintah tidak pernah deadlock). Keamanan produksi: `PipeSecurity::AdminsOnly` (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, `nMaxInstances = 1`, cek `GetNamedPipeClientProcessId`. |
+
+### Verifikasi build & test
+- `cargo test` — **25/25 lulus** (tanpa admin/UAC; 11 test lama + 8 test I1 + 6 test I2, jalan ~0.36 detik).
+- `cargo build --release` — lulus tanpa warning.
+- `cargo build --release --examples` — lulus tanpa warning.
+
+### Ukuran Snapshot untuk 5.000 koneksi
+- Hasil tes `snapshot_with_5000_connections_serializes_and_reports_size`: **3.214.242 byte (~3,07 MiB / 3,21 MB)** per frame JSON (termasuk 5.000 `ConnectionDto`, `EventRateSnapshot` 60 detik, dan `ProcessByteSnapshot` 50 proses).
+- **Perhatian untuk masa depan (> 2 MB):** ukurannya masih jauh di bawah batas keras 16 MiB dan lewat named pipe lokal tetap cepat, tetapi mengirim ~3 MB JSON tiap 1 detik saat ada 5.000 koneksi aktif bisa terasa di CPU (serialisasi/deserialisasi JSON) maupun alokasi memori sementara. Sesuai instruksi, diffing/kompresi **belum** dibuat sekarang; jika nanti uji performa P2 menunjukkan penggunaan CPU naik saat ribuan koneksi aktif, opsi paling bersih adalah mengirim diff koneksi (hanya yang berubah) atau menurunkan frekuensi snapshot penuh.
+
+### Pertanyaan terbuka / catatan untuk S1 & pemilik
+1. **Review & merge:** `gemini/ipc` siap di-review dan di-merge ke `devel` sebelum **S1** mulai memasang IPC ke `src/main.rs` dan mode `--ui`.
+2. **Alur spawn & PID di S1:** core membuat `PipeServer::bind_production()` *sebelum* men-spawn `netwatch.exe --ui`, lalu mengambil PID child process untuk diberikan ke `server.accept_one(ui_pid)`. Jika ada proses lain yang mencoba menyambung, server otomatis memutusnya dan tetap menunggu PID yang benar.
+3. **Verifikasi mode `AdminsOnly`:** unit test I2 menguji seluruh jalur pipe dengan `PipeSecurity::CurrentUser` agar bisa jalan tanpa UAC. Saat **S1** / **P3** dijalankan sebagai Administrator, pastikan `PipeServer::bind_production()` + `connect_production()` diuji sekalian dengan proses UI yang di-spawn core.
+4. **Pertimbangan payload 5.000 koneksi (~3,07 MiB):** apakah di S1 nanti core perlu membatasi jumlah koneksi historis yang dikirim per snapshot, atau cukup evaluasi dulu saat uji performa P2?
