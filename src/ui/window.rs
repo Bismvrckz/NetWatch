@@ -80,6 +80,10 @@ use crate::ui::tabs::connections::{
     DirectionFilter, count_verdicts, filter_connection_indices, format_connection_details,
     hit_test_connections, layout_connections_tab, push_connections_table_preview,
 };
+use crate::ui::tabs::processes::{
+    ProcessesHit, ProcessesLayout, ProcessesLayoutInput, ProcessesTabState, hit_test_processes,
+    layout_processes_tab,
+};
 use crate::ui::theme::{self, Palette, ThemeMode};
 use crate::ui::win_actions;
 
@@ -131,6 +135,7 @@ pub struct DashboardSceneInput<'a> {
     pub selected_conn: Option<&'a ConnectionDto>,
     pub selected_conn_row_idx: Option<usize>,
     pub conn_detail_scroll: f32,
+    pub procs_state: &'a ProcessesTabState,
     /// When `true` (offscreen PNG export), draws the Connections table rows & search placeholder
     /// with Direct2D because WIC bitmap targets do not capture native Win32 child controls.
     pub draw_offscreen_table: bool,
@@ -141,6 +146,7 @@ pub struct DashboardScene {
     pub shapes: Vec<Shape>,
     pub frame: FrameLayout,
     pub conn_layout: Option<ConnectionsLayout>,
+    pub procs_layout: Option<ProcessesLayout>,
     pub overview_hover: OverviewHoverSig,
     pub has_strand_hover: bool,
     pub beams_canvas_origin: Point,
@@ -166,6 +172,7 @@ pub fn build_dashboard_scene(
 
     let mut shapes = frame.shapes.clone();
     let mut conn_layout = None;
+    let mut procs_layout = None;
     let mut overview_hover = OverviewHoverSig::default();
     let mut has_strand_hover = false;
     let mut beams_canvas_origin = Point::new(0.0, 0.0);
@@ -244,14 +251,24 @@ pub fn build_dashboard_scene(
             conn_layout = Some(layout);
         }
         Tab::Processes => {
-            shapes.extend(layout_placeholder_tab(
-                "Processes",
-                "Per-process identity, 60-minute traffic, destinations, and listening ports",
+            let layout = layout_processes_tab(
+                &ProcessesLayoutInput {
+                    processes: &input.snapshot.processes,
+                    process_bytes: &input.snapshot.process_bytes,
+                    state: input.procs_state,
+                    dark_theme: input.dark_theme,
+                    hover: input.hover,
+                    draw_search_text: input.draw_offscreen_table,
+                },
                 frame.content_rect,
                 frame.eye_rect,
                 size_dip,
-                input.dark_theme,
-            ));
+            );
+            if layout.hovered.is_some() {
+                hovered_clickable = true;
+            }
+            shapes.extend(layout.shapes.clone());
+            procs_layout = Some(layout);
         }
         Tab::Log => {
             shapes.extend(layout_placeholder_tab(
@@ -279,6 +296,7 @@ pub fn build_dashboard_scene(
         shapes,
         frame,
         conn_layout,
+        procs_layout,
         overview_hover,
         has_strand_hover,
         beams_canvas_origin,
@@ -320,9 +338,12 @@ struct WindowState {
     hovered_clickable: bool,
     last_frame_hit: Option<FrameHit>,
     last_conn_hit: Option<ConnectionsHit>,
+    last_procs_hit: Option<ProcessesHit>,
+    last_procs_chart_min: Option<usize>,
     last_overview_hover: OverviewHoverSig,
     last_frame_layout: Option<FrameLayout>,
     last_conn_layout: Option<ConnectionsLayout>,
+    last_procs_layout: Option<ProcessesLayout>,
     renderer: Option<D2dRenderer>,
     hwnd_list: HWND,
     hwnd_search: HWND,
@@ -332,7 +353,7 @@ struct WindowState {
     conn_counts: [usize; 6],
     selected_conn_key: Option<ConnectionKey>,
     conn_detail_scroll: f32,
-    selected_process_name: Option<String>,
+    procs_state: ProcessesTabState,
     rows: Vec<RowDisplay>,
     scratch_text: Vec<u16>,
     cursor_arrow: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
@@ -437,9 +458,12 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             hovered_clickable: false,
             last_frame_hit: None,
             last_conn_hit: None,
+            last_procs_hit: None,
+            last_procs_chart_min: None,
             last_overview_hover: OverviewHoverSig::default(),
             last_frame_layout: None,
             last_conn_layout: None,
+            last_procs_layout: None,
             renderer: None,
             hwnd_list: HWND::default(),
             hwnd_search: HWND::default(),
@@ -449,7 +473,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             conn_counts: [0; 6],
             selected_conn_key: None,
             conn_detail_scroll: 0.0,
-            selected_process_name: None,
+            procs_state: ProcessesTabState::default(),
             rows: Vec::new(),
             scratch_text: Vec::with_capacity(256),
             cursor_arrow,
@@ -633,6 +657,8 @@ unsafe extern "system" fn wnd_proc(
                 state.hovered_clickable = false;
                 state.last_frame_hit = None;
                 state.last_conn_hit = None;
+                state.last_procs_hit = None;
+                state.last_procs_chart_min = None;
                 state.last_overview_hover = OverviewHoverSig::default();
                 request_repaint(hwnd);
             }
@@ -704,10 +730,22 @@ unsafe extern "system" fn wnd_proc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if id == IDC_SEARCH_EDIT as usize && code == EN_CHANGE && !state.updating_search_text {
                 let text = read_edit_text(state.hwnd_search);
-                if state.active_tab == Tab::Connections && state.conn_filter.query != text {
-                    state.conn_filter.query = text;
-                    rebuild_listview_rows(state);
-                    request_repaint(hwnd);
+                match state.active_tab {
+                    Tab::Connections => {
+                        if state.conn_filter.query != text {
+                            state.conn_filter.query = text;
+                            rebuild_listview_rows(state);
+                            request_repaint(hwnd);
+                        }
+                    }
+                    Tab::Processes => {
+                        if state.procs_state.query != text {
+                            state.procs_state.query = text;
+                            state.procs_state.list_scroll = 0.0;
+                            request_repaint(hwnd);
+                        }
+                    }
+                    _ => {}
                 }
                 return LRESULT(0);
             }
@@ -889,15 +927,19 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         selected_conn: sel_conn_owned.as_ref(),
         selected_conn_row_idx: sel_row_idx,
         conn_detail_scroll: state.conn_detail_scroll,
+        procs_state: &state.procs_state,
         draw_offscreen_table: false,
     };
     let scene = build_dashboard_scene(&scene_input, state.client_dip);
     state.hovered_clickable = scene.hovered_clickable;
     state.last_frame_hit = scene.frame.hovered;
     state.last_conn_hit = scene.conn_layout.as_ref().and_then(|c| c.hovered);
+    state.last_procs_hit = scene.procs_layout.as_ref().and_then(|p| p.hovered.clone());
+    state.last_procs_chart_min = scene.procs_layout.as_ref().and_then(|p| p.chart_hover_minute);
     state.last_overview_hover = scene.overview_hover;
     state.last_frame_layout = Some(scene.frame);
     state.last_conn_layout = scene.conn_layout;
+    state.last_procs_layout = scene.procs_layout;
 
     if let Some(d2d) = state.renderer.as_mut() {
         d2d.set_clear_color(frame_colors(dark).bg);
@@ -910,19 +952,49 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
 
 fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
     let step = -(wheel_delta as f32 / 120.0) * 36.0;
-    if state.active_tab == Tab::Connections {
-        if let Some(layout) = &state.last_conn_layout {
-            if state
-                .hover_pos
-                .is_some_and(|pt| layout.detail_panel_rect.contains(pt))
-            {
-                let next = (state.conn_detail_scroll + step).clamp(0.0, layout.detail_max_scroll);
-                if (next - state.conn_detail_scroll).abs() > 0.1 {
-                    state.conn_detail_scroll = next;
-                    request_repaint(hwnd);
+    let Some(pt) = state.hover_pos else {
+        return;
+    };
+    match state.active_tab {
+        Tab::Connections => {
+            if let Some(layout) = &state.last_conn_layout {
+                if layout.detail_panel_rect.contains(pt) {
+                    let next =
+                        (state.conn_detail_scroll + step).clamp(0.0, layout.detail_max_scroll);
+                    if (next - state.conn_detail_scroll).abs() > 0.1 {
+                        state.conn_detail_scroll = next;
+                        request_repaint(hwnd);
+                    }
                 }
             }
         }
+        Tab::Processes => {
+            if let Some(layout) = &state.last_procs_layout {
+                if layout.list_panel_rect.contains(pt) {
+                    let next = (state.procs_state.list_scroll + step)
+                        .clamp(0.0, layout.list_max_scroll);
+                    if (next - state.procs_state.list_scroll).abs() > 0.1 {
+                        state.procs_state.list_scroll = next;
+                        request_repaint(hwnd);
+                    }
+                } else if layout.dest_panel_rect.contains(pt) {
+                    let next = (state.procs_state.dest_scroll + step)
+                        .clamp(0.0, layout.dest_max_scroll);
+                    if (next - state.procs_state.dest_scroll).abs() > 0.1 {
+                        state.procs_state.dest_scroll = next;
+                        request_repaint(hwnd);
+                    }
+                } else if layout.listen_panel_rect.contains(pt) {
+                    let next = (state.procs_state.listen_scroll + step)
+                        .clamp(0.0, layout.listen_max_scroll);
+                    if (next - state.procs_state.listen_scroll).abs() > 0.1 {
+                        state.procs_state.listen_scroll = next;
+                        request_repaint(hwnd);
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -969,7 +1041,21 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 needs_repaint = true;
             }
         }
-        Tab::Processes | Tab::Log | Tab::Settings => {}
+        Tab::Processes => {
+            if let Some(pl) = &state.last_procs_layout {
+                let new_hit = hit_test_processes(pl, pt);
+                if new_hit.is_some() {
+                    clickable = true;
+                }
+                if new_hit != state.last_procs_hit {
+                    needs_repaint = true;
+                }
+                if pl.chart_rect.contains(pt) || state.last_procs_chart_min.is_some() {
+                    needs_repaint = true;
+                }
+            }
+        }
+        Tab::Log | Tab::Settings => {}
     }
 
     state.hovered_clickable = clickable;
@@ -1116,10 +1202,77 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 }
                 ConnectionsHit::ShowProcess => {
                     if let Some((_, c)) = state.selected_connection() {
-                        state.selected_process_name = Some(c.process_name.clone());
+                        state.procs_state.selected_name = Some(c.process_name.clone());
+                        state.procs_state.dest_scroll = 0.0;
+                        state.procs_state.listen_scroll = 0.0;
                         state.active_tab = Tab::Processes;
                         sync_listview_geometry(hwnd, state);
                         request_repaint(hwnd);
+                    }
+                }
+            }
+        }
+    } else if state.active_tab == Tab::Processes {
+        if let Some(hit) = state
+            .last_procs_layout
+            .as_ref()
+            .and_then(|pl| hit_test_processes(pl, pt))
+        {
+            match hit {
+                ProcessesHit::Sort(sort) => {
+                    if state.procs_state.sort != sort {
+                        state.procs_state.sort = sort;
+                        state.procs_state.list_scroll = 0.0;
+                        request_repaint(hwnd);
+                    }
+                }
+                ProcessesHit::SelectProcess(name) => {
+                    if state.procs_state.selected_name.as_deref() != Some(name.as_str()) {
+                        state.procs_state.selected_name = Some(name);
+                        state.procs_state.dest_scroll = 0.0;
+                        state.procs_state.listen_scroll = 0.0;
+                        request_repaint(hwnd);
+                    }
+                }
+                ProcessesHit::TrustProcess => {
+                    let sel_name = state
+                        .last_procs_layout
+                        .as_ref()
+                        .and_then(|pl| pl.effective_selected.clone());
+                    if let Some(proc) = sel_name.and_then(|n| {
+                        state
+                            .last_snapshot
+                            .processes
+                            .iter()
+                            .find(|p| p.name.eq_ignore_ascii_case(&n))
+                            .cloned()
+                    }) {
+                        if let Some(path) = proc.path {
+                            send_command(
+                                hwnd,
+                                state,
+                                UiToCore::TrustProcess {
+                                    path,
+                                    signer: proc.signer,
+                                },
+                            );
+                        }
+                    }
+                }
+                ProcessesHit::OpenLocation => {
+                    let sel_name = state
+                        .last_procs_layout
+                        .as_ref()
+                        .and_then(|pl| pl.effective_selected.clone());
+                    if let Some(path) = sel_name.and_then(|n| {
+                        state
+                            .last_snapshot
+                            .processes
+                            .iter()
+                            .find(|p| p.name.eq_ignore_ascii_case(&n))
+                            .and_then(|p| p.path.clone())
+                    }) {
+                        let _ = win_actions::open_file_location(&path);
                     }
                 }
             }
@@ -1330,24 +1483,32 @@ fn read_edit_text(hwnd_edit: HWND) -> String {
     String::from_utf16_lossy(&buf[..len.min(buf.len())])
 }
 
+fn set_search_edit_text_and_cue(state: &mut WindowState, text: &str, cue: PCWSTR) {
+    if state.hwnd_search.0.is_null() {
+        return;
+    }
+    state.updating_search_text = true;
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = SetWindowTextW(state.hwnd_search, PCWSTR(wide.as_ptr()));
+        SendMessageW(
+            state.hwnd_search,
+            EM_SETCUEBANNER,
+            Some(WPARAM(1)),
+            Some(LPARAM(cue.0 as isize)),
+        );
+    }
+    state.updating_search_text = false;
+}
+
 /// Show and position native child controls (virtual ListView & search Edit) for the active tab.
 fn sync_listview_geometry(_hwnd: HWND, state: &mut WindowState) {
     if state.hwnd_list.0.is_null() {
         return;
     }
-    if state.active_tab != Tab::Connections {
-        unsafe {
-            let _ = ShowWindow(state.hwnd_list, SW_HIDE);
-            if !state.hwnd_search.0.is_null() {
-                let _ = ShowWindow(state.hwnd_search, SW_HIDE);
-            }
-        }
-        return;
-    }
-
     let frame = layout_frame(
         &FrameInput {
-            active_tab: Tab::Connections,
+            active_tab: state.active_tab,
             dark_theme: state.is_dark(),
             paused: state.paused,
             status: snapshot_to_status(&state.last_snapshot, state.disconnected),
@@ -1355,47 +1516,90 @@ fn sync_listview_geometry(_hwnd: HWND, state: &mut WindowState) {
         },
         state.client_dip,
     );
-    let sel_conn = state.selected_connection().map(|(_, c)| c.clone());
-    let layout = layout_connections_tab(
-        &ConnectionsLayoutInput {
-            filter: &state.conn_filter,
-            counts: state.conn_counts,
-            total_filtered_rows: state.rows.len(),
-            selected: sel_conn.as_ref(),
-            dark_theme: state.is_dark(),
-            hover: None,
-            detail_scroll: state.conn_detail_scroll,
-            draw_search_text: false,
-        },
-        frame.content_rect,
-        frame.eye_rect,
-        state.client_dip,
-    );
-    let r = layout.listview_rect;
-    let sr = layout.search_rect;
-    unsafe {
-        let _ = MoveWindow(
-            state.hwnd_list,
-            state.px(r.x),
-            state.px(r.y),
-            state.px(r.w).max(20),
-            state.px(r.h).max(20),
-            true,
-        );
-        let _ = ShowWindow(state.hwnd_list, SW_SHOW);
 
-        if !state.hwnd_search.0.is_null() {
-            // Inset slightly inside our rounded D2D search frame so the border stays crisp.
-            let _ = MoveWindow(
-                state.hwnd_search,
-                state.px(sr.x + 10.0),
-                state.px(sr.y + 7.0),
-                state.px(sr.w - 20.0).max(20),
-                state.px((sr.h - 14.0).max(16.0)),
-                true,
+    match state.active_tab {
+        Tab::Connections => {
+            let sel_conn = state.selected_connection().map(|(_, c)| c.clone());
+            let layout = layout_connections_tab(
+                &ConnectionsLayoutInput {
+                    filter: &state.conn_filter,
+                    counts: state.conn_counts,
+                    total_filtered_rows: state.rows.len(),
+                    selected: sel_conn.as_ref(),
+                    dark_theme: state.is_dark(),
+                    hover: None,
+                    detail_scroll: state.conn_detail_scroll,
+                    draw_search_text: false,
+                },
+                frame.content_rect,
+                frame.eye_rect,
+                state.client_dip,
             );
-            let _ = ShowWindow(state.hwnd_search, SW_SHOW);
+            let r = layout.listview_rect;
+            let sr = layout.search_rect;
+            let query = state.conn_filter.query.clone();
+            set_search_edit_text_and_cue(state, &query, w!("Search process, IP, domain, port…"));
+            unsafe {
+                let _ = MoveWindow(
+                    state.hwnd_list,
+                    state.px(r.x),
+                    state.px(r.y),
+                    state.px(r.w).max(20),
+                    state.px(r.h).max(20),
+                    true,
+                );
+                let _ = ShowWindow(state.hwnd_list, SW_SHOW);
+                if !state.hwnd_search.0.is_null() {
+                    let _ = MoveWindow(
+                        state.hwnd_search,
+                        state.px(sr.x + 10.0),
+                        state.px(sr.y + 7.0),
+                        state.px(sr.w - 20.0).max(20),
+                        state.px((sr.h - 14.0).max(16.0)),
+                        true,
+                    );
+                    let _ = ShowWindow(state.hwnd_search, SW_SHOW);
+                }
+            }
         }
+        Tab::Processes => {
+            let layout = layout_processes_tab(
+                &ProcessesLayoutInput {
+                    processes: &state.last_snapshot.processes,
+                    process_bytes: &state.last_snapshot.process_bytes,
+                    state: &state.procs_state,
+                    dark_theme: state.is_dark(),
+                    hover: None,
+                    draw_search_text: false,
+                },
+                frame.content_rect,
+                frame.eye_rect,
+                state.client_dip,
+            );
+            let sr = layout.search_rect;
+            let query = state.procs_state.query.clone();
+            set_search_edit_text_and_cue(state, &query, w!("Filter processes…"));
+            unsafe {
+                let _ = ShowWindow(state.hwnd_list, SW_HIDE);
+                if !state.hwnd_search.0.is_null() {
+                    let _ = MoveWindow(
+                        state.hwnd_search,
+                        state.px(sr.x + 10.0),
+                        state.px(sr.y + 7.0),
+                        state.px(sr.w - 20.0).max(20),
+                        state.px((sr.h - 14.0).max(16.0)),
+                        true,
+                    );
+                    let _ = ShowWindow(state.hwnd_search, SW_SHOW);
+                }
+            }
+        }
+        _ => unsafe {
+            let _ = ShowWindow(state.hwnd_list, SW_HIDE);
+            if !state.hwnd_search.0.is_null() {
+                let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+            }
+        },
     }
 }
 

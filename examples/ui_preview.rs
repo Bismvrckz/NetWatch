@@ -11,13 +11,15 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use netwatch::config::SettingsConfig;
 use netwatch::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore};
 use netwatch::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
+use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
 use netwatch::ui::d2d::D2dRenderer;
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
@@ -28,6 +30,7 @@ use netwatch::ui::overview::{
 };
 use netwatch::ui::panels::ConnectionsFilterState;
 use netwatch::ui::shapes::{Point, all_shapes_finite};
+use netwatch::ui::tabs::processes::ProcessesTabState;
 use netwatch::ui::window::{
     DashboardSceneInput, build_dashboard_scene, count_connections_by_verdict,
     run_ui_window_with_source,
@@ -741,12 +744,42 @@ pub fn demo_snapshot() -> SnapshotDto {
 
     // Background normal apps + loopback to reach ~214 active connections.
     for k in 0..50u16 {
-        let (proc, pid, signer, dom) = match k % 5 {
-            0 => ("Spotify.exe", 6020, "Spotify AB", "audio.example.net"),
-            1 => ("OneDrive.exe", 5544, "Microsoft Corporation", "sync.example.com"),
-            2 => ("MsMpEng.exe", 3300, "Microsoft Windows", "defs.example.com"),
-            3 => ("Discord.exe", 4488, "Discord Inc.", "gateway.example.net"),
-            _ => ("Code.exe", 3920, "Microsoft Corporation", "api.example.org"),
+        let (proc, pid, path, signer, dom) = match k % 5 {
+            0 => (
+                "Spotify.exe",
+                6020,
+                r"C:\Program Files\Spotify.exe",
+                "Spotify AB",
+                "audio.example.net",
+            ),
+            1 => (
+                "OneDrive.exe",
+                5544,
+                r"C:\Program Files\OneDrive.exe",
+                "Microsoft Corporation",
+                "sync.example.com",
+            ),
+            2 => (
+                "MsMpEng.exe",
+                3300,
+                r"C:\ProgramData\Microsoft\Windows Defender\MsMpEng.exe",
+                "Microsoft Windows",
+                "defs.example.com",
+            ),
+            3 => (
+                "Discord.exe",
+                4488,
+                r"C:\Users\user\AppData\Local\Discord\Discord.exe",
+                "Discord Inc.",
+                "gateway.example.net",
+            ),
+            _ => (
+                "Code.exe",
+                3920,
+                r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+                "Microsoft Corporation",
+                "api.example.org",
+            ),
         };
         connections.push(mk(
             pid,
@@ -755,7 +788,7 @@ pub fn demo_snapshot() -> SnapshotDto {
             Ipv4Addr::new(198, 51, 100, 120 + (k % 20) as u8),
             443,
             proc,
-            &format!(r"C:\Program Files\{proc}"),
+            path,
             None,
             signer,
             Some(dom),
@@ -795,6 +828,143 @@ pub fn demo_snapshot() -> SnapshotDto {
             vec![],
         ));
     }
+
+    // Listening sockets matching mockup `#v-procs` (shown in Processes -> Listening ports).
+    let listen_specs: [(u32, Proto, IpAddr, u16, &str, &str, &str, Verdict, u8); 9] = [
+        (
+            9120,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            51800,
+            "updater_x.exe",
+            r"C:\Users\user\AppData\Local\Temp\updater_x.exe",
+            "",
+            Verdict::Suspicious,
+            87,
+        ),
+        (
+            1240,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            135,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            "Microsoft Windows",
+            Verdict::WindowsCommon,
+            0,
+        ),
+        (
+            1240,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            445,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            "Microsoft Windows",
+            Verdict::WindowsCommon,
+            0,
+        ),
+        (
+            1240,
+            Proto::Udp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            1900,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            "Microsoft Windows",
+            Verdict::WindowsCommon,
+            0,
+        ),
+        (
+            1240,
+            Proto::Tcp,
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            5357,
+            "svchost.exe",
+            r"C:\Windows\System32\svchost.exe",
+            "Microsoft Windows",
+            Verdict::WindowsCommon,
+            0,
+        ),
+        (
+            3920,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            52110,
+            "Code.exe",
+            r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+            "Microsoft Corporation",
+            Verdict::Local,
+            0,
+        ),
+        (
+            7732,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            3000,
+            "node.exe",
+            r"C:\Program Files\nodejs\node.exe",
+            "OpenJS Foundation",
+            Verdict::Unusual,
+            30,
+        ),
+        (
+            6020,
+            Proto::Udp,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            57621,
+            "Spotify.exe",
+            r"C:\Program Files\Spotify.exe",
+            "Spotify AB",
+            Verdict::App,
+            0,
+        ),
+        (
+            1720,
+            Proto::Tcp,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            5432,
+            "postgres.exe",
+            r"C:\Program Files\PostgreSQL\16\bin\postgres.exe",
+            "PostgreSQL Global Dev.",
+            Verdict::Local,
+            0,
+        ),
+    ];
+    let mut listen_conns = Vec::with_capacity(listen_specs.len());
+    for (pid, proto, local_addr, local_port, proc_name, path, signer, verdict, score) in listen_specs {
+        let mut c = mk(
+            pid,
+            proto,
+            local_port,
+            Ipv4Addr::UNSPECIFIED,
+            0,
+            proc_name,
+            path,
+            None,
+            signer,
+            None,
+            Direction::Listen,
+            0,
+            0,
+            verdict,
+            score,
+            false,
+            mins_ago(55),
+            vec![],
+        );
+        c.key.local_addr = local_addr;
+        listen_conns.push(c);
+    }
+
+    // Aggregate per-process summaries using the exact backend `aggregate_processes` function.
+    let epoch = Instant::now();
+    let all_for_agg: Vec<_> = connections
+        .iter()
+        .chain(listen_conns.iter())
+        .map(|dto| dto.to_connection(epoch))
+        .collect();
+    let processes = aggregate_processes(&all_for_agg);
 
     // 7. 60-minute process byte history matching mockup's top ribbon strands.
     let strand_defs: [(&str, f64, f64, Option<(f64, f64)>); 10] = [
@@ -889,6 +1059,7 @@ pub fn demo_snapshot() -> SnapshotDto {
 
     SnapshotDto {
         connections,
+        processes,
         event_rates: EventRateSnapshot {
             by_kind,
             lost_per_sec,
@@ -955,6 +1126,14 @@ impl UiDataSource for DemoDataSource {
                         c.reasons.clear();
                     }
                 }
+                let epoch = Instant::now();
+                let all: Vec<_> = self
+                    .snapshot
+                    .connections
+                    .iter()
+                    .map(|d| d.to_connection(epoch))
+                    .collect();
+                self.snapshot.processes = aggregate_processes(&all);
                 self.pending_snapshot = true;
             }
             UiToCore::TrustDestination { host, .. } => {
@@ -969,10 +1148,19 @@ impl UiDataSource for DemoDataSource {
                         c.reasons.clear();
                     }
                 }
+                let epoch = Instant::now();
+                let all: Vec<_> = self
+                    .snapshot
+                    .connections
+                    .iter()
+                    .map(|d| d.to_connection(epoch))
+                    .collect();
+                self.snapshot.processes = aggregate_processes(&all);
                 self.pending_snapshot = true;
             }
             UiToCore::Clear => {
                 self.snapshot.connections.clear();
+                self.snapshot.processes.clear();
                 self.pending_snapshot = true;
             }
             UiToCore::Hello { .. }
@@ -994,6 +1182,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     let beams = snapshot_to_beams(&snap);
     let events = snapshot_to_events(&snap);
     let conn_filter = ConnectionsFilterState::default();
+    let procs_state = ProcessesTabState {
+        selected_name: Some("updater_x.exe".to_string()),
+        ..Default::default()
+    };
     let counts = count_connections_by_verdict(&snap.connections, false, true);
     let size_dip = (PREVIEW_W as f32, PREVIEW_H as f32);
 
@@ -1017,6 +1209,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1078,6 +1271,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1112,6 +1306,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1142,6 +1337,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1172,6 +1368,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
             draw_offscreen_table: true,
         },
         size_dip,

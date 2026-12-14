@@ -1132,6 +1132,7 @@ mod tests {
 
         SnapshotDto {
             connections,
+            processes: Vec::new(),
             event_rates: rate_tracker.snapshot_at(59_500),
             process_bytes: byte_tracker.snapshot_at(59),
             events_processed: 500,

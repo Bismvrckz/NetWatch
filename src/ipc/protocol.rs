@@ -27,6 +27,7 @@ use crate::aggregator::{SharedState, SuspiciousAlert};
 use crate::config::SettingsConfig;
 use crate::logger::{LogEntry, LogEventType};
 use crate::model::{ConnSource, Connection, ConnectionKey, Direction, Verdict};
+use crate::processes::{ProcessSummary, aggregate_processes};
 use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 
 /// Versi protokol IPC. Core menolak `Hello` jika versi UI berbeda agar struktur
@@ -37,7 +38,8 @@ use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 /// - v2: tambah `CoreToUi::Focus`, `CoreToUi::Shutdown`, dan `UiToCore::SetWfpAudit` (S1)
 /// - v3: tambah `SnapshotDto::core_ram_bytes` untuk menampilkan RAM proses core di status bar UI (R4)
 /// - v4: tambah `ConnectionDto::parent_name` untuk panel detail Connections & header Processes (V2)
-pub const VERSION: u32 = 4;
+/// - v5: tambah `SnapshotDto::processes` hasil `aggregate_processes` untuk tab Processes (V3)
+pub const VERSION: u32 = 5;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -301,6 +303,10 @@ impl From<SuspiciousAlert> for AlertDto {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotDto {
     pub connections: Vec<ConnectionDto>,
+    /// Agregasi per program dari `processes::aggregate_processes` — hanya dihitung di core
+    /// ketika UI sedang terhubung (zero overhead saat idle di tray).
+    #[serde(default)]
+    pub processes: Vec<ProcessSummary>,
     pub event_rates: EventRateSnapshot,
     pub process_bytes: HashMap<String, ProcessByteSnapshot>,
     pub events_processed: u64,
@@ -342,6 +348,9 @@ impl SnapshotDto {
             self.connections
                 .shrink_to(self.connections.len().max(MIN_KEEP_CAP));
         }
+
+        // Hanya dijalankan di thread IPC saat sesi UI aktif; core idle tidak memanggil fungsi ini.
+        self.processes = aggregate_processes(&state.connections);
 
         self.event_rates = state.event_rates.clone();
         self.process_bytes = state.process_bytes.clone();
@@ -604,6 +613,7 @@ mod tests {
 
         let snapshot = SnapshotDto {
             connections: vec![ConnectionDto::from_connection(&conn, start)],
+            processes: aggregate_processes(&[conn]),
             event_rates: rate_tracker.snapshot_at(900),
             process_bytes: byte_tracker.snapshot_at(0),
             events_processed: 98765,
@@ -846,6 +856,7 @@ mod tests {
 
         let msg = CoreToUi::Snapshot(SnapshotDto {
             connections,
+            processes: Vec::new(),
             event_rates: rate_tracker.snapshot_at(59_500),
             process_bytes: byte_tracker.snapshot_at(0),
             events_processed: 500_000,
