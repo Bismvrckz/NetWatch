@@ -33,7 +33,7 @@ use crate::ipc::protocol::{
     validate_hello, AlertDto, CoreToUi, SnapshotDto, UiToCore, WhitelistDto,
 };
 use crate::logger::{LogEventType, MAX_LOG_RESULTS, read_log_capped};
-use crate::model::ConnEvent;
+use crate::model::{ConnEvent, ConnectionKey};
 
 /// Batas waktu menunggu proses UI anak menyambung ke named pipe setelah di-spawn.
 const UI_ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,6 +49,8 @@ const SESSION_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub enum IpcControl {
     /// Buka UI baru atau fokuskan UI yang sudah berjalan.
     OpenOrFocusUi,
+    /// Buka/fokuskan UI pada tab Connections dan sorot koneksi tertentu (dipakai saat klik toast).
+    OpenConnections(Option<ConnectionKey>),
     /// Teruskan peringatan suspicious ke UI jika saat ini sedang terhubung.
     ForwardAlerts(Vec<SuspiciousAlert>),
     /// Hentikan thread IPC dan tutup UI secara bersih jika sedang terbuka.
@@ -222,18 +224,24 @@ pub fn spawn_ipc_thread(pipe_server: PipeServer, ctx: IpcThreadContext) -> anyho
 
 enum SessionOutcome {
     Disconnected,
-    ReopenRequested,
+    ReopenRequested(Option<Option<ConnectionKey>>),
     Shutdown,
 }
 
 fn run_ipc_loop(pipe_server: PipeServer, ctrl_rx: Receiver<IpcControl>, ctx: IpcThreadContext) {
     let mut pending_open = false;
+    let mut pending_focus_conn: Option<Option<ConnectionKey>> = None;
 
     loop {
         if !pending_open {
             // Mode idle: tidak ada UI terbuka. Tidur penuh di channel tanpa membangun snapshot.
             match ctrl_rx.recv() {
-                Ok(IpcControl::OpenOrFocusUi) => {}
+                Ok(IpcControl::OpenOrFocusUi) => {
+                    pending_focus_conn = None;
+                }
+                Ok(IpcControl::OpenConnections(target)) => {
+                    pending_focus_conn = Some(target);
+                }
                 Ok(IpcControl::ForwardAlerts(_)) => {
                     // Tidak ada UI yang tersambung; balloon tray sudah ditampilkan oleh tray host.
                     continue;
@@ -248,6 +256,9 @@ fn run_ipc_loop(pipe_server: PipeServer, ctrl_rx: Receiver<IpcControl>, ctx: Ipc
         while let Ok(queued) = ctrl_rx.try_recv() {
             match queued {
                 IpcControl::OpenOrFocusUi | IpcControl::ForwardAlerts(_) => {}
+                IpcControl::OpenConnections(target) => {
+                    pending_focus_conn = Some(target);
+                }
                 IpcControl::Shutdown => {
                     shutdown_requested = true;
                     break;
@@ -259,17 +270,25 @@ fn run_ipc_loop(pipe_server: PipeServer, ctrl_rx: Receiver<IpcControl>, ctx: Ipc
         }
 
         let Some((mut child, conn)) = spawn_and_accept_ui(&pipe_server) else {
+            pending_focus_conn = None;
             continue;
         };
 
-        let outcome = serve_ui_session(&mut child, conn, &ctrl_rx, &ctx);
+        let outcome = serve_ui_session(
+            &mut child,
+            conn,
+            &ctrl_rx,
+            &ctx,
+            pending_focus_conn.take(),
+        );
         // Semua buffer snapshot & frame lokal di `serve_ui_session` sudah di-drop di titik ini.
         reap_ui_child(&mut child);
 
         match outcome {
             SessionOutcome::Disconnected => {}
-            SessionOutcome::ReopenRequested => {
+            SessionOutcome::ReopenRequested(focus_conn) => {
                 pending_open = true;
+                pending_focus_conn = focus_conn;
             }
             SessionOutcome::Shutdown => break,
         }
@@ -307,6 +326,7 @@ fn serve_ui_session(
     conn: ServerConnection,
     ctrl_rx: &Receiver<IpcControl>,
     ctx: &IpcThreadContext,
+    initial_focus_conn: Option<Option<ConnectionKey>>,
 ) -> SessionOutcome {
     // Buffer dipakai ulang selama sesi aktif dan otomatis dibebaskan begitu fungsi ini keluar.
     let mut snapshot = SnapshotDto::default();
@@ -328,6 +348,17 @@ fn serve_ui_session(
     if send_snapshot(&conn, ctx, &mut snapshot, &mut frame_buf).is_err() {
         return SessionOutcome::Disconnected;
     }
+    if let Some(target) = initial_focus_conn {
+        unsafe {
+            let _ = AllowSetForegroundWindow(child.id());
+        }
+        if conn
+            .send_with_buf(&CoreToUi::FocusConnection(target), &mut frame_buf)
+            .is_err()
+        {
+            return SessionOutcome::Disconnected;
+        }
+    }
 
     let mut last_snapshot = Instant::now();
     let mut send_snapshot_now = false;
@@ -343,10 +374,27 @@ fn serve_ui_session(
                             let _ = AllowSetForegroundWindow(child.id());
                         }
                         if conn.send_with_buf(&CoreToUi::Focus, &mut frame_buf).is_err() {
-                            return SessionOutcome::ReopenRequested;
+                            return SessionOutcome::ReopenRequested(None);
                         }
                     } else {
-                        return SessionOutcome::ReopenRequested;
+                        return SessionOutcome::ReopenRequested(None);
+                    }
+                }
+                IpcControl::OpenConnections(target) => {
+                    if is_child_alive(child) {
+                        unsafe {
+                            let _ = AllowSetForegroundWindow(child.id());
+                        }
+                        // Pastikan snapshot terbaru sudah dikirim sebelum UI memilih koneksi.
+                        let _ = send_snapshot(&conn, ctx, &mut snapshot, &mut frame_buf);
+                        if conn
+                            .send_with_buf(&CoreToUi::FocusConnection(target.clone()), &mut frame_buf)
+                            .is_err()
+                        {
+                            return SessionOutcome::ReopenRequested(Some(target));
+                        }
+                    } else {
+                        return SessionOutcome::ReopenRequested(Some(target));
                     }
                 }
                 IpcControl::ForwardAlerts(alerts) => {

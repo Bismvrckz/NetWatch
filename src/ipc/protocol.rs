@@ -43,7 +43,8 @@ use crate::strings::{Reason, format_reasons_list};
 /// - v6: tambah `CoreToUi::LogResult::truncated` untuk batas 5.000 entri log (V4)
 /// - v7: tambah `WhitelistDto`, `CoreToUi::WhitelistChanged`, `UiToCore::RemoveTrust*`, dan `ResetLearnedState` (V5)
 /// - v8: ubah `ConnectionDto::reasons` & `AlertDto::reasons` ke struktur `Reason { key, args }` untuk i18n EN/ID (B8)
-pub const VERSION: u32 = 8;
+/// - v9: tambah `CoreToUi::FocusConnection(Option<ConnectionKey>)` untuk buka tab Connections saat klik toast (P1)
+pub const VERSION: u32 = 9;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -408,6 +409,8 @@ pub enum CoreToUi {
     WhitelistChanged(WhitelistDto),
     /// Minta jendela UI tampil di depan (dipakai saat user klik Open di tray / jalankan exe lagi).
     Focus,
+    /// Minta jendela UI tampil di depan, pindah ke tab Connections, dan pilih koneksi tertentu (jika ada).
+    FocusConnection(Option<ConnectionKey>),
     /// Minta proses UI menutup jendela dan keluar dengan bersih (saat user klik Keluar di tray).
     Shutdown,
 }
@@ -639,6 +642,7 @@ mod tests {
     fn roundtrip_all_core_to_ui_variants() {
         let start = Instant::now();
         let conn = sample_connection(start, 1);
+        let alert_key = conn.key.clone();
 
         let mut rate_tracker = EventRateTracker::new();
         rate_tracker.record_at(EventKind::TcpConnect, 50);
@@ -671,6 +675,8 @@ mod tests {
         let messages = vec![
             CoreToUi::Snapshot(snapshot),
             CoreToUi::Alert(AlertDto::from(&SuspiciousAlert {
+                key: alert_key.clone(),
+                verdict: Verdict::Suspicious,
                 process_name: "curl.exe".to_string(),
                 remote: "198.51.100.9:4444".to_string(),
                 reasons: vec![Reason::with_arg(
@@ -694,6 +700,8 @@ mod tests {
                 }],
             }),
             CoreToUi::Focus,
+            CoreToUi::FocusConnection(Some(alert_key)),
+            CoreToUi::FocusConnection(None),
             CoreToUi::Shutdown,
         ];
 

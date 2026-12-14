@@ -9,6 +9,7 @@ pub mod dns;
 pub mod ipc;
 pub mod logger;
 pub mod model;
+pub mod notify;
 pub mod processes;
 pub mod procinfo;
 pub mod stats;

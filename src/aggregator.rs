@@ -21,6 +21,8 @@ use crate::strings::{Reason, ReasonKey, format_reasons_list};
 
 #[derive(Debug, Clone)]
 pub struct SuspiciousAlert {
+    pub key: ConnectionKey,
+    pub verdict: Verdict,
     pub process_name: String,
     pub remote: String,
     pub reasons: Vec<Reason>,
@@ -244,8 +246,10 @@ impl Aggregator {
                         score,
                         reasons,
                     };
-                    if conn.verdict == Verdict::Suspicious {
+                    if matches!(conn.verdict, Verdict::Suspicious | Verdict::Unusual) {
                         self.pending_alerts.push(SuspiciousAlert {
+                            key: conn.key.clone(),
+                            verdict: conn.verdict,
                             process_name: conn.process_name.clone(),
                             remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
                             reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
@@ -596,6 +600,15 @@ impl Aggregator {
                     score,
                     reasons,
                 };
+                if !is_initial && matches!(conn.verdict, Verdict::Suspicious | Verdict::Unusual) {
+                    self.pending_alerts.push(SuspiciousAlert {
+                        key: conn.key.clone(),
+                        verdict: conn.verdict,
+                        process_name: conn.process_name.clone(),
+                        remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
+                        reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
+                    });
+                }
                 self.logger.log_connection(&conn, "new");
                 self.map.insert(key, conn);
             }
@@ -728,6 +741,15 @@ impl Aggregator {
                     conn.verdict = new_verdict;
                     conn.score = new_score;
                     conn.reasons = new_reasons;
+                    if matches!(conn.verdict, Verdict::Suspicious | Verdict::Unusual) {
+                        self.pending_alerts.push(SuspiciousAlert {
+                            key: conn.key.clone(),
+                            verdict: conn.verdict,
+                            process_name: conn.process_name.clone(),
+                            remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
+                            reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
+                        });
+                    }
                     self.logger.log_connection(conn, "verdict_change");
                 }
             }
@@ -796,6 +818,15 @@ impl Aggregator {
             score,
             reasons,
         };
+        if matches!(conn.verdict, Verdict::Suspicious | Verdict::Unusual) {
+            self.pending_alerts.push(SuspiciousAlert {
+                key: conn.key.clone(),
+                verdict: conn.verdict,
+                process_name: conn.process_name.clone(),
+                remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
+                reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
+            });
+        }
         self.logger.log_connection(&conn, "new");
         self.map.insert(key, conn);
     }

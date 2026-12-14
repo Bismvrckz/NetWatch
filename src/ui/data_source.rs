@@ -6,6 +6,7 @@ use crate::config::SettingsConfig;
 use crate::ipc::pipe::ClientConnection;
 use crate::ipc::protocol::{CoreToUi, SnapshotDto, UiToCore, WhitelistDto};
 use crate::logger::LogEntry;
+use crate::model::ConnectionKey;
 
 /// Incoming UI update delivered by a [`UiDataSource`].
 #[derive(Debug, Clone)]
@@ -18,6 +19,7 @@ pub enum UiEvent {
         truncated: bool,
     },
     Focus,
+    FocusConnection(Option<ConnectionKey>),
     Shutdown,
     Disconnected,
 }
@@ -56,6 +58,7 @@ impl UiDataSource for PipeDataSource {
                 Ok(CoreToUi::SettingsChanged(cfg)) => events.push(UiEvent::SettingsChanged(cfg)),
                 Ok(CoreToUi::WhitelistChanged(wl)) => events.push(UiEvent::WhitelistChanged(wl)),
                 Ok(CoreToUi::Focus) => events.push(UiEvent::Focus),
+                Ok(CoreToUi::FocusConnection(key)) => events.push(UiEvent::FocusConnection(key)),
                 Ok(CoreToUi::Shutdown) => {
                     events.push(UiEvent::Shutdown);
                     drop_conn = true;

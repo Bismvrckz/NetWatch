@@ -1890,6 +1890,7 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
     let mut disconnected_now = false;
     let mut shutdown_now = false;
     let mut focus_now = false;
+    let mut focus_connection: Option<Option<ConnectionKey>> = None;
     let mut updated_settings: Option<SettingsConfig> = None;
 
     for ev in events {
@@ -1916,6 +1917,10 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
                 received_log_result = true;
             }
             UiEvent::Focus => focus_now = true,
+            UiEvent::FocusConnection(target) => {
+                focus_now = true;
+                focus_connection = Some(target);
+            }
             UiEvent::Shutdown => {
                 shutdown_now = true;
                 break;
@@ -1982,6 +1987,11 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
         need_repaint = true;
     }
 
+    if let Some(target) = focus_connection {
+        focus_connections_tab(hwnd, state, target);
+        need_repaint = true;
+    }
+
     if received_log_result || received_whitelist {
         need_repaint = true;
     }
@@ -2005,6 +2015,32 @@ fn rebuild_overview_data(state: &mut WindowState) {
     state.flow_data = snapshot_to_flow_lang(&state.last_snapshot, lang);
     state.beams_data = snapshot_to_beams_lang(&state.last_snapshot, lang);
     state.events_data = snapshot_to_events_lang(&state.last_snapshot, lang);
+}
+
+/// Open the Connections tab and select `target` (called when clicking a tray notification).
+fn focus_connections_tab(hwnd: HWND, state: &mut WindowState, target: Option<ConnectionKey>) {
+    state.active_tab = Tab::Connections;
+    state.last_overview_hover = OverviewHoverSig::default();
+    if let Some(key) = target {
+        state.conn_filter.verdict = crate::ui::tabs::connections::VerdictFilter::All;
+        state.conn_filter.direction = DirectionFilter::All;
+        state.conn_filter.query.clear();
+        if let Some(conn) = state.last_snapshot.connections.iter().find(|c| c.key == key) {
+            if conn.closed {
+                state.conn_filter.history_mode = true;
+            }
+            if conn.verdict == crate::model::Verdict::Local {
+                state.conn_filter.hide_loopback = false;
+            }
+        }
+        state.selected_conn_key = Some(key);
+        state.conn_detail_scroll = 0.0;
+        rebuild_filtered_connections(state);
+        if let Some((row_idx, _)) = state.selected_connection() {
+            state.conn_table_scroll = (row_idx as f32 * CONN_TABLE_ROW_H).max(0.0);
+        }
+    }
+    sync_native_controls_geometry(hwnd, state);
 }
 
 fn mark_disconnected(hwnd: HWND, state: &mut WindowState) {

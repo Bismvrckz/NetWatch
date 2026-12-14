@@ -1,14 +1,12 @@
-use std::collections::HashMap;
 use std::mem::size_of;
-use std::time::{Duration, Instant};
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, POINT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{LoadIconMetric, LIM_SMALL};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
@@ -20,6 +18,8 @@ use crate::config::LanguageSetting;
 use crate::strings::{StrKey, t};
 
 pub const WM_TRAYICON: u32 = WM_APP + 1;
+/// Shell notification sent in `LOWORD(lparam)` of `WM_TRAYICON` when the user clicks a tray balloon.
+pub const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 
 pub const IDM_TRAY_OPEN: usize = 1001;
 pub const IDM_TRAY_PAUSE: usize = 1002;
@@ -41,7 +41,6 @@ pub struct TrayManager {
     icon_red: HICON,
     current_status: TrayStatus,
     current_lang: LanguageSetting,
-    last_notified_by_proc: HashMap<String, Instant>,
 }
 
 impl TrayManager {
@@ -71,7 +70,6 @@ impl TrayManager {
             icon_red,
             current_status: TrayStatus::Green,
             current_lang: lang,
-            last_notified_by_proc: HashMap::new(),
         }
     }
 
@@ -120,26 +118,15 @@ impl TrayManager {
         }
     }
 
-    /// Tampilkan notifikasi balloon hanya untuk koneksi Suspicious baru (maks 1 per proses per 5 menit).
-    pub fn notify_suspicious(
-        &mut self,
-        process_name: &str,
-        remote: &str,
-        reason: &str,
-        lang: LanguageSetting,
-    ) {
-        let now = Instant::now();
-        let key = process_name.to_ascii_lowercase();
-        if let Some(last) = self.last_notified_by_proc.get(&key) {
-            if now.duration_since(*last) < Duration::from_secs(300) {
-                return;
-            }
-        }
-        self.last_notified_by_proc.insert(key, now);
-
-        let title = t(lang, StrKey::NotifySuspiciousTitle);
-        let msg = format!("{process_name} -> {remote}\n{reason}");
-        self.show_balloon(title, &msg, NIIF_WARNING.0);
+    /// Show a scheduled tray balloon notification (warning or info icon).
+    /// Rate limiting and quiet hours are handled by `crate::notify::NotificationScheduler`.
+    pub fn show_notification(&self, title: &str, body: &str, is_warning: bool) {
+        let flags = if is_warning {
+            NIIF_WARNING.0
+        } else {
+            NIIF_INFO.0
+        };
+        self.show_balloon(title, body, flags);
     }
 
     pub fn show_context_menu(&self, paused: bool, wfp_active: bool, lang: LanguageSetting) {
