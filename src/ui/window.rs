@@ -68,7 +68,7 @@ use crate::ui::effects::{
     EffectsMode, choose_effects, is_remote_session, register_wts_session_notification,
     unregister_wts_session_notification,
 };
-use crate::ui::layout::beams::BeamsData;
+use crate::ui::layout::beams::{BEAM_HIT_RADIUS_X, BeamHit, BeamsData, hit_test_beam};
 use crate::ui::layout::events::EventsData;
 use crate::ui::layout::flow::FlowData;
 use crate::ui::layout::frame::{
@@ -76,8 +76,8 @@ use crate::ui::layout::frame::{
     frame_colors, hit_test_frame, layout_frame,
 };
 use crate::ui::overview::{
-    OverviewHoverSig, layout_overview_tab, snapshot_to_beams_lang, snapshot_to_events_lang,
-    snapshot_to_flow_lang, snapshot_to_status,
+    OverviewHoverSig, layout_overview_tab_with_selection, snapshot_to_beams_lang,
+    snapshot_to_events_lang, snapshot_to_flow_lang, snapshot_to_status,
 };
 use crate::ui::shapes::{Point, Shape};
 use crate::ui::tabs::connections::{
@@ -140,6 +140,8 @@ pub struct DashboardSceneInput<'a> {
     pub maximized: bool,
     pub disconnected: bool,
     pub hover: Option<Point>,
+    /// Optional pinned/selected alert beam ID in Overview ("Connection activity").
+    pub selected_overview_beam: Option<u64>,
     pub conn_filter: &'a ConnectionsFilterState,
     pub conn_counts: [usize; 6],
     /// Optional pre-filtered indices into `snapshot.connections` (avoids re-filtering on hover/scroll).
@@ -171,6 +173,7 @@ pub struct DashboardScene {
     pub overview_hover: OverviewHoverSig,
     pub has_strand_hover: bool,
     pub beams_canvas_origin: Point,
+    pub beam_hits: Vec<BeamHit>,
     pub hovered_clickable: bool,
 }
 
@@ -203,6 +206,7 @@ pub fn build_dashboard_scene(
     let mut overview_hover = OverviewHoverSig::default();
     let mut has_strand_hover = false;
     let mut beams_canvas_origin = Point::new(0.0, 0.0);
+    let mut beam_hits = Vec::new();
     let mut hovered_clickable = frame.hovered.is_some();
 
     // When the window is tiny (smaller than the frame's minimum chrome threshold), skip tab
@@ -218,13 +222,14 @@ pub fn build_dashboard_scene(
             overview_hover,
             has_strand_hover,
             beams_canvas_origin,
+            beam_hits,
             hovered_clickable,
         };
     }
 
     match input.active_tab {
         Tab::Overview => {
-            let ov = layout_overview_tab(
+            let ov = layout_overview_tab_with_selection(
                 input.flow,
                 input.beams,
                 input.events,
@@ -232,6 +237,7 @@ pub fn build_dashboard_scene(
                 frame.eye_rect,
                 size_dip,
                 input.hover,
+                input.selected_overview_beam,
                 input.dark_theme,
                 input.effects,
                 lang,
@@ -239,6 +245,10 @@ pub fn build_dashboard_scene(
             overview_hover = ov.hover_sig;
             has_strand_hover = ov.beams_layout.hovered_strand.is_some();
             beams_canvas_origin = ov.beams_canvas_origin;
+            if ov.beams_layout.hovered_beam.is_some() {
+                hovered_clickable = true;
+            }
+            beam_hits = ov.beams_layout.beam_hits;
             shapes.extend(ov.shapes);
         }
         Tab::Connections => {
@@ -365,6 +375,7 @@ pub fn build_dashboard_scene(
         overview_hover,
         has_strand_hover,
         beams_canvas_origin,
+        beam_hits,
         hovered_clickable,
     }
 }
@@ -411,6 +422,9 @@ struct WindowState {
     last_log_hit: Option<LogHit>,
     last_settings_hit: Option<SettingsHit>,
     last_overview_hover: OverviewHoverSig,
+    selected_overview_beam: Option<u64>,
+    last_beam_hits: Vec<BeamHit>,
+    last_beams_origin: Point,
     last_frame_layout: Option<FrameLayout>,
     last_conn_layout: Option<ConnectionsLayout>,
     last_procs_layout: Option<ProcessesLayout>,
@@ -566,6 +580,9 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             last_log_hit: None,
             last_settings_hit: None,
             last_overview_hover: OverviewHoverSig::default(),
+            selected_overview_beam: None,
+            last_beam_hits: Vec::new(),
+            last_beams_origin: Point::new(0.0, 0.0),
             last_frame_layout: None,
             last_conn_layout: None,
             last_procs_layout: None,
@@ -1229,6 +1246,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         maximized: state.maximized,
         disconnected: state.disconnected,
         hover: state.hover_pos,
+        selected_overview_beam: state.selected_overview_beam,
         conn_filter: &state.conn_filter,
         conn_counts: state.conn_counts,
         conn_filtered_indices: Some(&state.filtered_conn_indices),
@@ -1254,6 +1272,8 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
     state.last_log_hit = scene.log_layout.as_ref().and_then(|l| l.hovered);
     state.last_settings_hit = scene.settings_layout.as_ref().and_then(|s| s.hovered);
     state.last_overview_hover = scene.overview_hover;
+    state.last_beam_hits = scene.beam_hits;
+    state.last_beams_origin = scene.beams_canvas_origin;
     state.last_frame_layout = Some(scene.frame);
     state.last_conn_layout = scene.conn_layout;
     state.last_procs_layout = scene.procs_layout;
@@ -1392,7 +1412,7 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
     match state.active_tab {
         Tab::Overview => {
             if let Some(fl) = &state.last_frame_layout {
-                let ov = layout_overview_tab(
+                let ov = layout_overview_tab_with_selection(
                     &state.flow_data,
                     &state.beams_data,
                     &state.events_data,
@@ -1400,10 +1420,14 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                     fl.eye_rect,
                     state.client_dip,
                     Some(pt),
+                    state.selected_overview_beam,
                     state.is_dark(),
                     state.effects_mode,
                     state.settings.language,
                 );
+                if ov.beams_layout.hovered_beam.is_some() {
+                    clickable = true;
+                }
                 if ov.hover_sig != state.last_overview_hover
                     || ov.beams_layout.hovered_strand.is_some()
                 {
@@ -1536,6 +1560,21 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
             FrameHit::WinClose => unsafe {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
+        }
+        return;
+    }
+
+    if state.active_tab == Tab::Overview {
+        let local = Point::new(pt.x - state.last_beams_origin.x, pt.y - state.last_beams_origin.y);
+        let hit = hit_test_beam(&state.last_beam_hits, local, BEAM_HIT_RADIUS_X);
+        let next_sel = match hit {
+            Some(id) if state.selected_overview_beam == Some(id) => None,
+            Some(id) => Some(id),
+            None => None,
+        };
+        if next_sel != state.selected_overview_beam {
+            state.selected_overview_beam = next_sel;
+            request_repaint(hwnd);
         }
         return;
     }
@@ -3033,6 +3072,7 @@ mod tests {
                         maximized: false,
                         disconnected: false,
                         hover: direct_hover,
+                        selected_overview_beam: None,
                         conn_filter: &conn_filter,
                         conn_counts,
                         conn_filtered_indices: None,

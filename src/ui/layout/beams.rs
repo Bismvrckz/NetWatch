@@ -17,6 +17,11 @@ use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, PathSegment, Point, Rect, Shape,
     Stroke, TextAlign,
 };
+use crate::ui::tabs::measure_text_w;
+
+/// Horizontal hit-test radius around a beam's vertical axis (in DIP).
+/// Narrow enough to disambiguate clustered alerts, wide enough for effortless hovering.
+pub const BEAM_HIT_RADIUS_X: f32 = 14.0;
 
 /// Alert category determining beam color and hover card title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +302,18 @@ pub fn layout_beams_with_options(
     effects: EffectsMode,
     lang: LanguageSetting,
 ) -> BeamsLayout {
+    layout_beams_with_selection(data, size, hover, None, effects, lang)
+}
+
+/// Full-options variant of [`layout_beams`] that also displays the label for a pinned `selected_beam`.
+pub fn layout_beams_with_selection(
+    data: &BeamsData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    selected_beam: Option<u64>,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+) -> BeamsLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     let Some(frame) = BeamsFrame::new(data, w, h) else {
         return BeamsLayout {
@@ -330,18 +347,7 @@ pub fn layout_beams_with_options(
         })
         .collect();
 
-    // Resolve hover first so ribbon dimming & beam dimming are baked into the emitted shapes.
-    let (hovered_strand_idx, hovered_strand, hovered_beam, hover_card) =
-        resolve_hover(data, &computed, &frame, hover, lang);
-
-    let mut shapes = Vec::with_capacity(256);
-    push_time_axis(&mut shapes, &frame, lang);
-    push_risk_ruler(&mut shapes, &frame, lang);
-    push_ribbon(&mut shapes, &data.strands, hovered_strand_idx, &frame, effects);
-    push_beams(&mut shapes, &computed, hovered_beam, effects);
-    push_beam_labels(&mut shapes, &computed, hovered_beam, &frame, lang);
-
-    let beam_hits = computed
+    let beam_hits: Vec<BeamHit> = computed
         .iter()
         .map(|b| {
             let top = (b.y0 - 10.0).min(b.y_end);
@@ -351,11 +357,28 @@ pub fn layout_beams_with_options(
                 axis_x: b.x,
                 start_y: b.y0,
                 end_y: b.y_end,
-                rect: Rect::new(b.x - 22.0, top, 44.0, bottom - top),
+                rect: Rect::new(
+                    b.x - BEAM_HIT_RADIUS_X,
+                    top,
+                    BEAM_HIT_RADIUS_X * 2.0,
+                    bottom - top,
+                ),
                 fibre_count: b.fibre_count,
             }
         })
         .collect();
+
+    // Resolve hover first so ribbon dimming & beam dimming are baked into the emitted shapes.
+    let (hovered_strand_idx, hovered_strand, hovered_beam, hover_card) =
+        resolve_hover(data, &computed, &beam_hits, &frame, hover, lang);
+
+    let active_focus = hovered_beam.or(selected_beam);
+    let mut shapes = Vec::with_capacity(256);
+    push_time_axis(&mut shapes, &frame, lang);
+    push_risk_ruler(&mut shapes, &frame, lang);
+    push_ribbon(&mut shapes, &data.strands, hovered_strand_idx, &frame, effects);
+    push_beams(&mut shapes, &computed, active_focus, effects);
+    push_beam_labels(&mut shapes, &computed, hovered_beam, selected_beam, &frame, lang);
 
     BeamsLayout {
         shapes,
@@ -368,9 +391,40 @@ pub fn layout_beams_with_options(
     }
 }
 
+/// Pure hit-test: find the beam whose axis X is nearest to `point.x` within `max_dx` DIP,
+/// provided `point.y` falls within that beam's vertical span (`start_y - 10 ..= end_y + 20`).
+/// Ties on identical X break in favor of the beam whose endpoint (`end_y`) is closest to `point.y`.
+pub fn hit_test_beam(beam_hits: &[BeamHit], point: Point, max_dx: f32) -> Option<u64> {
+    if !point.is_finite() || !max_dx.is_finite() || max_dx <= 0.0 {
+        return None;
+    }
+    let mut best: Option<(u64, f32, f32)> = None;
+    for hit in beam_hits {
+        if point.y < hit.start_y - 10.0 || point.y > hit.end_y + 20.0 {
+            continue;
+        }
+        let dx = (point.x - hit.axis_x).abs();
+        if dx > max_dx {
+            continue;
+        }
+        let dy = (point.y - hit.end_y).abs();
+        let is_better = match best {
+            None => true,
+            Some((_, best_dx, best_dy)) => {
+                dx < best_dx - 0.01 || ((dx - best_dx).abs() <= 0.01 && dy < best_dy)
+            }
+        };
+        if is_better {
+            best = Some((hit.id, dx, dy));
+        }
+    }
+    best.map(|(id, _, _)| id)
+}
+
 fn resolve_hover(
     data: &BeamsData,
     computed: &[ComputedBeam<'_>],
+    beam_hits: &[BeamHit],
     f: &BeamsFrame,
     hover: Option<Point>,
     lang: LanguageSetting,
@@ -408,19 +462,11 @@ fn resolve_hover(
         return (None, None, None, None);
     }
 
-    // 2. Otherwise find the nearest beam within 22 px horizontally and inside its vertical span.
-    let mut best_beam: Option<(&ComputedBeam<'_>, f32)> = None;
-    for b in computed {
-        if p.y < b.y0 - 10.0 || p.y > b.y_end + 20.0 {
-            continue;
-        }
-        let dx = (p.x - b.x).abs();
-        if dx < 22.0 && best_beam.is_none_or(|(_, d)| dx < d) {
-            best_beam = Some((b, dx));
-        }
-    }
-
-    let Some((beam, _)) = best_beam else {
+    // 2. Otherwise find the nearest beam by axis X within `BEAM_HIT_RADIUS_X`.
+    let Some(hit_id) = hit_test_beam(beam_hits, p, BEAM_HIT_RADIUS_X) else {
+        return (None, None, None, None);
+    };
+    let Some(beam) = computed.iter().find(|b| b.alert.id == hit_id) else {
         return (None, None, None, None);
     };
 
@@ -428,24 +474,43 @@ fn resolve_hover(
     (None, None, Some(beam.alert.id), Some(card))
 }
 
-/// Estimate the bounding box of a beam's 3-line endpoint label so the hover card never covers it.
-fn beam_label_bounds(beam: &ComputedBeam<'_>, f: &BeamsFrame) -> Rect {
-    let a = beam.alert;
+fn beam_meta_line(a: &AlertBeam, lang: LanguageSetting) -> String {
     let short_proc = a.process.split(' ').next().unwrap_or(&a.process);
-    let suffix = if a.conns == 1 { "" } else { "S" };
-    let meta_len = short_proc.len() + 14 + suffix.len();
-    let label_w = ((a.dest.len() as f32) * 6.4)
-        .max((meta_len as f32) * 5.0)
-        .clamp(92.0, 215.0);
+    let unit = if a.conns == 1 {
+        t(lang, StrKey::BeamConnSingular)
+    } else {
+        t(lang, StrKey::BeamConnPlural)
+    };
+    format!("{} · :{} · {} {}", short_proc, a.port, a.conns, unit).to_uppercase()
+}
+
+/// Exact bounding box of a beam's backed 3-line endpoint label (clamped inside the panel)
+/// so the hover card never overlaps it.
+fn beam_label_bounds(beam: &ComputedBeam<'_>, f: &BeamsFrame, lang: LanguageSetting) -> Rect {
+    let a = beam.alert;
+    let meta = beam_meta_line(a, lang);
+    let w_dest = measure_text_w(&a.dest, 11.0, FontWeight::SemiBold);
+    let w_meta = measure_text_w(&meta, 8.5, FontWeight::Normal);
+    let w_time = measure_text_w(&a.time_label, 8.5, FontWeight::Normal);
+    let text_w = w_dest.max(w_meta).max(w_time);
+    let pad_x = 9.0;
+    let box_w = (text_w + pad_x * 2.0).clamp(96.0, (f.w - 12.0).max(96.0));
+    let box_h = 46.0;
 
     let place_left = beam.x > f.w * 0.55;
-    let lx = if place_left {
-        (beam.x - 12.0 - label_w).max(4.0)
+    let raw_x = if place_left {
+        beam.x - 14.0 - box_w
     } else {
-        beam.x + 12.0
+        beam.x + 14.0
     };
-    // 3 lines span from `y_end - 18` (top of dest text) to `y_end + 20` (bottom of time label).
-    Rect::new(lx, beam.y_end - 18.0, label_w, 40.0)
+    let min_x = 4.0_f32;
+    let max_x = (f.w - box_w - 4.0).max(min_x);
+    let lx = raw_x.clamp(min_x, max_x);
+
+    let min_y = (f.rt - 14.0).max(20.0);
+    let max_y = (f.h - box_h - 4.0).max(min_y);
+    let ly = (beam.y_end - box_h * 0.5).clamp(min_y, max_y);
+    Rect::new(lx, ly, box_w, box_h)
 }
 
 fn rects_overlap_area(a: Rect, b: Rect) -> f32 {
@@ -468,7 +533,7 @@ fn build_hover_card(beam: &ComputedBeam<'_>, f: &BeamsFrame, lang: LanguageSetti
     let min_y = 36.0_f32;
     let max_y = (f.h - card_h - 10.0).max(min_y);
 
-    let label_rect = beam_label_bounds(beam, f);
+    let label_rect = beam_label_bounds(beam, f, lang);
     let tip_rect = Rect::new(beam.x - 14.0, beam.y_end - 14.0, 28.0, 28.0);
     let gap = 12.0;
 
@@ -788,71 +853,100 @@ fn push_beams(
     }
 }
 
+/// Emit beam labels ONLY for the hovered and/or selected beam (owner decision U1d).
+///
+/// By default (no hover, no selection), no labels are drawn under the beams so clustered alerts
+/// never overlap into unreadable text. When a beam is hovered or selected, its 3-line label
+/// (destination, process/port/conns, time) is drawn on top with a dark translucent backing card.
 fn push_beam_labels(
     shapes: &mut Vec<Shape>,
     computed: &[ComputedBeam<'_>],
     hovered_beam: Option<u64>,
+    selected_beam: Option<u64>,
     f: &BeamsFrame,
     lang: LanguageSetting,
 ) {
-    for b in computed {
+    // Draw selected beam first, then hovered beam on top (deduplicated if same ID).
+    let mut ids_to_draw = Vec::with_capacity(2);
+    if let Some(sel) = selected_beam {
+        if Some(sel) != hovered_beam {
+            ids_to_draw.push(sel);
+        }
+    }
+    if let Some(hov) = hovered_beam {
+        ids_to_draw.push(hov);
+    }
+
+    for target_id in ids_to_draw {
+        let Some(b) = computed.iter().find(|b| b.alert.id == target_id) else {
+            continue;
+        };
         let a = b.alert;
         let col = a.verdict.color();
-        let dim = match hovered_beam {
-            Some(id) if id != a.id => 0.4,
-            _ => 1.0,
-        };
 
-        // Verdict tag at the top of the ribbon (SUS / UNUSUAL; NEW omits top tag like mockup).
+        // Verdict tag at the top of the ribbon for the active beam (SUS / UNUSUAL).
         if a.verdict != BeamVerdict::New {
             shapes.push(Shape::Text {
                 pos: Point::new(b.x, 30.0),
                 text: a.verdict.tag().to_string(),
                 size: 9.0,
                 weight: FontWeight::SemiBold,
-                color: col.mul_alpha(dim),
+                color: col,
                 align: TextAlign::Center,
             });
         }
 
+        let box_rect = beam_label_bounds(b, f, lang);
         let place_left = b.x > f.w * 0.55;
-        let tx = if place_left { b.x - 12.0 } else { b.x + 12.0 };
+        let pad_x = 9.0;
+        let tx = if place_left {
+            box_rect.x + box_rect.w - pad_x
+        } else {
+            box_rect.x + pad_x
+        };
         let align = if place_left {
             TextAlign::Right
         } else {
             TextAlign::Left
         };
 
-        let short_proc = a.process.split(' ').next().unwrap_or(&a.process);
-        let unit = if a.conns == 1 {
-            t(lang, StrKey::BeamConnSingular)
-        } else {
-            t(lang, StrKey::BeamConnPlural)
-        };
-        let meta = format!("{} · :{} · {} {}", short_proc, a.port, a.conns, unit).to_uppercase();
+        // Small dark translucent backing behind the label so it stays crisp over dense beams.
+        // Using luminance ~0.11 (`rgb(22,30,40)`) ensures `remap_shapes_for_light_theme` remaps
+        // it cleanly to frosted white in light mode.
+        shapes.push(Shape::RoundRect {
+            x: box_rect.x,
+            y: box_rect.y,
+            w: box_rect.w,
+            h: box_rect.h,
+            radius: 7.0,
+            fill: Some(Brush::Solid(Color::rgba8(22, 30, 40, 0.92))),
+            stroke: Some(Stroke::solid(col.with_alpha(0.45), 1.0)),
+            blend: BlendMode::Normal,
+        });
 
+        let meta = beam_meta_line(a, lang);
         shapes.push(Shape::Text {
-            pos: Point::new(tx, b.y_end - 6.0),
+            pos: Point::new(tx, box_rect.y + 16.0),
             text: a.dest.clone(),
             size: 11.0,
-            weight: FontWeight::Normal,
-            color: BRIGHT_TEXT.mul_alpha(dim),
+            weight: FontWeight::SemiBold,
+            color: BRIGHT_TEXT,
             align,
         });
         shapes.push(Shape::Text {
-            pos: Point::new(tx, b.y_end + 5.0),
+            pos: Point::new(tx, box_rect.y + 28.0),
             text: meta,
             size: 8.5,
             weight: FontWeight::Normal,
-            color: MUTED_TEXT.mul_alpha(dim),
+            color: MUTED_TEXT,
             align,
         });
         shapes.push(Shape::Text {
-            pos: Point::new(tx, b.y_end + 16.0),
+            pos: Point::new(tx, box_rect.y + 39.5),
             text: a.time_label.clone(),
             size: 8.5,
             weight: FontWeight::Normal,
-            color: TIME_BLUE.mul_alpha(dim),
+            color: TIME_BLUE,
             align,
         });
     }
@@ -1364,7 +1458,7 @@ mod tests {
                 fibre_count: hit.fibre_count,
                 half_width: 10.0,
             };
-            let label = beam_label_bounds(&computed, &frame);
+            let label = beam_label_bounds(&computed, &frame, LanguageSetting::En);
             assert_eq!(
                 rects_overlap_area(r, label),
                 0.0,
@@ -1399,6 +1493,106 @@ mod tests {
         let first = layout_beams(&data, (526.0, 756.0), None);
         let second = layout_beams(&data, (526.0, 756.0), None);
         assert_eq!(first.shapes, second.shapes);
+    }
+
+    #[test]
+    fn default_view_hides_beam_labels_and_hover_or_selection_shows_backed_label() {
+        let data = sample_beams_data();
+        let base = layout_beams(&data, (526.0, 756.0), None);
+        assert!(all_shapes_finite(&base.shapes));
+
+        // No destination/time beam labels are emitted when nothing is hovered or selected.
+        let has_dest_1 = base
+            .shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Text { text, .. } if text == "203.0.113.77"));
+        let has_dest_2 = base
+            .shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Text { text, .. } if text == "198.51.100.200"));
+        assert!(!has_dest_1, "default view must not draw beam 1 label");
+        assert!(!has_dest_2, "default view must not draw beam 2 label");
+
+        // Hovering beam 1 draws ONLY beam 1's label plus a dark backing RoundRect.
+        let hit0 = &base.beam_hits[0];
+        let probe = Point::new(hit0.axis_x + 4.0, (hit0.start_y + hit0.end_y) * 0.5);
+        let hovered = layout_beams(&data, (526.0, 756.0), Some(probe));
+        assert!(
+            hovered
+                .shapes
+                .iter()
+                .any(|s| matches!(s, Shape::Text { text, .. } if text == "203.0.113.77"))
+        );
+        assert!(
+            !hovered
+                .shapes
+                .iter()
+                .any(|s| matches!(s, Shape::Text { text, .. } if text == "198.51.100.200"))
+        );
+        assert!(
+            hovered
+                .shapes
+                .iter()
+                .any(|s| matches!(s, Shape::RoundRect { fill: Some(Brush::Solid(_)), .. })),
+            "hovered beam label should have a dark backing RoundRect"
+        );
+
+        // Selecting beam 2 keeps beam 2's label visible even without hover.
+        let selected = layout_beams_with_selection(
+            &data,
+            (526.0, 756.0),
+            None,
+            Some(102),
+            EffectsMode::Full,
+            LanguageSetting::En,
+        );
+        assert!(
+            !selected
+                .shapes
+                .iter()
+                .any(|s| matches!(s, Shape::Text { text, .. } if text == "203.0.113.77"))
+        );
+        assert!(
+            selected
+                .shapes
+                .iter()
+                .any(|s| matches!(s, Shape::Text { text, .. } if text == "198.51.100.200"))
+        );
+    }
+
+    #[test]
+    fn hit_test_beam_picks_nearest_x_within_radius_and_checks_vertical_span() {
+        let hits = vec![
+            BeamHit {
+                id: 1,
+                axis_x: 100.0,
+                start_y: 80.0,
+                end_y: 300.0,
+                rect: Rect::new(86.0, 70.0, 28.0, 250.0),
+                fibre_count: 11,
+            },
+            BeamHit {
+                id: 2,
+                axis_x: 112.0,
+                start_y: 80.0,
+                end_y: 420.0,
+                rect: Rect::new(98.0, 70.0, 28.0, 370.0),
+                fibre_count: 20,
+            },
+        ];
+
+        // Closer to beam 1 (dx=4 vs dx=8).
+        assert_eq!(hit_test_beam(&hits, Point::new(104.0, 200.0), 14.0), Some(1));
+        // Closer to beam 2 (dx=3 vs dx=9).
+        assert_eq!(hit_test_beam(&hits, Point::new(109.0, 200.0), 14.0), Some(2));
+        // Below beam 1's end_y+20 (320) -> only beam 2 matches.
+        assert_eq!(hit_test_beam(&hits, Point::new(104.0, 360.0), 14.0), Some(2));
+        // Outside horizontal radius -> None.
+        assert_eq!(hit_test_beam(&hits, Point::new(140.0, 200.0), 14.0), None);
+        // Above start_y - 10 -> None.
+        assert_eq!(hit_test_beam(&hits, Point::new(100.0, 40.0), 14.0), None);
+        // Non-finite point -> None.
+        assert_eq!(hit_test_beam(&hits, Point::new(f32::NAN, 200.0), 14.0), None);
     }
 
     #[test]
