@@ -230,3 +230,44 @@ Semua task lapisan IPC (**I1** dan **I2**) selesai dikerjakan di branch `gemini/
 2. **Alur spawn & PID di S1:** core membuat `PipeServer::bind_production()` *sebelum* men-spawn `netwatch.exe --ui`, lalu mengambil PID child process untuk diberikan ke `server.accept_one(ui_pid)`. Jika ada proses lain yang mencoba menyambung, server otomatis memutusnya dan tetap menunggu PID yang benar.
 3. **Verifikasi mode `AdminsOnly`:** unit test I2 menguji seluruh jalur pipe dengan `PipeSecurity::CurrentUser` agar bisa jalan tanpa UAC. Saat **S1** / **P3** dijalankan sebagai Administrator, pastikan `PipeServer::bind_production()` + `connect_production()` diuji sekalian dengan proses UI yang di-spawn core.
 4. **Pertimbangan payload 5.000 koneksi (~3,07 MiB):** apakah di S1 nanti core perlu membatasi jumlah koneksi historis yang dikirim per snapshot, atau cukup evaluasi dulu saat uji performa P2?
+
+## Laporan Gemini (R3 layout)
+
+- **Status:** Selesai untuk bagian **G** dari task **R3** (lapisan bentuk portabel + 4 layout grafik Rust murni + unit test + preview SVG). Siap disambung ke backend Direct2D (bagian **C**).
+- **Branch:** `gemini/R3-layout` (dari `devel`, belum di-push, `main` dan file `src/ipc/*` tidak disentuh).
+- **Commits:**
+  - `12915eb` — `R3: add portable shapes vocabulary, events layout, and wire d2d_proto`
+  - `1d93718` — `R3: implement beams, flow, and proc_traffic layouts with unit tests`
+  - `d6b3008` — `R3: add SVG preview example and generated layout previews`
+  - *(commit laporan ini di `ROADMAP.md` menyusul tepat setelahnya)*
+- **File baru / berubah:**
+  - `src/ui/shapes.rs` — kosa kata bentuk portabel tanpa import `windows`: `Point`, `Rect`, `Color`, `BlendMode { Normal, Additive }`, `DashKind`, `FontWeight`, `TextAlign`, `GradientStop`, `Brush { Solid, LinearGradient, RadialGradient }`, `Stroke`, `CubicSegment`, `PathSegment`, `Shape { Line, Polyline, Path, Rect, RoundRect, Circle, Text }`, helper `catmull_rom_to_beziers` / `catmull_rom_to_path`, dan validator `all_shapes_finite`.
+  - `src/ui/layout/mod.rs` — registrasi 4 modul layout + helper deterministik `Lcg` (Park-Miller), `sanitize_f32`, `format_bytes_short`, dan test ketahanan input NaN/Inf.
+  - `src/ui/layout/events.rs` — port grafik events/sec "glow bundles" (Versi B) dari `d2d_proto.rs`, lengkap dengan `EventsData::from_snapshot`, hit-test plot, dan readout hover per detik.
+  - `src/ui/layout/beams.rs` — port grafik "Connection activity · 60 min" (pita proses 60 menit di atas, penggaris risiko 0–100 di kiri, beam per alert dengan jumlah serat `round(10 + min(conns, 40) * 1.3)`, gradien vertikal per serat, ujung bercahaya radial, label 3 baris, hover beam → sorot beam + redupkan beam lain + isi `BeamHoverCard`, dan hover pita proses → sorot strand terdekat).
+  - `src/ui/layout/flow.rs` — port panel Overview "Processes → Destinations" (kartu proses dengan hatch diagonal + 3 meter verdict, kartu tujuan dengan ikon vektor + badge pill, dan kurva Bezier penghubung 1 garis glow untuk SUS/UNUSUAL atau 4 garis tipis untuk Normal, plus highlight hover).
+  - `src/ui/layout/proc_traffic.rs` — port grafik "Traffic · last 60 min" dari `drawProcChart` (area gradien + garis glow untuk received biru `#5cc8ff` dan sent oranye `#ffb27a`, grid putus-putus, label sumbu, dan crosshair hover).
+  - `src/ui/mod.rs` — hanya menambah `pub mod layout;` dan `pub mod shapes;` (file UI lain tidak diubah).
+  - `examples/d2d_proto.rs` — sekarang memakai `netwatch::ui::shapes` dan `netwatch::ui::layout::events` (duplikat modul layout dihapus; build & kedua test tetap lulus).
+  - `examples/layout_svg.rs` — renderer SVG ringan tanpa crate baru untuk menghasilkan preview semua 4 layout memakai data contoh dari `design/mockup/index.html`.
+  - `design/layout-preview/events.svg`, `beams.svg`, `flow.svg`, `proc_traffic.svg` — hasil render SVG yang bisa langsung dibuka di browser.
+- **Verifikasi build & test:**
+  - `cargo build --release` — lulus (0 warning)
+  - `cargo build --release --examples` — lulus (0 warning)
+  - `cargo test` — **30/30 lulus** (19 test baru di `ui::shapes` dan `ui::layout::*`: Catmull-Rom, deteksi NaN/Inf, jumlah serat `f(conns)` + batas 40, posisi ujung beam `f(score)` di penggaris risiko 0/50/100, hover beam + dimming + hover card, hover ribbon, determinisme antar frame, hit-test & kurva `flow`, area & hover `proc_traffic`, data kosong, dan ukuran nol/kecil tanpa panic/NaN/Inf).
+  - `cargo test --examples` — **3/3 lulus** (`d2d_proto` 2 test + `layout_svg` 1 test).
+- **Preview SVG untuk dibuka di browser:**
+  - `design/layout-preview/events.svg` (820×210)
+  - `design/layout-preview/beams.svg` (526×756)
+  - `design/layout-preview/flow.svg` (820×600)
+  - `design/layout-preview/proc_traffic.svg` (960×160)
+- **Perbedaan jujur dibanding `design/mockup/index.html`:**
+  1. **Ikon di `flow.rs`:** kartu tujuan memakai ikon lingkaran konsentris vektor (bukan emoji Unicode `⚠` / `◎`) agar tampilan konsisten di Direct2D dan SVG tanpa bergantung pada font emoji. Selain itu, link tunggal SUS/UNUSUAL dipusatkan tepat di titik jangkar kartu (`offset = 0`), bukan bergeser `-4.5 px` seperti efek samping loop JS mockup.
+  2. **Label sumbu Y di `proc_traffic.rs`:** ruang kosong 34–44 px di kiri grafik diisi label ukuran ringkas (`0`, `442 KB`, `884 KB`) agar skala langsung terbaca, plus crosshair & titik sorot saat hover.
+  3. **Kartu hover & determinisme di `beams.rs`:** wobble serat di-seed deterministik dari `alert.id` (bukan satu PRNG global berurutan) supaya beam tidak berkedip saat alert baru masuk; kode negara (`cc`) tidak ditampilkan di label (mengikuti draw loop mockup & keputusan GeoIP B10 yang masih terbuka); kartu detail hover dikembalikan sebagai struct data `BeamHoverCard` (bukan digambar langsung di dalam kanvas beam) supaya layer UI R4/V1 bisa menggambarnya di atas kaca.
+  4. **Seri di `events.rs`:** mendukung seluruh 7 `EventKind` termasuk `WFP 5157` (mockup hanya menggambar 6 seri), dan menambah garis crosshair tipis saat hover.
+  5. **Aproksimasi di preview SVG:** efek additive blend memakai CSS `mix-blend-mode: plus-lighter` (fallback `screen`), halo garis memakai 3 lapisan stroke lebar ber-alpha rendah (sama seperti pendekatan R1 tanpa bitmap blur), dan belum ada efek kaca/mata latar belakang (masuk R4).
+- **Pertanyaan terbuka untuk pemilik / tahap C:**
+  1. Cek visual 4 file di `design/layout-preview/*.svg` di browser: apakah proporsi, warna, dan kepadatan glow sudah cocok dengan `design/mockup/index.html`?
+  2. Untuk `BeamHoverCard` di `beams.rs`, apakah nanti mau digambar langsung lewat helper `Vec<Shape>` di layer layout ini, atau digambar oleh komponen overlay di R4/V1?
+  3. Untuk `flow.rs`, apakah pemotongan daftar (misal maksimal 4 proses & 8 tujuan seperti mockup) cukup dilakukan di sisi caller saat menyiapkan `FlowData`, atau perlu opsi `max_items` di dalam `layout_flow`?

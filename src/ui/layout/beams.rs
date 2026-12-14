@@ -1,0 +1,867 @@
+//! Overview right panel: "Connection activity · 60 min" alert beams + process ribbon.
+//!
+//! Ported from `design/mockup/index.html` (`#act` canvas, lines 250–372):
+//! - Top ribbon: one glowing strand per process (height = bytes/min over 60 min).
+//! - Left risk ruler: 0 (top) to 100 (bottom).
+//! - Alert beams: leave the matching process strand at the alert's minute, fan out with
+//!   `round(10 + min(conns, 40) * 1.3)` curved fibres, and converge onto `(x, risk_y(score))`
+//!   with a glowing tip and 3-line label.
+//! - Hover: hovering a beam highlights it, dims other beams, and fills `hover_card` data;
+//!   hovering the top ribbon highlights the nearest process strand.
+
+use crate::ui::layout::{Lcg, sanitize_f32};
+use crate::ui::shapes::{
+    BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, PathSegment, Point, Rect, Shape,
+    Stroke, TextAlign,
+};
+
+/// Alert category determining beam color and hover card title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeamVerdict {
+    Sus,
+    Unusual,
+    New,
+}
+
+impl BeamVerdict {
+    pub fn color(self) -> Color {
+        match self {
+            BeamVerdict::Sus => Color::rgb8(255, 77, 61),
+            BeamVerdict::Unusual => Color::rgb8(255, 181, 71),
+            BeamVerdict::New => Color::rgb8(127, 211, 255),
+        }
+    }
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            BeamVerdict::Sus => "SUS",
+            BeamVerdict::Unusual => "UNUSUAL",
+            BeamVerdict::New => "NEW",
+        }
+    }
+
+    pub fn card_title(self) -> &'static str {
+        match self {
+            BeamVerdict::Sus => "Suspicious connection",
+            BeamVerdict::Unusual => "Unusual connection",
+            BeamVerdict::New => "New destination",
+        }
+    }
+}
+
+/// One process strand in the top 60-minute ribbon.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcessStrand {
+    pub process: String,
+    /// Bytes transferred per minute (sent + recv), oldest → newest (typically 60 slots).
+    pub bytes_per_min: Vec<u64>,
+    /// True if this process triggered an alert in the window (drawn brighter when idle).
+    pub has_alert: bool,
+}
+
+/// One alert beam descending from the ribbon to its risk score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlertBeam {
+    /// Stable identifier used to seed fibre wobble so beams never flicker between frames.
+    pub id: u64,
+    /// Position along the 60-minute window (`0.0` = `-60m`, `60.0` = `now`).
+    pub minute: f32,
+    pub verdict: BeamVerdict,
+    /// Display name, e.g. `"updater_x.exe"` or `"svchost.exe · RemoteRegistry"`.
+    pub process: String,
+    pub conns: u32,
+    /// Risk score `0..=100` mapped directly onto the left risk ruler.
+    pub risk: u8,
+    pub dest: String,
+    pub port: u16,
+    pub time_label: String,
+    pub inbound: bool,
+    /// Extra key-value rows shown in the hover card (e.g. `("Signer", "none")`).
+    pub details: Vec<(String, String)>,
+}
+
+/// Plain-Rust input for [`layout_beams`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BeamsData {
+    pub strands: Vec<ProcessStrand>,
+    pub alerts: Vec<AlertBeam>,
+}
+
+/// Hit-test geometry recorded for each beam (useful for debugging and unit tests).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BeamHit {
+    pub id: u64,
+    pub axis_x: f32,
+    pub start_y: f32,
+    pub end_y: f32,
+    pub rect: Rect,
+    pub fibre_count: usize,
+}
+
+/// Data needed to draw or populate the floating alert card when hovering a beam.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BeamHoverCard {
+    pub alert_id: u64,
+    pub verdict: BeamVerdict,
+    pub title: String,
+    pub subtitle: String,
+    pub endpoint_label: String,
+    pub endpoint_value: String,
+    pub rows: Vec<(String, String)>,
+    pub risk: u8,
+    pub high_risk: bool,
+    pub card_rect: Rect,
+}
+
+/// Tooltip data when hovering one of the process strands in the top ribbon.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrandHoverInfo {
+    pub process: String,
+    pub kb_per_min: u64,
+    pub minutes_ago: u32,
+    pub anchor: Point,
+}
+
+/// Output of [`layout_beams`]: portable shapes + hit-test info and hover payloads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BeamsLayout {
+    pub shapes: Vec<Shape>,
+    pub ruler_top_y: f32,
+    pub ruler_bottom_y: f32,
+    pub beam_hits: Vec<BeamHit>,
+    pub hovered_beam: Option<u64>,
+    pub hover_card: Option<BeamHoverCard>,
+    pub hovered_strand: Option<StrandHoverInfo>,
+}
+
+const MUTED_TEXT: Color = Color::rgb8(138, 154, 171); // #8a9aab
+const BRIGHT_TEXT: Color = Color::rgb8(232, 238, 244); // #e8eef4
+const TIME_BLUE: Color = Color::rgb8(92, 200, 255); // #5cc8ff
+const RIBBON_BLUE: Color = Color::rgb8(127, 211, 255);
+
+/// Fibre count formula from the mockup: `round(10 + min(conns, 40) * 1.3)`.
+/// Capping `conns` at 40 keeps huge bursts visually readable without saturating GPU fill.
+pub fn beam_fibre_count(conns: u32) -> usize {
+    let capped = conns.min(40) as f32;
+    (10.0 + capped * 1.3).round() as usize
+}
+
+/// Internal geometry matching `design/mockup/index.html` line 261 when `size = (526, 756)`.
+struct BeamsFrame {
+    w: f32,
+    h: f32,
+    x0: f32,
+    x1: f32,
+    ry: f32,
+    rt: f32,
+    rb: f32,
+    ribbon_top: f32,
+    ribbon_base: f32,
+    max_bytes: f32,
+}
+
+impl BeamsFrame {
+    fn new(data: &BeamsData, w: f32, h: f32) -> Option<Self> {
+        if w < 80.0 || h < 120.0 {
+            return None;
+        }
+        let x0 = 64.0_f32.min(w * 0.22);
+        let x1 = w - 70.0_f32.min(w * 0.18);
+        let ry = 120.0_f32.min(h * 0.25);
+        let rt = ry + 40.0_f32.min(h * 0.08);
+        let rb = h - 30.0;
+
+        if x1 - x0 < 16.0 || rb - rt < 16.0 {
+            return None;
+        }
+
+        let max_bytes = data
+            .strands
+            .iter()
+            .flat_map(|s| s.bytes_per_min.iter().copied())
+            .max()
+            .unwrap_or(0)
+            .max(1024) as f32;
+
+        Some(Self {
+            w,
+            h,
+            x0,
+            x1,
+            ry,
+            rt,
+            rb,
+            ribbon_top: 24.0_f32.min(ry * 0.25),
+            ribbon_base: (ry - 10.0).max(26.0),
+            max_bytes,
+        })
+    }
+
+    fn x_at(&self, minute: f32) -> f32 {
+        let m = sanitize_f32(minute).clamp(0.0, 60.0);
+        self.x0 + (m / 60.0) * (self.x1 - self.x0)
+    }
+
+    fn risk_y(&self, score: f32) -> f32 {
+        let s = sanitize_f32(score).clamp(0.0, 100.0);
+        self.rt + (s / 100.0) * (self.rb - self.rt)
+    }
+
+    /// Sample a process strand's bytes/min linearly at continuous minute `m` (`0.0..=60.0`).
+    fn sample_bytes(&self, strand: &ProcessStrand, m: f32) -> f32 {
+        let len = strand.bytes_per_min.len();
+        if len == 0 {
+            return 0.0;
+        }
+        if len == 1 {
+            return strand.bytes_per_min[0] as f32;
+        }
+        let pos = (m.clamp(0.0, 60.0) / 60.0) * (len - 1) as f32;
+        let lo = (pos.floor() as usize).min(len - 1);
+        let hi = (lo + 1).min(len - 1);
+        let frac = pos - lo as f32;
+        let a = strand.bytes_per_min[lo] as f32;
+        let b = strand.bytes_per_min[hi] as f32;
+        a + (b - a) * frac
+    }
+
+    /// Y-coordinate of a process strand at minute `m`. Higher bytes/min rises upward.
+    fn strand_y(&self, strand: &ProcessStrand, m: f32) -> f32 {
+        let bytes = self.sample_bytes(strand, m);
+        let span = (self.ribbon_base - self.ribbon_top).max(1.0);
+        let height = (bytes / self.max_bytes).clamp(0.0, 1.0) * span;
+        self.ribbon_base - height
+    }
+
+    /// Find the starting Y on the ribbon for an alert (matching its process strand if present).
+    fn alert_start_y(&self, strands: &[ProcessStrand], alert: &AlertBeam) -> f32 {
+        let matched = strands
+            .iter()
+            .find(|s| alert.process.starts_with(&s.process))
+            .or_else(|| strands.first());
+        match matched {
+            Some(strand) => self.strand_y(strand, alert.minute),
+            None => (self.ribbon_base - 18.0).max(self.ribbon_top),
+        }
+    }
+}
+
+/// Precomputed per-alert geometry shared between hit-testing and drawing.
+struct ComputedBeam<'a> {
+    alert: &'a AlertBeam,
+    x: f32,
+    y0: f32,
+    y_end: f32,
+    fibre_count: usize,
+    half_width: f32,
+}
+
+/// Compute shapes, beam hit boxes, and hover state for the "Connection activity · 60 min" panel.
+pub fn layout_beams(data: &BeamsData, size: (f32, f32), hover: Option<Point>) -> BeamsLayout {
+    let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
+    let Some(frame) = BeamsFrame::new(data, w, h) else {
+        return BeamsLayout {
+            shapes: Vec::new(),
+            ruler_top_y: 0.0,
+            ruler_bottom_y: 0.0,
+            beam_hits: Vec::new(),
+            hovered_beam: None,
+            hover_card: None,
+            hovered_strand: None,
+        };
+    };
+
+    let computed: Vec<ComputedBeam<'_>> = data
+        .alerts
+        .iter()
+        .map(|alert| {
+            let x = frame.x_at(alert.minute);
+            let y0 = frame.alert_start_y(&data.strands, alert);
+            let y_end = frame.risk_y(alert.risk as f32);
+            let fibre_count = beam_fibre_count(alert.conns);
+            let half_width = 6.0 + (alert.conns.min(40) as f32) * 1.6;
+            ComputedBeam {
+                alert,
+                x,
+                y0,
+                y_end,
+                fibre_count,
+                half_width,
+            }
+        })
+        .collect();
+
+    // Resolve hover first so ribbon dimming & beam dimming are baked into the emitted shapes.
+    let (hovered_strand_idx, hovered_strand, hovered_beam, hover_card) =
+        resolve_hover(data, &computed, &frame, hover);
+
+    let mut shapes = Vec::with_capacity(256);
+    push_time_axis(&mut shapes, &frame);
+    push_risk_ruler(&mut shapes, &frame);
+    push_ribbon(&mut shapes, &data.strands, hovered_strand_idx, &frame);
+    push_beams(&mut shapes, &computed, hovered_beam);
+    push_beam_labels(&mut shapes, &computed, hovered_beam, &frame);
+
+    let beam_hits = computed
+        .iter()
+        .map(|b| {
+            let top = (b.y0 - 10.0).min(b.y_end);
+            let bottom = (b.y_end + 20.0).max(top + 1.0);
+            BeamHit {
+                id: b.alert.id,
+                axis_x: b.x,
+                start_y: b.y0,
+                end_y: b.y_end,
+                rect: Rect::new(b.x - 22.0, top, 44.0, bottom - top),
+                fibre_count: b.fibre_count,
+            }
+        })
+        .collect();
+
+    BeamsLayout {
+        shapes,
+        ruler_top_y: frame.rt,
+        ruler_bottom_y: frame.rb,
+        beam_hits,
+        hovered_beam,
+        hover_card,
+        hovered_strand,
+    }
+}
+
+fn resolve_hover(
+    data: &BeamsData,
+    computed: &[ComputedBeam<'_>],
+    f: &BeamsFrame,
+    hover: Option<Point>,
+) -> (
+    Option<usize>,
+    Option<StrandHoverInfo>,
+    Option<u64>,
+    Option<BeamHoverCard>,
+) {
+    let Some(p) = hover.filter(|pt| pt.is_finite()) else {
+        return (None, None, None, None);
+    };
+
+    // 1. Check top ribbon hover first (matches JS lines 346–355).
+    if p.y < f.ry + 8.0 && p.x >= f.x0 && p.x <= f.x1 {
+        let m = (((p.x - f.x0) / (f.x1 - f.x0)) * 60.0).clamp(0.0, 60.0);
+        let mut best: Option<(usize, f32)> = None;
+        for (idx, strand) in data.strands.iter().enumerate() {
+            let dist = (f.strand_y(strand, m) - p.y).abs();
+            if dist < 8.0 && best.is_none_or(|(_, d)| dist < d) {
+                best = Some((idx, dist));
+            }
+        }
+        if let Some((idx, _)) = best {
+            let strand = &data.strands[idx];
+            let kb_per_min = (f.sample_bytes(strand, m) / 1024.0).round() as u64;
+            let info = StrandHoverInfo {
+                process: strand.process.clone(),
+                kb_per_min,
+                minutes_ago: (60.0 - m).round().max(0.0) as u32,
+                anchor: p,
+            };
+            return (Some(idx), Some(info), None, None);
+        }
+        return (None, None, None, None);
+    }
+
+    // 2. Otherwise find the nearest beam within 22 px horizontally and inside its vertical span.
+    let mut best_beam: Option<(&ComputedBeam<'_>, f32)> = None;
+    for b in computed {
+        if p.y < b.y0 - 10.0 || p.y > b.y_end + 20.0 {
+            continue;
+        }
+        let dx = (p.x - b.x).abs();
+        if dx < 22.0 && best_beam.is_none_or(|(_, d)| dx < d) {
+            best_beam = Some((b, dx));
+        }
+    }
+
+    let Some((beam, _)) = best_beam else {
+        return (None, None, None, None);
+    };
+
+    let card = build_hover_card(beam, f);
+    (None, None, Some(beam.alert.id), Some(card))
+}
+
+fn build_hover_card(beam: &ComputedBeam<'_>, f: &BeamsFrame) -> BeamHoverCard {
+    let a = beam.alert;
+    let card_w = 262.0;
+    let card_h = 132.0 + (a.details.len() as f32) * 24.0;
+    let cx = if beam.x > f.w * 0.55 {
+        (beam.x - card_w - 22.0).max(8.0)
+    } else {
+        (beam.x + 40.0).min((f.w - card_w - 8.0).max(8.0))
+    };
+    let max_cy = (f.h - card_h - 12.0).max(40.0);
+    let cy = (beam.y_end - 120.0).clamp(40.0, max_cy);
+
+    BeamHoverCard {
+        alert_id: a.id,
+        verdict: a.verdict,
+        title: a.verdict.card_title().to_string(),
+        subtitle: format!("{} · {}", a.process, a.time_label),
+        endpoint_label: if a.inbound { "From" } else { "Remote" }.to_string(),
+        endpoint_value: format!("{}:{}", a.dest, a.port),
+        rows: a.details.clone(),
+        risk: a.risk,
+        high_risk: a.risk >= 60,
+        card_rect: Rect::new(cx, cy, card_w, card_h),
+    }
+}
+
+fn push_time_axis(shapes: &mut Vec<Shape>, f: &BeamsFrame) {
+    for &(minute, label) in &[
+        (0.0_f32, "-60m"),
+        (15.0, "-45m"),
+        (30.0, "-30m"),
+        (45.0, "-15m"),
+        (60.0, "now"),
+    ] {
+        let x = f.x_at(minute);
+        shapes.push(Shape::Text {
+            pos: Point::new(x, 10.0),
+            text: label.to_string(),
+            size: 9.0,
+            weight: FontWeight::Normal,
+            color: MUTED_TEXT,
+            align: TextAlign::Center,
+        });
+        shapes.push(Shape::Line {
+            from: Point::new(x, 18.0),
+            to: Point::new(x, f.ry + 6.0),
+            color: Color::rgba8(160, 190, 220, 0.06),
+            width: 1.0,
+            dash: DashKind::Solid,
+            blend: BlendMode::Normal,
+        });
+    }
+}
+
+fn push_risk_ruler(shapes: &mut Vec<Shape>, f: &BeamsFrame) {
+    let ruler_x = 30.0_f32.min(f.x0 * 0.5);
+    shapes.push(Shape::Line {
+        from: Point::new(ruler_x, f.rt),
+        to: Point::new(ruler_x, f.rb),
+        color: Color::rgba8(160, 190, 220, 0.35),
+        width: 1.0,
+        dash: DashKind::Solid,
+        blend: BlendMode::Normal,
+    });
+
+    // Ticks every 2.5 score points (0, 2.5, 5, ..., 100) — exact port of JS line 308.
+    for step in 0..=40u32 {
+        let score = step as f32 * 2.5;
+        let y = f.risk_y(score);
+        let big = step % 10 == 0; // 0, 25, 50, 75, 100
+        let mid = step % 2 == 0; // multiples of 5
+        let tick_len = if big {
+            10.0
+        } else if mid {
+            6.0
+        } else {
+            3.0
+        };
+        let alpha = if big { 0.5 } else { 0.2 };
+
+        shapes.push(Shape::Line {
+            from: Point::new(ruler_x, y),
+            to: Point::new(ruler_x + tick_len, y),
+            color: Color::rgba8(160, 190, 220, alpha),
+            width: 1.0,
+            dash: DashKind::Solid,
+            blend: BlendMode::Normal,
+        });
+
+        if big {
+            shapes.push(Shape::Text {
+                pos: Point::new(4.0, y + 3.0),
+                text: format!("{}", score.round() as u32),
+                size: 9.0,
+                weight: FontWeight::Normal,
+                color: MUTED_TEXT,
+                align: TextAlign::Left,
+            });
+        }
+    }
+
+    shapes.push(Shape::Text {
+        pos: Point::new(6.0, f.rt - 14.0),
+        text: "RISK".to_string(),
+        size: 8.0,
+        weight: FontWeight::Normal,
+        color: MUTED_TEXT,
+        align: TextAlign::Left,
+    });
+}
+
+fn push_ribbon(
+    shapes: &mut Vec<Shape>,
+    strands: &[ProcessStrand],
+    hovered_idx: Option<usize>,
+    f: &BeamsFrame,
+) {
+    // 121 samples (every 0.5 minute from 0 to 60), matching JS line 315.
+    const STEPS: usize = 120;
+    for (k, strand) in strands.iter().enumerate() {
+        let is_hovered = hovered_idx == Some(k);
+        let alpha = match hovered_idx {
+            Some(_) if is_hovered => 0.80,
+            Some(_) => 0.04,
+            None if strand.has_alert => 0.22,
+            None => 0.09,
+        };
+        let width = if is_hovered { 1.2 } else { 0.8 };
+
+        for d in 0..3 {
+            let mut pts = Vec::with_capacity(STEPS + 1);
+            for step in 0..=STEPS {
+                let m = step as f32 * 0.5;
+                let offset = (d as f32 - 1.0) * 2.2 * (m / 5.0 + k as f32).sin();
+                let y = (f.strand_y(strand, m) + offset).clamp(18.0, f.ry + 4.0);
+                pts.push(Point::new(f.x_at(m), y));
+            }
+            shapes.push(Shape::Polyline {
+                points: pts,
+                stroke: Stroke::solid(RIBBON_BLUE.with_alpha(alpha), width),
+                blend: BlendMode::Additive,
+            });
+        }
+    }
+}
+
+fn push_beams(shapes: &mut Vec<Shape>, computed: &[ComputedBeam<'_>], hovered_beam: Option<u64>) {
+    for b in computed {
+        let col = b.alert.verdict.color();
+        let dim = match hovered_beam {
+            Some(id) if id != b.alert.id => 0.35,
+            _ => 1.0,
+        };
+        let h_span = b.y_end - b.y0;
+        // Seed PRNG from the stable alert ID so hover redraws never jitter fibres.
+        let mut rng = Lcg::new(b.alert.id);
+        let denom = (b.fibre_count.saturating_sub(1)).max(1) as f32;
+
+        for k in 0..b.fibre_count {
+            let frac = k as f32 / denom;
+            let sx = b.x - b.half_width + 2.0 * b.half_width * frac + (rng.next_f32() - 0.5) * 4.0;
+            let sy = b.y0 + (rng.next_f32() - 0.5) * 18.0;
+            let wobble = (rng.next_f32() - 0.5) * 10.0;
+
+            let c1 = Point::new(sx + wobble, sy + h_span * 0.55);
+            let c2 = Point::new(b.x + (sx - b.x) * 0.12, b.y_end - h_span * 0.2);
+            let end = Point::new(b.x, b.y_end);
+
+            let grad = Brush::LinearGradient {
+                start: Point::new(b.x, b.y0),
+                end: Point::new(b.x, b.y_end),
+                stops: vec![
+                    GradientStop::new(0.0, col.with_alpha(0.0)),
+                    GradientStop::new(0.45, col.with_alpha(0.06 * dim)),
+                    GradientStop::new(1.0, col.with_alpha(0.50 * dim)),
+                ],
+            };
+
+            shapes.push(Shape::Path {
+                start: Point::new(sx, sy),
+                segments: vec![PathSegment::CubicTo { c1, c2, end }],
+                closed: false,
+                fill: None,
+                stroke: Some(Stroke::with_brush(grad, 0.8)),
+                blend: BlendMode::Additive,
+            });
+        }
+
+        // Glowing flare at the beam endpoint.
+        let center = Point::new(b.x, b.y_end);
+        let radius = 16.0;
+        shapes.push(Shape::Circle {
+            center,
+            radius,
+            fill: Some(Brush::RadialGradient {
+                center,
+                radius,
+                stops: vec![
+                    GradientStop::new(0.0, Color::rgba8(255, 255, 255, 0.9 * dim)),
+                    GradientStop::new(0.25, col.with_alpha(0.6 * dim)),
+                    GradientStop::new(1.0, col.with_alpha(0.0)),
+                ],
+            }),
+            stroke: None,
+            blend: BlendMode::Additive,
+        });
+    }
+}
+
+fn push_beam_labels(
+    shapes: &mut Vec<Shape>,
+    computed: &[ComputedBeam<'_>],
+    hovered_beam: Option<u64>,
+    f: &BeamsFrame,
+) {
+    for b in computed {
+        let a = b.alert;
+        let col = a.verdict.color();
+        let dim = match hovered_beam {
+            Some(id) if id != a.id => 0.4,
+            _ => 1.0,
+        };
+
+        // Verdict tag at the top of the ribbon (SUS / UNUSUAL; NEW omits top tag like mockup).
+        if a.verdict != BeamVerdict::New {
+            shapes.push(Shape::Text {
+                pos: Point::new(b.x, 30.0),
+                text: a.verdict.tag().to_string(),
+                size: 9.0,
+                weight: FontWeight::SemiBold,
+                color: col.mul_alpha(dim),
+                align: TextAlign::Center,
+            });
+        }
+
+        let place_left = b.x > f.w * 0.55;
+        let tx = if place_left { b.x - 12.0 } else { b.x + 12.0 };
+        let align = if place_left {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        };
+
+        let short_proc = a.process.split(' ').next().unwrap_or(&a.process);
+        let suffix = if a.conns == 1 { "" } else { "S" };
+        let meta = format!("{} · :{} · {} CONN{}", short_proc, a.port, a.conns, suffix)
+            .to_uppercase();
+
+        shapes.push(Shape::Text {
+            pos: Point::new(tx, b.y_end - 6.0),
+            text: a.dest.clone(),
+            size: 11.0,
+            weight: FontWeight::Normal,
+            color: BRIGHT_TEXT.mul_alpha(dim),
+            align,
+        });
+        shapes.push(Shape::Text {
+            pos: Point::new(tx, b.y_end + 5.0),
+            text: meta,
+            size: 8.5,
+            weight: FontWeight::Normal,
+            color: MUTED_TEXT.mul_alpha(dim),
+            align,
+        });
+        shapes.push(Shape::Text {
+            pos: Point::new(tx, b.y_end + 16.0),
+            text: a.time_label.clone(),
+            size: 8.5,
+            weight: FontWeight::Normal,
+            color: TIME_BLUE.mul_alpha(dim),
+            align,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::shapes::all_shapes_finite;
+
+    fn sample_beams_data() -> BeamsData {
+        let strands = vec![
+            ProcessStrand {
+                process: "updater_x.exe".into(),
+                bytes_per_min: (0..60).map(|m| if m == 12 { 120_000 } else { 8_000 }).collect(),
+                has_alert: true,
+            },
+            ProcessStrand {
+                process: "node.exe".into(),
+                bytes_per_min: (0..60).map(|m| if m == 50 { 240_000 } else { 20_000 }).collect(),
+                has_alert: true,
+            },
+        ];
+        let alerts = vec![
+            AlertBeam {
+                id: 101,
+                minute: 12.0,
+                verdict: BeamVerdict::Sus,
+                process: "updater_x.exe".into(),
+                conns: 1,
+                risk: 87,
+                dest: "203.0.113.77".into(),
+                port: 4444,
+                time_label: "13:14:11".into(),
+                inbound: false,
+                details: vec![("Signer".into(), "none".into())],
+            },
+            AlertBeam {
+                id: 102,
+                minute: 50.0,
+                verdict: BeamVerdict::Unusual,
+                process: "node.exe".into(),
+                conns: 40,
+                risk: 35,
+                dest: "198.51.100.200".into(),
+                port: 9999,
+                time_label: "13:52:40".into(),
+                inbound: false,
+                details: vec![("Protocol".into(), "UDP".into())],
+            },
+        ];
+        BeamsData { strands, alerts }
+    }
+
+    #[test]
+    fn fibre_count_is_function_of_conns_and_caps_at_40() {
+        assert_eq!(beam_fibre_count(0), 10);
+        assert_eq!(beam_fibre_count(1), 11);
+        assert_eq!(beam_fibre_count(14), 28);
+        assert_eq!(beam_fibre_count(40), 62);
+        assert_eq!(beam_fibre_count(200), 62);
+
+        let data = sample_beams_data();
+        let out = layout_beams(&data, (526.0, 756.0), None);
+        assert!(all_shapes_finite(&out.shapes));
+        assert_eq!(out.beam_hits[0].fibre_count, beam_fibre_count(1));
+        assert_eq!(out.beam_hits[1].fibre_count, beam_fibre_count(40));
+
+        let path_count = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(s, Shape::Path { .. }))
+            .count();
+        assert_eq!(path_count, beam_fibre_count(1) + beam_fibre_count(40));
+    }
+
+    #[test]
+    fn beam_end_position_matches_risk_ruler() {
+        let data = BeamsData {
+            strands: Vec::new(),
+            alerts: vec![
+                AlertBeam {
+                    id: 1,
+                    minute: 10.0,
+                    verdict: BeamVerdict::New,
+                    process: "a.exe".into(),
+                    conns: 1,
+                    risk: 0,
+                    dest: "a.example".into(),
+                    port: 443,
+                    time_label: "13:00:00".into(),
+                    inbound: false,
+                    details: Vec::new(),
+                },
+                AlertBeam {
+                    id: 2,
+                    minute: 30.0,
+                    verdict: BeamVerdict::Unusual,
+                    process: "b.exe".into(),
+                    conns: 2,
+                    risk: 50,
+                    dest: "b.example".into(),
+                    port: 443,
+                    time_label: "13:30:00".into(),
+                    inbound: false,
+                    details: Vec::new(),
+                },
+                AlertBeam {
+                    id: 3,
+                    minute: 50.0,
+                    verdict: BeamVerdict::Sus,
+                    process: "c.exe".into(),
+                    conns: 3,
+                    risk: 100,
+                    dest: "c.example".into(),
+                    port: 4444,
+                    time_label: "13:50:00".into(),
+                    inbound: false,
+                    details: Vec::new(),
+                },
+            ],
+        };
+        let out = layout_beams(&data, (526.0, 756.0), None);
+        assert!(all_shapes_finite(&out.shapes));
+
+        let mid = (out.ruler_top_y + out.ruler_bottom_y) * 0.5;
+        assert!((out.beam_hits[0].end_y - out.ruler_top_y).abs() < 0.01);
+        assert!((out.beam_hits[1].end_y - mid).abs() < 0.01);
+        assert!((out.beam_hits[2].end_y - out.ruler_bottom_y).abs() < 0.01);
+        assert!(out.beam_hits[0].end_y < out.beam_hits[1].end_y);
+        assert!(out.beam_hits[1].end_y < out.beam_hits[2].end_y);
+    }
+
+    #[test]
+    fn hover_inside_beam_selects_it_dims_others_and_populates_card() {
+        let data = sample_beams_data();
+        let base = layout_beams(&data, (526.0, 756.0), None);
+        let target = &base.beam_hits[0];
+        let probe = Point::new(target.axis_x + 5.0, (target.start_y + target.end_y) * 0.5);
+
+        let hovered = layout_beams(&data, (526.0, 756.0), Some(probe));
+        assert!(all_shapes_finite(&hovered.shapes));
+        assert_eq!(hovered.hovered_beam, Some(101));
+
+        let card = hovered.hover_card.expect("hover card must be populated");
+        assert_eq!(card.alert_id, 101);
+        assert_eq!(card.risk, 87);
+        assert!(card.high_risk);
+        assert_eq!(card.endpoint_value, "203.0.113.77:4444");
+
+        // Verify the non-hovered beam's endpoint glow got dimmed (center alpha < 0.5).
+        let glows: Vec<f32> = hovered
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Circle {
+                    fill: Some(Brush::RadialGradient { stops, .. }),
+                    ..
+                } => stops.first().map(|st| st.color.a),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(glows.len(), 2);
+        assert!(glows[0] > 0.8, "hovered beam should stay bright");
+        assert!(glows[1] < 0.4, "other beam should be dimmed");
+    }
+
+    #[test]
+    fn hover_inside_ribbon_selects_process_strand() {
+        let data = sample_beams_data();
+        let base = layout_beams(&data, (526.0, 756.0), None);
+        // Probe directly on the first beam's start point (which lies on updater_x.exe's strand).
+        let target = &base.beam_hits[0];
+        let hovered = layout_beams(
+            &data,
+            (526.0, 756.0),
+            Some(Point::new(target.axis_x, target.start_y)),
+        );
+        assert!(all_shapes_finite(&hovered.shapes));
+        let strand = hovered.hovered_strand.expect("ribbon hover should match strand");
+        assert_eq!(strand.process, "updater_x.exe");
+        assert!(hovered.hovered_beam.is_none());
+    }
+
+    #[test]
+    fn layout_is_deterministic_across_calls() {
+        let data = sample_beams_data();
+        let first = layout_beams(&data, (526.0, 756.0), None);
+        let second = layout_beams(&data, (526.0, 756.0), None);
+        assert_eq!(first.shapes, second.shapes);
+    }
+
+    #[test]
+    fn empty_data_and_tiny_sizes_do_not_panic() {
+        let empty = BeamsData::default();
+        let out = layout_beams(&empty, (526.0, 756.0), None);
+        assert!(all_shapes_finite(&out.shapes));
+        assert!(out.beam_hits.is_empty());
+        assert!(out.hovered_beam.is_none());
+
+        for sz in [(0.0, 0.0), (10.0, 10.0), (60.0, 80.0), (-5.0, 400.0)] {
+            let tiny = layout_beams(&sample_beams_data(), sz, Some(Point::new(5.0, 5.0)));
+            assert!(all_shapes_finite(&tiny.shapes));
+            assert!(tiny.shapes.is_empty());
+        }
+    }
+}
