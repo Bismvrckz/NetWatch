@@ -182,6 +182,11 @@ pub enum ConnEvent {
     Clear,
     /// Terapkan konfigurasi settings terbaru ke classifier & logger tanpa restart.
     ApplySettings(SettingsConfig),
+    /// Catat event kesehatan/status sistem (mis. jalur notifikasi toast aktif) ke log capture.
+    LogCapture {
+        event: String,
+        message: String,
+    },
 }
 
 /// Data koneksi hasil agregasi yang ditampilkan ke user.

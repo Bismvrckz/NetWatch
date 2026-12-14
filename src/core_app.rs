@@ -39,6 +39,7 @@ use crate::strings::{StrKey, t};
 use crate::tray_host::{
     existing_core_window_present, notify_existing_core_instance, run_tray_host, TrayHostContext,
 };
+use crate::win_toast::set_process_aumid;
 
 /// Coba ambil single-instance mutex `Global\NetWatchSingleInstance`.
 ///
@@ -96,6 +97,10 @@ pub fn run_core_process(autostart: bool) -> Result<()> {
 
     let core_start = Instant::now();
     init_process_epoch(core_start);
+
+    // Bind explicit AppUserModelID early (pure shell32 call, zero WinRT/Direct2D loaded) so
+    // Windows links native WinRT toasts with our HKCU registration without a Start Menu shortcut.
+    set_process_aumid();
 
     // 2. Muat konfigurasi, aturan, whitelist, dan state tersimpan.
     let paths = AppPaths::init()?;
@@ -255,8 +260,10 @@ pub fn run_core_process(autostart: bool) -> Result<()> {
         paused: Arc::clone(&paused),
         wfp: Arc::clone(&wfp),
         settings: Arc::clone(&shared_settings),
+        data_dir: paths.data_dir,
         logs_dir: paths.logs_dir,
         ipc_tx: ipc_runtime.ctrl_tx.clone(),
+        agg_tx: tx.clone(),
     });
 
     // 11. Penutupan bersih: tutup UI (jika terbuka), hentikan ETW/capture, simpan state,

@@ -16,3 +16,4 @@ pub mod stats;
 pub mod strings;
 pub mod tray_host;
 pub mod ui;
+pub mod win_toast;

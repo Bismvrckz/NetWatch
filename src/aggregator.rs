@@ -24,8 +24,17 @@ pub struct SuspiciousAlert {
     pub key: ConnectionKey,
     pub verdict: Verdict,
     pub process_name: String,
+    pub process_path: Option<String>,
+    pub signer: String,
     pub remote: String,
     pub reasons: Vec<Reason>,
+}
+
+fn format_alert_remote(conn: &Connection) -> String {
+    match conn.domain.as_deref() {
+        Some(dom) if !dom.is_empty() => format!("{dom}:{}", conn.key.remote_port),
+        _ => format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
+    }
 }
 
 impl SuspiciousAlert {
@@ -123,6 +132,7 @@ impl Aggregator {
                     | ConnEvent::ResetLearnedState
                     | ConnEvent::Clear
                     | ConnEvent::ApplySettings(_)
+                    | ConnEvent::LogCapture { .. }
             )
         {
             return;
@@ -251,7 +261,9 @@ impl Aggregator {
                             key: conn.key.clone(),
                             verdict: conn.verdict,
                             process_name: conn.process_name.clone(),
-                            remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
+                            process_path: conn.process_path.clone(),
+                            signer: conn.signer.clone(),
+                            remote: format_alert_remote(&conn),
                             reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
                         });
                     }
@@ -479,6 +491,9 @@ impl Aggregator {
                     };
                 }
             }
+            ConnEvent::LogCapture { event, message } => {
+                self.logger.log_capture(&event, &message);
+            }
         }
 
         if self.last_prune.elapsed().as_secs() >= 60 {
@@ -605,7 +620,9 @@ impl Aggregator {
                         key: conn.key.clone(),
                         verdict: conn.verdict,
                         process_name: conn.process_name.clone(),
-                        remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
+                        process_path: conn.process_path.clone(),
+                        signer: conn.signer.clone(),
+                        remote: format_alert_remote(&conn),
                         reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
                     });
                 }
@@ -746,7 +763,9 @@ impl Aggregator {
                             key: conn.key.clone(),
                             verdict: conn.verdict,
                             process_name: conn.process_name.clone(),
-                            remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
+                            process_path: conn.process_path.clone(),
+                            signer: conn.signer.clone(),
+                            remote: format_alert_remote(&conn),
                             reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
                         });
                     }
@@ -823,7 +842,9 @@ impl Aggregator {
                 key: conn.key.clone(),
                 verdict: conn.verdict,
                 process_name: conn.process_name.clone(),
-                remote: format!("{}:{}", conn.key.remote_addr, conn.key.remote_port),
+                process_path: conn.process_path.clone(),
+                signer: conn.signer.clone(),
+                remote: format_alert_remote(&conn),
                 reasons: conn.reasons.iter().map(|(r, _)| r.clone()).collect(),
             });
         }

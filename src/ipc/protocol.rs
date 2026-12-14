@@ -679,6 +679,8 @@ mod tests {
                 key: alert_key.clone(),
                 verdict: Verdict::Suspicious,
                 process_name: "curl.exe".to_string(),
+                process_path: Some(r"C:\Windows\System32\curl.exe".to_string()),
+                signer: "Microsoft Windows".to_string(),
                 remote: "198.51.100.9:4444".to_string(),
                 reasons: vec![Reason::with_arg(
                     crate::strings::ReasonKey::SuspiciousPort,

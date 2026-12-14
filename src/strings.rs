@@ -95,6 +95,12 @@ define_strings! {
     NotifyMoreAlertsTitle => ("NetWatch: Alert Summary", "NetWatch: Ringkasan Peringatan"),
     NotifyMoreAlertsSingular => ("1 more alert", "1 peringatan lainnya"),
     NotifyMoreAlertsPlural => ("{0} more alerts", "{0} peringatan lainnya"),
+    ToastVerdictSuspicious => ("Suspicious", "Mencurigakan"),
+    ToastVerdictUnusual => ("Unusual", "Tidak biasa"),
+    ToastVerdictEventsLost => ("Events lost", "Event hilang"),
+    ToastVerdictSummary => ("Alert summary", "Ringkasan peringatan"),
+    ToastBtnOpen => ("Open", "Buka"),
+    ToastBtnTrustApp => ("Trust app", "Percayai app"),
 
     // ---- Window Frame: Tabs & Status Bar ----
     TabOverview => ("Overview", "Ringkasan"),

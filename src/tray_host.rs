@@ -32,13 +32,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::aggregator::SharedState;
 use crate::config::{LanguageSetting, NotificationSettings, SettingsConfig, ThemeSetting};
 use crate::core_ipc::{IpcControl, WfpController};
-use crate::model::{Connection, ConnectionKey, Verdict};
+use crate::model::{ConnEvent, Connection, ConnectionKey, Verdict};
 use crate::notify::{NotificationScheduler, NotifyKind, ToastAction, format_toast};
 use crate::ui::theme::{self, ThemeMode};
 use crate::ui::tray::{
     TrayManager, TrayStatus, IDM_TRAY_EXIT, IDM_TRAY_LOGS, IDM_TRAY_OPEN, IDM_TRAY_PAUSE,
     IDM_TRAY_WFP, NIN_BALLOONUSERCLICK, WM_TRAYICON,
 };
+use crate::win_toast::{APP_USER_MODEL_ID, ToastBackend, WinToastSender};
 
 /// Nama kelas jendela tersembunyi milik proses core (berbeda dari jendela UI).
 pub const CORE_HOST_CLASS_NAME: &str = "NetWatchCoreHost";
@@ -56,13 +57,16 @@ pub struct TrayHostContext {
     pub paused: Arc<AtomicBool>,
     pub wfp: Arc<Mutex<WfpController>>,
     pub settings: Arc<RwLock<SettingsConfig>>,
+    pub data_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub ipc_tx: Sender<IpcControl>,
+    pub agg_tx: Sender<ConnEvent>,
 }
 
 struct TrayHostState {
     ctx: TrayHostContext,
     tray: Option<TrayManager>,
+    toast: WinToastSender,
     scheduler: NotificationScheduler,
     last_events_lost: u32,
     last_toast_conn: Option<ConnectionKey>,
@@ -167,9 +171,15 @@ pub fn run_tray_host(ctx: TrayHostContext) -> anyhow::Result<()> {
         };
         RegisterClassW(&wc);
 
+        let toast = WinToastSender::new_lazy(
+            ctx.data_dir.clone(),
+            ctx.ipc_tx.clone(),
+            ctx.agg_tx.clone(),
+        );
         let state = Box::new(TrayHostState {
             ctx,
             tray: None,
+            toast,
             scheduler: NotificationScheduler::new(),
             last_events_lost: 0,
             last_toast_conn: None,
@@ -347,12 +357,16 @@ fn tick_tray_and_alerts(state: &mut TrayHostState) {
             Verdict::Suspicious => candidates.push(NotifyKind::Suspicious {
                 key: alert.key.clone(),
                 process_name: alert.process_name.clone(),
+                process_path: alert.process_path.clone(),
+                signer: alert.signer.clone(),
                 remote: alert.remote.clone(),
                 reasons: alert.reasons.clone(),
             }),
             Verdict::Unusual => candidates.push(NotifyKind::Unusual {
                 key: alert.key.clone(),
                 process_name: alert.process_name.clone(),
+                process_path: alert.process_path.clone(),
+                signer: alert.signer.clone(),
                 remote: alert.remote.clone(),
                 reasons: alert.reasons.clone(),
             }),
@@ -378,6 +392,8 @@ fn tick_tray_and_alerts(state: &mut TrayHostState) {
         &notif_settings,
     );
 
+    let time_hhmm = format!("{:02}:{:02}", now_local.hour(), now_local.minute());
+
     if let Some(tray) = &mut state.tray {
         tray.update_status(status, lang);
         for action in &actions {
@@ -385,8 +401,22 @@ fn tick_tray_and_alerts(state: &mut TrayHostState) {
                 ToastAction::Alert(kind) => kind.connection_key().cloned(),
                 ToastAction::Summary { .. } => None,
             };
-            let (title, body, is_warning) = format_toast(action, lang);
-            tray.show_notification(&title, &body, is_warning);
+            // Prefer native WinRT toast (initialized lazily on first alert).
+            // Fall back to Win32 tray balloon if unavailable so alerts are never lost.
+            match state.toast.show(action, lang, &time_hhmm) {
+                Ok(()) => {
+                    state
+                        .toast
+                        .record_backend_once(ToastBackend::NativeWinRt, APP_USER_MODEL_ID);
+                }
+                Err(err) => {
+                    state
+                        .toast
+                        .record_backend_once(ToastBackend::BalloonFallback, &err);
+                    let (title, body, is_warning) = format_toast(action, lang);
+                    tray.show_notification(&title, &body, is_warning);
+                }
+            }
         }
     }
 
