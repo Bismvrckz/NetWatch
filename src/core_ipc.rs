@@ -32,7 +32,7 @@ use crate::ipc::pipe::{PipeServer, ServerConnection};
 use crate::ipc::protocol::{
     validate_hello, AlertDto, CoreToUi, SnapshotDto, UiToCore,
 };
-use crate::logger::{read_log, LogEventType};
+use crate::logger::{LogEventType, MAX_LOG_RESULTS, read_log_capped};
 use crate::model::ConnEvent;
 
 /// Batas waktu menunggu proses UI anak menyambung ke named pipe setelah di-spawn.
@@ -421,8 +421,10 @@ fn handle_ui_command(
                 .is_ok()
         }
         CoreAction::ReadLog { days, types, query } => {
-            let entries = read_log(&ctx.logs_dir, days, types.as_deref(), &query);
-            conn.send_with_buf(&CoreToUi::LogResult { entries }, frame_buf)
+            let safe_days = days.clamp(1, 365);
+            let (entries, truncated) =
+                read_log_capped(&ctx.logs_dir, safe_days, types.as_deref(), &query, MAX_LOG_RESULTS);
+            conn.send_with_buf(&CoreToUi::LogResult { entries, truncated }, frame_buf)
                 .is_ok()
         }
         CoreAction::SetWfpAudit(enable) => {
@@ -779,8 +781,9 @@ mod tests {
             .unwrap();
         let reply2 = client.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
         match reply2 {
-            CoreToUi::LogResult { entries } => {
+            CoreToUi::LogResult { entries, truncated } => {
                 assert_eq!(entries.len(), 1);
+                assert!(!truncated);
                 assert_eq!(entries[0].process.as_deref(), Some("testproc.exe"));
             }
             other => panic!("expected LogResult, got {:?}", other),

@@ -39,7 +39,8 @@ use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 /// - v3: tambah `SnapshotDto::core_ram_bytes` untuk menampilkan RAM proses core di status bar UI (R4)
 /// - v4: tambah `ConnectionDto::parent_name` untuk panel detail Connections & header Processes (V2)
 /// - v5: tambah `SnapshotDto::processes` hasil `aggregate_processes` untuk tab Processes (V3)
-pub const VERSION: u32 = 5;
+/// - v6: tambah `CoreToUi::LogResult::truncated` untuk batas 5.000 entri log (V4)
+pub const VERSION: u32 = 6;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -372,7 +373,12 @@ pub enum CoreToUi {
     /// Peringatan koneksi mencurigakan baru.
     Alert(AlertDto),
     /// Balasan untuk permintaan `UiToCore::ReadLog`.
-    LogResult { entries: Vec<LogEntry> },
+    LogResult {
+        entries: Vec<LogEntry>,
+        /// `true` jika hasil dipotong pada batas `MAX_LOG_RESULTS` (5.000 entri terbaru).
+        #[serde(default)]
+        truncated: bool,
+    },
     /// Pemberitahuan bahwa konfigurasi settings berubah (atau kirim nilai awal saat connect).
     SettingsChanged(SettingsConfig),
     /// Minta jendela UI tampil di depan (dipakai saat user klik Open di tray / jalankan exe lagi).
@@ -640,6 +646,7 @@ mod tests {
             })),
             CoreToUi::LogResult {
                 entries: vec![sample_log_entry()],
+                truncated: true,
             },
             CoreToUi::SettingsChanged(settings),
             CoreToUi::Focus,

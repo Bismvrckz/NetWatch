@@ -16,8 +16,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
+use chrono::NaiveDate;
 use netwatch::config::SettingsConfig;
 use netwatch::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore};
+use netwatch::logger::{LogEntry, LogEventType};
 use netwatch::model::{ConnSource, ConnectionKey, Direction, Proto, Verdict};
 use netwatch::processes::aggregate_processes;
 use netwatch::stats::{EventKind, EventRateSnapshot, ProcessByteSnapshot, SecondRateStats};
@@ -30,6 +32,7 @@ use netwatch::ui::overview::{
 };
 use netwatch::ui::panels::ConnectionsFilterState;
 use netwatch::ui::shapes::{Point, all_shapes_finite};
+use netwatch::ui::tabs::log::LogTabState;
 use netwatch::ui::tabs::processes::ProcessesTabState;
 use netwatch::ui::window::{
     DashboardSceneInput, build_dashboard_scene, count_connections_by_verdict,
@@ -1077,12 +1080,227 @@ pub fn demo_snapshot() -> SnapshotDto {
     }
 }
 
+/// Build realistic demo log entries matching `logs` in `design/mockup/index.html`.
+pub fn demo_log_entries() -> Vec<LogEntry> {
+    let mk_alert = |ts: &str,
+                    verdict: &str,
+                    score: u8,
+                    dir: &str,
+                    proto: &str,
+                    pid: u32,
+                    proc_name: &str,
+                    svc: Option<&str>,
+                    local: &str,
+                    remote: &str,
+                    domain: Option<&str>,
+                    reasons: Vec<&str>|
+     -> LogEntry {
+        LogEntry {
+            ts: ts.to_string(),
+            entry_type: LogEventType::Alert,
+            event: "new".to_string(),
+            verdict: Some(verdict.to_string()),
+            score: Some(score),
+            direction: Some(dir.to_string()),
+            proto: Some(proto.to_string()),
+            pid: Some(pid),
+            process: Some(proc_name.to_string()),
+            path: None,
+            service: svc.map(str::to_string),
+            signer: None,
+            local: Some(local.to_string()),
+            remote: Some(remote.to_string()),
+            domain: domain.map(str::to_string),
+            source: Some("etw".to_string()),
+            reasons: reasons.into_iter().map(str::to_string).collect(),
+            message: None,
+        }
+    };
+    let mk_new = |ts: &str, pid: u32, proc_name: &str, remote: &str, dom: &str| -> LogEntry {
+        LogEntry {
+            ts: ts.to_string(),
+            entry_type: LogEventType::NewDestination,
+            event: "new".to_string(),
+            verdict: Some("APP".to_string()),
+            score: Some(12),
+            direction: Some("OUT".to_string()),
+            proto: Some("TCP".to_string()),
+            pid: Some(pid),
+            process: Some(proc_name.to_string()),
+            path: None,
+            service: None,
+            signer: None,
+            local: Some("192.168.1.20:51281".to_string()),
+            remote: Some(remote.to_string()),
+            domain: Some(dom.to_string()),
+            source: Some("etw".to_string()),
+            reasons: vec!["First contact with this destination".to_string()],
+            message: None,
+        }
+    };
+    let mk_msg = |ts: &str, entry_type: LogEventType, event: &str, msg: &str| -> LogEntry {
+        LogEntry {
+            ts: ts.to_string(),
+            entry_type,
+            event: event.to_string(),
+            verdict: None,
+            score: None,
+            direction: None,
+            proto: None,
+            pid: None,
+            process: None,
+            path: None,
+            service: None,
+            signer: None,
+            local: None,
+            remote: None,
+            domain: None,
+            source: None,
+            reasons: Vec::new(),
+            message: Some(msg.to_string()),
+        }
+    };
+
+    vec![
+        mk_alert(
+            "2026-12-14T14:02:11+07:00",
+            "SUS",
+            87,
+            "OUT",
+            "TCP",
+            9120,
+            "updater_x.exe",
+            None,
+            "192.168.1.20:51344",
+            "203.0.113.77:4444",
+            None,
+            vec![
+                "Unsigned binary in temp folder",
+                "Suspicious port 4444",
+                "Raw IP, no DNS lookup",
+            ],
+        ),
+        mk_alert(
+            "2026-12-14T14:01:58+07:00",
+            "SUS",
+            72,
+            "IN",
+            "TCP",
+            1240,
+            "svchost.exe",
+            Some("RemoteRegistry"),
+            "192.168.1.20:445",
+            "198.51.100.9:445",
+            None,
+            vec![
+                "Inbound SMB from public internet",
+                "Service rarely used (RemoteRegistry)",
+            ],
+        ),
+        mk_alert(
+            "2026-12-14T14:01:40+07:00",
+            "UNUSUAL",
+            35,
+            "OUT",
+            "UDP",
+            7732,
+            "node.exe",
+            None,
+            "0.0.0.0:61022",
+            "198.51.100.200:9999",
+            None,
+            vec!["Uncommon port for this app", "40 connections in 10 s"],
+        ),
+        mk_alert(
+            "2026-12-14T14:01:22+07:00",
+            "UNUSUAL",
+            48,
+            "OUT",
+            "TCP",
+            6604,
+            "powershell.exe",
+            None,
+            "192.168.1.20:51290",
+            "203.0.113.15:443",
+            Some("files.example.net"),
+            vec!["LOLBin making outbound connection", "Parent is cmd.exe"],
+        ),
+        mk_new(
+            "2026-12-14T14:00:58+07:00",
+            3920,
+            "Code.exe",
+            "198.51.100.60:443",
+            "marketplace.example.org",
+        ),
+        mk_msg(
+            "2026-12-14T13:59:47+07:00",
+            LogEventType::Capture,
+            "events_lost",
+            "12 events lost · ETW buffer full for 1 s",
+        ),
+        mk_new(
+            "2026-12-14T13:57:13+07:00",
+            2780,
+            "steam.exe",
+            "198.51.100.92:443",
+            "cdn.example.org",
+        ),
+        mk_msg(
+            "2026-12-14T12:58:03+07:00",
+            LogEventType::TrustChange,
+            "trust_process",
+            "Discord.exe added to trusted list (by you)",
+        ),
+        mk_msg(
+            "2026-12-14T09:12:40+07:00",
+            LogEventType::Capture,
+            "started",
+            "Capture started · ETW + WFP audit on",
+        ),
+        mk_alert(
+            "2026-12-13T22:41:05+07:00",
+            "UNUSUAL",
+            42,
+            "OUT",
+            "TCP",
+            5144,
+            "rundll32.exe",
+            None,
+            "192.168.1.20:50122",
+            "203.0.113.201:8080",
+            None,
+            vec!["LOLBin making outbound connection"],
+        ),
+        mk_new(
+            "2026-12-13T18:03:19+07:00",
+            5120,
+            "firefox.exe",
+            "198.51.100.41:443",
+            "new-site.example.com",
+        ),
+        mk_msg(
+            "2026-12-13T17:30:00+07:00",
+            LogEventType::Capture,
+            "wfp_restored",
+            "WFP audit policy restored on exit",
+        ),
+        mk_msg(
+            "2026-12-13T09:05:51+07:00",
+            LogEventType::Capture,
+            "started",
+            "Capture started · ETW + WFP audit on",
+        ),
+    ]
+}
+
 /// Offline [`UiDataSource`] that feeds [`demo_snapshot`] into the real UI window without a pipe.
 struct DemoDataSource {
     snapshot: SnapshotDto,
     settings: SettingsConfig,
+    logs: Vec<LogEntry>,
     sent_initial: bool,
     pending_snapshot: bool,
+    pending_logs: Option<Vec<LogEntry>>,
 }
 
 impl DemoDataSource {
@@ -1090,8 +1308,10 @@ impl DemoDataSource {
         Self {
             snapshot: demo_snapshot(),
             settings: SettingsConfig::default(),
+            logs: demo_log_entries(),
             sent_initial: false,
             pending_snapshot: false,
+            pending_logs: None,
         }
     }
 }
@@ -1102,9 +1322,16 @@ impl UiDataSource for DemoDataSource {
         if !self.sent_initial {
             self.sent_initial = true;
             out.push(UiEvent::Snapshot(self.snapshot.clone()));
+            out.push(UiEvent::SettingsChanged(self.settings.clone()));
         } else if self.pending_snapshot {
             self.pending_snapshot = false;
             out.push(UiEvent::Snapshot(self.snapshot.clone()));
+        }
+        if let Some(entries) = self.pending_logs.take() {
+            out.push(UiEvent::LogResult {
+                entries,
+                truncated: false,
+            });
         }
         out
     }
@@ -1163,8 +1390,19 @@ impl UiDataSource for DemoDataSource {
                 self.snapshot.processes.clear();
                 self.pending_snapshot = true;
             }
+            UiToCore::ReadLog { days, .. } => {
+                let filtered = if days <= 1 {
+                    self.logs
+                        .iter()
+                        .filter(|e| e.ts.starts_with("2026-12-14"))
+                        .cloned()
+                        .collect()
+                } else {
+                    self.logs.clone()
+                };
+                self.pending_logs = Some(filtered);
+            }
             UiToCore::Hello { .. }
-            | UiToCore::ReadLog { .. }
             | UiToCore::SetWfpAudit(_)
             | UiToCore::Bye => {}
         }
@@ -1186,6 +1424,13 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         selected_name: Some("updater_x.exe".to_string()),
         ..Default::default()
     };
+    let log_state = LogTabState {
+        entries: demo_log_entries(),
+        truncated: false,
+        loaded: true,
+        ..Default::default()
+    };
+    let demo_today = NaiveDate::from_ymd_opt(2026, 12, 14).expect("valid demo date");
     let counts = count_connections_by_verdict(&snap.connections, false, true);
     let size_dip = (PREVIEW_W as f32, PREVIEW_H as f32);
 
@@ -1210,6 +1455,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1272,6 +1520,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1307,6 +1558,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1338,6 +1592,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1350,7 +1607,41 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("processes.png"),
     )?;
 
-    // 5. Light theme Overview (visual verification that light theme is readable)
+    // 5. Log tab (V4 full: chips + range + search + grouped list + 400px JSONL detail)
+    let log_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Log,
+            dark_theme: true,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            draw_offscreen_table: true,
+        },
+        size_dip,
+    );
+    assert!(all_shapes_finite(&log_scene.shapes));
+    renderer.render_to_png(
+        &log_scene.shapes,
+        (PREVIEW_W, PREVIEW_H),
+        96.0,
+        &out_dir.join("log.png"),
+    )?;
+
+    // 6. Light theme Overview (visual verification that light theme is readable)
     let light_scene = build_dashboard_scene(
         &DashboardSceneInput {
             snapshot: &snap,
@@ -1369,6 +1660,9 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             selected_conn_row_idx: Some(0),
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1383,7 +1677,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     )?;
 
     println!(
-        "Generated 5 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
+        "Generated 6 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
         out_dir.display()
     );
     println!("  overview.png        ({} shapes)", ov_scene.shapes.len());
@@ -1393,6 +1687,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     );
     println!("  connections.png     ({} shapes)", conn_scene.shapes.len());
     println!("  processes.png       ({} shapes)", proc_scene.shapes.len());
+    println!("  log.png             ({} shapes)", log_scene.shapes.len());
     println!("  overview-light.png  ({} shapes)", light_scene.shapes.len());
     Ok(())
 }
@@ -1424,6 +1719,7 @@ mod tests {
             "overview-hover.png",
             "connections.png",
             "processes.png",
+            "log.png",
             "overview-light.png",
         ] {
             let bytes = fs::read(tmp.join(name)).expect("PNG should exist");

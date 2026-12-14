@@ -4,6 +4,7 @@
 //! matching the exact dark glass palette and spacing of `design/mockup/index.html`.
 
 pub mod connections;
+pub mod log;
 pub mod processes;
 
 use std::time::{Duration, UNIX_EPOCH};

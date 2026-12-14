@@ -5,12 +5,17 @@
 use crate::config::SettingsConfig;
 use crate::ipc::pipe::ClientConnection;
 use crate::ipc::protocol::{CoreToUi, SnapshotDto, UiToCore};
+use crate::logger::LogEntry;
 
 /// Incoming UI update delivered by a [`UiDataSource`].
 #[derive(Debug, Clone)]
 pub enum UiEvent {
     Snapshot(SnapshotDto),
     SettingsChanged(SettingsConfig),
+    LogResult {
+        entries: Vec<LogEntry>,
+        truncated: bool,
+    },
     Focus,
     Shutdown,
     Disconnected,
@@ -54,7 +59,10 @@ impl UiDataSource for PipeDataSource {
                     drop_conn = true;
                     break;
                 }
-                Ok(CoreToUi::Alert(_)) | Ok(CoreToUi::LogResult { .. }) => {}
+                Ok(CoreToUi::LogResult { entries, truncated }) => {
+                    events.push(UiEvent::LogResult { entries, truncated });
+                }
+                Ok(CoreToUi::Alert(_)) => {}
                 Err(_) => {
                     events.push(UiEvent::Disconnected);
                     drop_conn = true;

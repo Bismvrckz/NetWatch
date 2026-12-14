@@ -247,6 +247,10 @@ impl JsonlLogger {
     }
 }
 
+/// Batas maksimum jumlah entri log yang dikirim ke UI per permintaan `ReadLog`
+/// agar penggunaan RAM & ukuran frame IPC tetap terkendali.
+pub const MAX_LOG_RESULTS: usize = 5_000;
+
 /// Baca log kejadian dari folder `logs_dir` selama `days` hari terakhir, difilter berdasarkan tipe dan query teks.
 pub fn read_log(
     logs_dir: &Path,
@@ -254,10 +258,22 @@ pub fn read_log(
     types: Option<&[LogEventType]>,
     query: &str,
 ) -> Vec<LogEntry> {
+    read_log_capped(logs_dir, days, types, query, usize::MAX).0
+}
+
+/// Sama seperti [`read_log`], tetapi membatasi jumlah hasil hingga `max_entries` entri terbaru
+/// dan mengembalikan `(entries, truncated)` agar UI dapat memberi tahu user bila hasil terpotong.
+pub fn read_log_capped(
+    logs_dir: &Path,
+    days: u32,
+    types: Option<&[LogEventType]>,
+    query: &str,
+    max_entries: usize,
+) -> (Vec<LogEntry>, bool) {
     let today = Local::now().date_naive();
     let q_low = query.trim().to_ascii_lowercase();
     let Ok(dir_entries) = fs::read_dir(logs_dir) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
 
     let mut files: Vec<PathBuf> = dir_entries
@@ -279,11 +295,14 @@ pub fn read_log(
     files.reverse();
 
     let mut out = Vec::new();
+    let mut truncated = false;
+    // Ambil file terbaru lebih dulu; hentikan pemindaian file lama bila sudah melewati batas.
     for path in files {
         let Ok(file) = File::open(&path) else {
             continue;
         };
         let reader = BufReader::new(file);
+        let mut file_entries = Vec::new();
         for line in reader.lines().map_while(Result::ok) {
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -300,12 +319,23 @@ pub fn read_log(
             if !q_low.is_empty() && !entry_matches_query(&entry, &q_low) {
                 continue;
             }
-            out.push(entry);
+            file_entries.push(entry);
+        }
+        // Di dalam satu file harian, entri terbaru berada di akhir file; balikkan dulu.
+        file_entries.reverse();
+        out.extend(file_entries);
+        if out.len() > max_entries {
+            truncated = true;
+            break;
         }
     }
 
     out.sort_by(|a, b| b.ts.cmp(&a.ts));
-    out
+    if out.len() > max_entries {
+        out.truncate(max_entries);
+        truncated = true;
+    }
+    (out, truncated)
 }
 
 fn entry_matches_query(entry: &LogEntry, q_low: &str) -> bool {

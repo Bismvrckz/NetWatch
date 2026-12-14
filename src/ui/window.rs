@@ -16,7 +16,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::time::{Duration, UNIX_EPOCH};
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDate};
 use windows::core::{PCWSTR, PWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -80,6 +80,10 @@ use crate::ui::tabs::connections::{
     DirectionFilter, count_verdicts, filter_connection_indices, format_connection_details,
     hit_test_connections, layout_connections_tab, push_connections_table_preview,
 };
+use crate::ui::tabs::log::{
+    LogHit, LogLayout, LogLayoutInput, LogTabState, export_logs_to_csv, export_logs_to_jsonl,
+    hit_test_log, layout_log_tab,
+};
 use crate::ui::tabs::processes::{
     ProcessesHit, ProcessesLayout, ProcessesLayoutInput, ProcessesTabState, hit_test_processes,
     layout_processes_tab,
@@ -136,6 +140,9 @@ pub struct DashboardSceneInput<'a> {
     pub selected_conn_row_idx: Option<usize>,
     pub conn_detail_scroll: f32,
     pub procs_state: &'a ProcessesTabState,
+    pub log_state: &'a LogTabState,
+    pub log_retention_days: u64,
+    pub today: NaiveDate,
     /// When `true` (offscreen PNG export), draws the Connections table rows & search placeholder
     /// with Direct2D because WIC bitmap targets do not capture native Win32 child controls.
     pub draw_offscreen_table: bool,
@@ -147,6 +154,7 @@ pub struct DashboardScene {
     pub frame: FrameLayout,
     pub conn_layout: Option<ConnectionsLayout>,
     pub procs_layout: Option<ProcessesLayout>,
+    pub log_layout: Option<LogLayout>,
     pub overview_hover: OverviewHoverSig,
     pub has_strand_hover: bool,
     pub beams_canvas_origin: Point,
@@ -173,6 +181,7 @@ pub fn build_dashboard_scene(
     let mut shapes = frame.shapes.clone();
     let mut conn_layout = None;
     let mut procs_layout = None;
+    let mut log_layout = None;
     let mut overview_hover = OverviewHoverSig::default();
     let mut has_strand_hover = false;
     let mut beams_canvas_origin = Point::new(0.0, 0.0);
@@ -271,14 +280,24 @@ pub fn build_dashboard_scene(
             procs_layout = Some(layout);
         }
         Tab::Log => {
-            shapes.extend(layout_placeholder_tab(
-                "Log",
-                "Searchable JSONL event history with CSV / JSONL export",
+            let layout = layout_log_tab(
+                &LogLayoutInput {
+                    state: input.log_state,
+                    retention_days: input.log_retention_days,
+                    today: input.today,
+                    dark_theme: input.dark_theme,
+                    hover: input.hover,
+                    draw_search_text: input.draw_offscreen_table,
+                },
                 frame.content_rect,
                 frame.eye_rect,
                 size_dip,
-                input.dark_theme,
-            ));
+            );
+            if layout.hovered.is_some() {
+                hovered_clickable = true;
+            }
+            shapes.extend(layout.shapes.clone());
+            log_layout = Some(layout);
         }
         Tab::Settings => {
             shapes.extend(layout_placeholder_tab(
@@ -297,6 +316,7 @@ pub fn build_dashboard_scene(
         frame,
         conn_layout,
         procs_layout,
+        log_layout,
         overview_hover,
         has_strand_hover,
         beams_canvas_origin,
@@ -340,10 +360,12 @@ struct WindowState {
     last_conn_hit: Option<ConnectionsHit>,
     last_procs_hit: Option<ProcessesHit>,
     last_procs_chart_min: Option<usize>,
+    last_log_hit: Option<LogHit>,
     last_overview_hover: OverviewHoverSig,
     last_frame_layout: Option<FrameLayout>,
     last_conn_layout: Option<ConnectionsLayout>,
     last_procs_layout: Option<ProcessesLayout>,
+    last_log_layout: Option<LogLayout>,
     renderer: Option<D2dRenderer>,
     hwnd_list: HWND,
     hwnd_search: HWND,
@@ -354,6 +376,7 @@ struct WindowState {
     selected_conn_key: Option<ConnectionKey>,
     conn_detail_scroll: f32,
     procs_state: ProcessesTabState,
+    log_state: LogTabState,
     rows: Vec<RowDisplay>,
     scratch_text: Vec<u16>,
     cursor_arrow: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
@@ -460,10 +483,12 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             last_conn_hit: None,
             last_procs_hit: None,
             last_procs_chart_min: None,
+            last_log_hit: None,
             last_overview_hover: OverviewHoverSig::default(),
             last_frame_layout: None,
             last_conn_layout: None,
             last_procs_layout: None,
+            last_log_layout: None,
             renderer: None,
             hwnd_list: HWND::default(),
             hwnd_search: HWND::default(),
@@ -474,6 +499,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             selected_conn_key: None,
             conn_detail_scroll: 0.0,
             procs_state: ProcessesTabState::default(),
+            log_state: LogTabState::default(),
             rows: Vec::new(),
             scratch_text: Vec::with_capacity(256),
             cursor_arrow,
@@ -659,6 +685,7 @@ unsafe extern "system" fn wnd_proc(
                 state.last_conn_hit = None;
                 state.last_procs_hit = None;
                 state.last_procs_chart_min = None;
+                state.last_log_hit = None;
                 state.last_overview_hover = OverviewHoverSig::default();
                 request_repaint(hwnd);
             }
@@ -742,6 +769,13 @@ unsafe extern "system" fn wnd_proc(
                         if state.procs_state.query != text {
                             state.procs_state.query = text;
                             state.procs_state.list_scroll = 0.0;
+                            request_repaint(hwnd);
+                        }
+                    }
+                    Tab::Log => {
+                        if state.log_state.query != text {
+                            state.log_state.query = text;
+                            state.log_state.list_scroll = 0.0;
                             request_repaint(hwnd);
                         }
                     }
@@ -928,6 +962,9 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         selected_conn_row_idx: sel_row_idx,
         conn_detail_scroll: state.conn_detail_scroll,
         procs_state: &state.procs_state,
+        log_state: &state.log_state,
+        log_retention_days: state.settings.log_retention_days,
+        today: Local::now().date_naive(),
         draw_offscreen_table: false,
     };
     let scene = build_dashboard_scene(&scene_input, state.client_dip);
@@ -936,10 +973,12 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
     state.last_conn_hit = scene.conn_layout.as_ref().and_then(|c| c.hovered);
     state.last_procs_hit = scene.procs_layout.as_ref().and_then(|p| p.hovered.clone());
     state.last_procs_chart_min = scene.procs_layout.as_ref().and_then(|p| p.chart_hover_minute);
+    state.last_log_hit = scene.log_layout.as_ref().and_then(|l| l.hovered);
     state.last_overview_hover = scene.overview_hover;
     state.last_frame_layout = Some(scene.frame);
     state.last_conn_layout = scene.conn_layout;
     state.last_procs_layout = scene.procs_layout;
+    state.last_log_layout = scene.log_layout;
 
     if let Some(d2d) = state.renderer.as_mut() {
         d2d.set_clear_color(frame_colors(dark).bg);
@@ -989,6 +1028,25 @@ fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
                         .clamp(0.0, layout.listen_max_scroll);
                     if (next - state.procs_state.listen_scroll).abs() > 0.1 {
                         state.procs_state.listen_scroll = next;
+                        request_repaint(hwnd);
+                    }
+                }
+            }
+        }
+        Tab::Log => {
+            if let Some(layout) = &state.last_log_layout {
+                if layout.list_panel_rect.contains(pt) {
+                    let next =
+                        (state.log_state.list_scroll + step).clamp(0.0, layout.list_max_scroll);
+                    if (next - state.log_state.list_scroll).abs() > 0.1 {
+                        state.log_state.list_scroll = next;
+                        request_repaint(hwnd);
+                    }
+                } else if layout.detail_panel_rect.contains(pt) {
+                    let next = (state.log_state.detail_scroll + step)
+                        .clamp(0.0, layout.detail_max_scroll);
+                    if (next - state.log_state.detail_scroll).abs() > 0.1 {
+                        state.log_state.detail_scroll = next;
                         request_repaint(hwnd);
                     }
                 }
@@ -1055,7 +1113,18 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 }
             }
         }
-        Tab::Log | Tab::Settings => {}
+        Tab::Log => {
+            if let Some(ll) = &state.last_log_layout {
+                let new_hit = hit_test_log(ll, pt);
+                if new_hit.is_some() {
+                    clickable = true;
+                }
+                if new_hit != state.last_log_hit {
+                    needs_repaint = true;
+                }
+            }
+        }
+        Tab::Settings => {}
     }
 
     state.hovered_clickable = clickable;
@@ -1075,6 +1144,9 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 if state.active_tab != tab {
                     state.active_tab = tab;
                     state.last_overview_hover = OverviewHoverSig::default();
+                    if tab == Tab::Log && !state.log_state.loaded {
+                        request_log_reload(hwnd, state);
+                    }
                     sync_listview_geometry(hwnd, state);
                     request_repaint(hwnd);
                 }
@@ -1277,7 +1349,162 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
                 }
             }
         }
+    } else if state.active_tab == Tab::Log {
+        if let Some(hit) = state
+            .last_log_layout
+            .as_ref()
+            .and_then(|ll| hit_test_log(ll, pt))
+        {
+            match hit {
+                LogHit::ToggleType(chip) => {
+                    state.log_state.toggle_type(chip);
+                    state.log_state.list_scroll = 0.0;
+                    request_repaint(hwnd);
+                }
+                LogHit::Range(rng) => {
+                    if state.log_state.range != rng {
+                        state.log_state.range = rng;
+                        state.log_state.list_scroll = 0.0;
+                        request_log_reload(hwnd, state);
+                        request_repaint(hwnd);
+                    }
+                }
+                LogHit::SelectRow(idx) => {
+                    if state.log_state.selected_idx != Some(idx) {
+                        state.log_state.selected_idx = Some(idx);
+                        state.log_state.detail_scroll = 0.0;
+                        request_repaint(hwnd);
+                    }
+                }
+                LogHit::CopyJson => {
+                    let sel = state
+                        .last_log_layout
+                        .as_ref()
+                        .and_then(|ll| ll.effective_selected)
+                        .and_then(|i| state.log_state.entries.get(i));
+                    if let Some(entry) = sel {
+                        if let Ok(json) = serde_json::to_string_pretty(entry) {
+                            let _ = win_actions::copy_text_to_clipboard(hwnd, &json);
+                        }
+                    }
+                }
+                LogHit::ShowInConnections => {
+                    let sel = state
+                        .last_log_layout
+                        .as_ref()
+                        .and_then(|ll| ll.effective_selected)
+                        .and_then(|i| state.log_state.entries.get(i))
+                        .cloned();
+                    if let Some(entry) = sel {
+                        jump_log_entry_to_connections(hwnd, state, &entry);
+                    }
+                }
+                LogHit::ExportCsv => {
+                    let refs: Vec<_> = state
+                        .last_log_layout
+                        .as_ref()
+                        .map(|ll| {
+                            ll.visible_indices
+                                .iter()
+                                .filter_map(|&i| state.log_state.entries.get(i))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !refs.is_empty() {
+                        if let Some(path) = win_actions::save_file_dialog(
+                            hwnd,
+                            "Export Log as CSV",
+                            "netwatch-log.csv",
+                            "csv",
+                            "CSV Files (*.csv)",
+                            "*.csv",
+                        ) {
+                            let csv = export_logs_to_csv(&refs);
+                            let _ = std::fs::write(path, csv);
+                        }
+                    }
+                }
+                LogHit::ExportJsonl => {
+                    let refs: Vec<_> = state
+                        .last_log_layout
+                        .as_ref()
+                        .map(|ll| {
+                            ll.visible_indices
+                                .iter()
+                                .filter_map(|&i| state.log_state.entries.get(i))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !refs.is_empty() {
+                        if let Some(path) = win_actions::save_file_dialog(
+                            hwnd,
+                            "Export Log as JSONL",
+                            "netwatch-log.jsonl",
+                            "jsonl",
+                            "JSON Lines (*.jsonl)",
+                            "*.jsonl",
+                        ) {
+                            let jsonl = export_logs_to_jsonl(&refs);
+                            let _ = std::fs::write(path, jsonl);
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+
+fn request_log_reload(hwnd: HWND, state: &mut WindowState) {
+    let days = state.log_state.range.days();
+    send_command(
+        hwnd,
+        state,
+        UiToCore::ReadLog {
+            days,
+            types: Some(LogTabState::core_request_types()),
+            query: String::new(),
+        },
+    );
+}
+
+fn jump_log_entry_to_connections(
+    hwnd: HWND,
+    state: &mut WindowState,
+    entry: &crate::logger::LogEntry,
+) {
+    // Try to locate the exact connection in the live/history snapshot; fall back to filtering by process name.
+    let found = state.last_snapshot.connections.iter().find(|c| {
+        let proc_ok = entry
+            .process
+            .as_deref()
+            .is_some_and(|p| c.process_name.eq_ignore_ascii_case(p));
+        let remote_ok = entry.remote.as_deref().is_some_and(|r| {
+            let full = format!("{}:{}", c.key.remote_addr, c.key.remote_port);
+            full.eq_ignore_ascii_case(r) || c.key.remote_addr.to_string().eq_ignore_ascii_case(r)
+        });
+        let dom_ok = entry.domain.as_deref().is_some_and(|d| {
+            c.domain
+                .as_deref()
+                .is_some_and(|cd| cd.eq_ignore_ascii_case(d))
+        });
+        proc_ok && (remote_ok || dom_ok || (entry.remote.is_none() && entry.domain.is_none()))
+    });
+
+    state.conn_filter.verdict = crate::ui::tabs::connections::VerdictFilter::All;
+    state.conn_filter.direction = DirectionFilter::All;
+    state.conn_filter.history_mode = true;
+    if let Some(conn) = found {
+        state.selected_conn_key = Some(conn.key.clone());
+        state.conn_filter.query.clear();
+    } else if let Some(proc_name) = entry.process.as_deref().filter(|s| !s.is_empty()) {
+        state.conn_filter.query = proc_name.to_string();
+        state.selected_conn_key = None;
+    }
+    state.conn_detail_scroll = 0.0;
+    state.active_tab = Tab::Connections;
+    rebuild_listview_rows(state);
+    sync_listview_geometry(hwnd, state);
+    request_repaint(hwnd);
 }
 
 /// Drain non-blocking updates from `UiDataSource`. Redraws only when new data arrives.
@@ -1292,6 +1519,7 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
     }
 
     let mut received_snapshot = false;
+    let mut received_log_result = false;
     let mut disconnected_now = false;
     let mut shutdown_now = false;
     let mut focus_now = false;
@@ -1306,6 +1534,15 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
             }
             UiEvent::SettingsChanged(cfg) => {
                 updated_settings = Some(cfg);
+            }
+            UiEvent::LogResult { entries, truncated } => {
+                state.log_state.selected_idx = (!entries.is_empty()).then_some(0);
+                state.log_state.entries = entries;
+                state.log_state.truncated = truncated;
+                state.log_state.loaded = true;
+                state.log_state.list_scroll = 0.0;
+                state.log_state.detail_scroll = 0.0;
+                received_log_result = true;
             }
             UiEvent::Focus => focus_now = true,
             UiEvent::Shutdown => {
@@ -1364,6 +1601,10 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
         state.beams_data = snapshot_to_beams(&state.last_snapshot);
         state.events_data = snapshot_to_events(&state.last_snapshot);
         rebuild_listview_rows(state);
+        need_repaint = true;
+    }
+
+    if received_log_result {
         need_repaint = true;
     }
 
@@ -1579,6 +1820,38 @@ fn sync_listview_geometry(_hwnd: HWND, state: &mut WindowState) {
             let sr = layout.search_rect;
             let query = state.procs_state.query.clone();
             set_search_edit_text_and_cue(state, &query, w!("Filter processes…"));
+            unsafe {
+                let _ = ShowWindow(state.hwnd_list, SW_HIDE);
+                if !state.hwnd_search.0.is_null() {
+                    let _ = MoveWindow(
+                        state.hwnd_search,
+                        state.px(sr.x + 10.0),
+                        state.px(sr.y + 7.0),
+                        state.px(sr.w - 20.0).max(20),
+                        state.px((sr.h - 14.0).max(16.0)),
+                        true,
+                    );
+                    let _ = ShowWindow(state.hwnd_search, SW_SHOW);
+                }
+            }
+        }
+        Tab::Log => {
+            let layout = layout_log_tab(
+                &LogLayoutInput {
+                    state: &state.log_state,
+                    retention_days: state.settings.log_retention_days,
+                    today: Local::now().date_naive(),
+                    dark_theme: state.is_dark(),
+                    hover: None,
+                    draw_search_text: false,
+                },
+                frame.content_rect,
+                frame.eye_rect,
+                state.client_dip,
+            );
+            let sr = layout.search_rect;
+            let query = state.log_state.query.clone();
+            set_search_edit_text_and_cue(state, &query, w!("Search log…"));
             unsafe {
                 let _ = ShowWindow(state.hwnd_list, SW_HIDE);
                 if !state.hwnd_search.0.is_null() {
