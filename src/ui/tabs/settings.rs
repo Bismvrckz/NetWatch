@@ -7,12 +7,12 @@
 //! Pure Rust layout, slider value math, and hit testing so every control is unit-testable
 //! without Win32 or admin privileges.
 
-use crate::config::{DashboardEffects, LanguageSetting, SettingsConfig, ThemeSetting};
+use crate::config::{DashboardEffects, HashProvider, LanguageSetting, SettingsConfig, ThemeSetting};
 use crate::default_trust::active_default_publishers;
 use crate::ipc::protocol::WhitelistDto;
 use crate::strings::{StrKey, t};
 use crate::ui::anim::{
-    AnimBank, HOVER_DOMAIN_SETTINGS, SEG_SET_EFFECTS, SEG_SET_KEEP_LOG, SEG_SET_LANG,
+    AnimBank, HOVER_DOMAIN_SETTINGS, SEG_SET_EFFECTS, SEG_SET_HASH, SEG_SET_KEEP_LOG, SEG_SET_LANG,
     SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST, TOGGLE_NOTIFY_LOST,
     TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_OPEN_DASHBOARD_ON_START,
     TOGGLE_QUIET_HOURS, TOGGLE_START_WITH_WINDOWS, TOGGLE_WFP_AUDIT, hover_id,
@@ -37,6 +37,24 @@ pub enum TrustedSubTab {
     #[default]
     Processes,
     Destinations,
+    Quarantine,
+}
+
+pub fn hash_provider_idx(p: HashProvider) -> usize {
+    match p {
+        HashProvider::Off => 0,
+        HashProvider::Defender => 1,
+        HashProvider::VirusTotal => 2,
+    }
+}
+
+/// Position of a Trusted List sub-tab in its segmented control.
+pub fn trusted_tab_index(tab: TrustedSubTab) -> usize {
+    match tab {
+        TrustedSubTab::Processes => 0,
+        TrustedSubTab::Destinations => 1,
+        TrustedSubTab::Quarantine => 2,
+    }
 }
 
 /// Which threshold slider is currently being dragged.
@@ -60,6 +78,7 @@ pub enum SettingsHit {
     RemoveTrustedProcess(usize),
     RemoveDefaultPublisher(usize),
     RemoveTrustedDestination(usize),
+    ReleaseQuarantine(usize),
     TrustedScrollbar,
     ToggleWfpAudit,
     ToggleNotifySuspicious,
@@ -71,6 +90,8 @@ pub enum SettingsHit {
     KeepLogDays(u64),
     Effects(DashboardEffects),
     OpenLogFolder,
+    HashProvider(HashProvider),
+    PasteVtKey,
     ResetLearnedState,
     Scrollbar,
 }
@@ -149,6 +170,7 @@ pub fn settings_hit_hover_id(hit: SettingsHit) -> Option<u64> {
         SettingsHit::EditRulesToml => 10,
         SettingsHit::TrustedTab(TrustedSubTab::Processes) => 11,
         SettingsHit::TrustedTab(TrustedSubTab::Destinations) => 12,
+        SettingsHit::TrustedTab(TrustedSubTab::Quarantine) => 29,
         SettingsHit::ToggleWfpAudit => 13,
         SettingsHit::ToggleNotifySuspicious => 14,
         SettingsHit::ToggleNotifyUnusual => 15,
@@ -165,9 +187,14 @@ pub fn settings_hit_hover_id(hit: SettingsHit) -> Option<u64> {
         SettingsHit::OpenLogFolder => 26,
         SettingsHit::ResetLearnedState => 27,
         SettingsHit::ToggleOpenDashboardOnStart => 28,
+        SettingsHit::HashProvider(HashProvider::Off) => 30,
+        SettingsHit::HashProvider(HashProvider::Defender) => 31,
+        SettingsHit::HashProvider(HashProvider::VirusTotal) => 32,
+        SettingsHit::PasteVtKey => 33,
         SettingsHit::RemoveTrustedProcess(i) => 100 + (i as u32),
         SettingsHit::RemoveDefaultPublisher(i) => 300 + (i as u32),
         SettingsHit::RemoveTrustedDestination(i) => 200 + (i as u32),
+        SettingsHit::ReleaseQuarantine(i) => 500 + (i as u32),
         SettingsHit::Scrollbar | SettingsHit::TrustedScrollbar => return None,
     };
     Some(hover_id(HOVER_DOMAIN_SETTINGS, code))
@@ -228,8 +255,8 @@ pub fn layout_settings_tab_animated(
     // 17+ default publishers and unlimited user entries stay reachable without pushing cards off 1440×900).
     let general_h = 206.0_f32;
     let detection_h = 192.0_f32;
-    let trusted_h = 206.0_f32;
-    let capture_h = 206.0_f32;
+    let trusted_h = 222.0_f32;
+    let capture_h = 222.0_f32;
     let notif_h = 200.0_f32;
     let data_h = 200.0_f32;
     let about_h = 114.0_f32;
@@ -383,6 +410,7 @@ pub fn layout_settings_tab_animated(
         card_rects[3],
         vp,
         input.wfp_active,
+        input.settings,
         body_hover,
         anim,
         lang,
@@ -416,7 +444,7 @@ pub fn layout_settings_tab_animated(
     );
 
     // Card 6: About
-    push_card_about(&mut shapes, card_rects[6], lang, &c);
+    push_card_about(&mut shapes, card_rects[6], input.settings.hash_provider, lang, &c);
 
     let body_scrollbar_track = if body_max_scroll > 0.5 && body_viewport_rect.h > 16.0 {
         let track = Rect::new(
@@ -822,19 +850,22 @@ fn push_card_trusted(
     );
     let pw = (approx_text_w(&p_lbl, 11.0) + 18.0).max(84.0);
     let dw = (approx_text_w(&d_lbl, 11.0) + 18.0).max(96.0);
-    let seg_outer = Rect::new(x, y, pw + dw + 6.0, 27.0);
-    let seg_active = usize::from(tab == TrustedSubTab::Destinations);
+    let q_lbl = format!("{}  {}", t(lang, StrKey::QuarantineHeading), whitelist.quarantined.len());
+    let qw = (approx_text_w(&q_lbl, 11.0) + 18.0).max(96.0);
+    let seg_outer = Rect::new(x, y, pw + dw + qw + 8.0, 27.0);
+    let seg_active = trusted_tab_index(tab);
     let seg_hits = [
         SettingsHit::TrustedTab(TrustedSubTab::Processes),
         SettingsHit::TrustedTab(TrustedSubTab::Destinations),
+        SettingsHit::TrustedTab(TrustedSubTab::Quarantine),
     ];
-    let (seg_hov, seg_ht) = seg_hover_state(seg_outer, &[pw, dw], &seg_hits, hover, anim);
+    let (seg_hov, seg_ht) = seg_hover_state(seg_outer, &[pw, dw, qw], &seg_hits, hover, anim);
     let seg_pos = anim.map_or(seg_active as f32, |a| a.segment_pos(SEG_SET_TRUSTED, seg_active));
     let seg_rects = push_segmented_control_anim(
         shapes,
         seg_outer,
-        &[p_lbl.as_str(), d_lbl.as_str()],
-        &[pw, dw],
+        &[p_lbl.as_str(), d_lbl.as_str(), q_lbl.as_str()],
+        &[pw, dw, qw],
         seg_active,
         seg_pos,
         seg_hov,
@@ -844,6 +875,7 @@ fn push_card_trusted(
     if visible_in_vp(seg_outer, vp) {
         hit_targets.push((seg_hits[0], seg_rects[0]));
         hit_targets.push((seg_hits[1], seg_rects[1]));
+        hit_targets.push((seg_hits[2], seg_rects[2]));
     }
     y += 32.0;
 
@@ -853,6 +885,7 @@ fn push_card_trusted(
     let total_rows = match tab {
         TrustedSubTab::Processes => total_proc_items,
         TrustedSubTab::Destinations => whitelist.destinations.len(),
+        TrustedSubTab::Quarantine => whitelist.quarantined.len(),
     };
     let total_h = (total_rows as f32) * row_h;
     let trusted_max_scroll = (total_h - list_h).max(0.0);
@@ -1025,6 +1058,46 @@ fn push_card_trusted(
                 }
             }
         }
+        TrustedSubTab::Quarantine => {
+            if whitelist.quarantined.is_empty() {
+                shapes.push(Shape::Text {
+                    pos: Point::new(x, y + 18.0),
+                    text: truncate_text_to_width(t(lang, StrKey::QuarantineEmpty), row_w, 11.0, FontWeight::Normal),
+                    size: 11.0,
+                    weight: FontWeight::Normal,
+                    color: c.muted,
+                    align: TextAlign::Left,
+                });
+            } else {
+                let rel_lbl = t(lang, StrKey::BtnRelease);
+                let rel_w = (approx_text_w(rel_lbl, 11.0) + 18.0).max(60.0);
+                let max_q_w = (row_w - rel_w - 12.0).max(40.0);
+                for (i, item) in whitelist.quarantined.iter().enumerate() {
+                    let ry = y + (i as f32) * row_h - scroll;
+                    if ry + row_h < list_rect.y || ry > list_rect.y + list_rect.h {
+                        continue;
+                    }
+                    let label = format!("{} · {}", display_filename(&item.path), item.since);
+                    push_card_row_label_and_divider(
+                        shapes,
+                        x,
+                        ry,
+                        row_w,
+                        row_h,
+                        &truncate_text_to_width(&label, max_q_w, 11.5, FontWeight::Normal),
+                        c,
+                    );
+                    let row_rect = Rect::new(x, ry, row_w, row_h);
+                    let btn_r = Rect::new(x + row_w - rel_w, ry + 2.5, rel_w, 23.0);
+                    let hit = SettingsHit::ReleaseQuarantine(i);
+                    let ht = settings_hover_t(anim, hit, list_hover.is_some_and(|pt| btn_r.contains(pt)));
+                    push_button_anim(shapes, btn_r, rel_lbl, false, ht, false, c);
+                    if visible_in_vp(row_rect, list_rect) && visible_in_vp(btn_r, vp) {
+                        hit_targets.push((hit, btn_r));
+                    }
+                }
+            }
+        }
     }
 
     shapes.push(Shape::PopClip);
@@ -1072,6 +1145,7 @@ fn push_card_capture(
     card: Rect,
     vp: Rect,
     wfp_active: bool,
+    settings: &SettingsConfig,
     hover: Option<Point>,
     anim: Option<&AnimBank>,
     lang: LanguageSetting,
@@ -1083,8 +1157,8 @@ fn push_card_capture(
 
     let mut y = card.y + 34.0;
     let running_lbl = t(lang, StrKey::SetStatusRunning);
-    y = push_kv_row(shapes, x, y, w, t(lang, StrKey::SetEtwKernel), running_lbl, c.green, c);
-    y = push_kv_row(shapes, x, y, w, t(lang, StrKey::SetDnsCache), running_lbl, c.green, c);
+    let sources = format!("{} + {}", t(lang, StrKey::SetEtwKernel), t(lang, StrKey::SetDnsCache));
+    y = push_kv_row(shapes, x, y, w, &sources, running_lbl, c.green, c);
 
     let row_h = 32.0;
     push_card_row_label_and_divider(
@@ -1111,16 +1185,75 @@ fn push_card_capture(
     }
     y += row_h;
 
-    y = push_kv_row(
-        shapes,
-        x,
-        y + 2.0,
-        w,
-        t(lang, StrKey::SetRestoreAudit),
-        t(lang, StrKey::SetAlwaysEnabled),
-        c.green,
-        c,
+
+    // File reputation: Off / Defender / VirusTotal (+ API key from the clipboard).
+    push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetHashProvider), c);
+    let hp_labels = [
+        t(lang, StrKey::HashOff),
+        "Defender",
+        "VirusTotal",
+    ];
+    let hp_widths = [
+        (approx_text_w(hp_labels[0], 11.0) + 16.0).max(42.0),
+        (approx_text_w(hp_labels[1], 11.0) + 16.0).max(60.0),
+        (approx_text_w(hp_labels[2], 11.0) + 16.0).max(64.0),
+    ];
+    let hp_w = hp_widths.iter().sum::<f32>() + 6.0;
+    let hp_outer = Rect::new(x + w - hp_w, y + 3.0, hp_w, 27.0);
+    let hp_active = hash_provider_idx(settings.hash_provider);
+    let hp_hits = [
+        SettingsHit::HashProvider(HashProvider::Off),
+        SettingsHit::HashProvider(HashProvider::Defender),
+        SettingsHit::HashProvider(HashProvider::VirusTotal),
+    ];
+    let (hp_hov, hp_ht) = seg_hover_state(hp_outer, &hp_widths, &hp_hits, hover, anim);
+    let hp_pos = anim.map_or(hp_active as f32, |a| a.segment_pos(SEG_SET_HASH, hp_active));
+    let hp_rects = push_segmented_control_anim(
+        shapes, hp_outer, &hp_labels, &hp_widths, hp_active, hp_pos, hp_hov, hp_ht, c,
     );
+    if visible_in_vp(hp_outer, vp) {
+        for i in 0..3 {
+            hit_targets.push((hp_hits[i], hp_rects[i]));
+        }
+    }
+    y += row_h;
+
+    if settings.hash_provider == HashProvider::VirusTotal {
+        let key_set = !settings.vt_api_key.trim().is_empty();
+        let status = if key_set { t(lang, StrKey::VtKeySet) } else { t(lang, StrKey::VtKeyMissing) };
+        push_card_row_label_and_divider(shapes, x, y, w, row_h, t(lang, StrKey::SetVtKey), c);
+        let btn_lbl = t(lang, StrKey::BtnPasteKey);
+        let btn_w = (approx_text_w(btn_lbl, 11.0) + 18.0).max(70.0);
+        let btn_r = Rect::new(x + w - btn_w, y + 4.5, btn_w, 23.0);
+        shapes.push(Shape::Text {
+            pos: Point::new(btn_r.x - 10.0, y + 20.5),
+            text: status.to_string(),
+            size: 11.0,
+            weight: FontWeight::Normal,
+            color: if key_set { c.green } else { c.amber },
+            align: TextAlign::Right,
+        });
+        let ht = settings_hover_t(anim, SettingsHit::PasteVtKey, hover.is_some_and(|pt| btn_r.contains(pt)));
+        push_button_anim(shapes, btn_r, btn_lbl, false, ht, false, c);
+        if visible_in_vp(btn_r, vp) {
+            hit_targets.push((SettingsHit::PasteVtKey, btn_r));
+        }
+        y += row_h;
+    }
+    let hash_note = match settings.hash_provider {
+        HashProvider::Off => StrKey::NoteHashOff,
+        HashProvider::Defender => StrKey::NoteHashDefender,
+        HashProvider::VirusTotal => StrKey::NoteHashVt,
+    };
+    shapes.push(Shape::Text {
+        pos: Point::new(x, y + 16.0),
+        text: truncate_text_to_width(t(lang, hash_note), w, 10.0, FontWeight::Normal),
+        size: 10.0,
+        weight: FontWeight::Normal,
+        color: c.muted,
+        align: TextAlign::Left,
+    });
+    y += 22.0;
 
     shapes.push(Shape::Text {
         pos: Point::new(x, y + 18.0),
@@ -1394,7 +1527,13 @@ fn push_card_data_perf(
     });
 }
 
-fn push_card_about(shapes: &mut Vec<Shape>, card: Rect, lang: LanguageSetting, c: &FrameColors) {
+fn push_card_about(
+    shapes: &mut Vec<Shape>,
+    card: Rect,
+    hash_provider: HashProvider,
+    lang: LanguageSetting,
+    c: &FrameColors,
+) {
     let x = card.x + 18.0;
     let w = (card.w - 36.0).max(120.0);
     push_section_header(shapes, x, card.y + 24.0, t(lang, StrKey::SettingsAbout), c);
@@ -1416,7 +1555,11 @@ fn push_card_about(shapes: &mut Vec<Shape>, card: Rect, lang: LanguageSetting, c
         y,
         w,
         t(lang, StrKey::SetDataSent),
-        t(lang, StrKey::SetDataSentVal),
+        if hash_provider == HashProvider::VirusTotal {
+            t(lang, StrKey::SetDataSentVt)
+        } else {
+            t(lang, StrKey::SetDataSentVal)
+        },
         c.green,
         c,
     );
@@ -1464,6 +1607,7 @@ mod tests {
     fn layout_settings_uses_full_width_two_column_grid_and_scrolls_when_short() {
         let settings = SettingsConfig::default();
         let whitelist = WhitelistDto {
+            quarantined: Vec::new(),
             processes: vec![
                 WhitelistedProcess {
                     path: r"C:\Apps\Discord.exe".into(),
@@ -1518,9 +1662,9 @@ mod tests {
         assert_eq!(layout.body_viewport_rect, frame.content_rect);
         let cards = layout.card_rects;
         assert!((cards[0].x - frame.content_rect.x).abs() < 0.1);
-        assert!(
-            ((cards[1].x + cards[1].w) - (frame.content_rect.x + frame.content_rect.w)).abs() < 0.5
-        );
+        // The right card may give up a few DIP to the body scrollbar when the cards overflow.
+        let right_gap = (frame.content_rect.x + frame.content_rect.w) - (cards[1].x + cards[1].w);
+        assert!((-0.5..=16.0).contains(&right_gap), "right gap {right_gap}");
         assert!((cards[0].w - cards[1].w).abs() < 0.1);
 
         // Even 14 px gutters and aligned row heights on all paired rows.

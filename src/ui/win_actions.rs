@@ -21,7 +21,7 @@ use windows::Win32::UI::Shell::{
     SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_ICONWARNING, MB_YESNO, MessageBoxW,
+    IDYES, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -55,6 +55,30 @@ pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
         let ok = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))).is_ok();
         let _ = CloseClipboard();
         ok
+    }
+}
+
+/// Read `CF_UNICODETEXT` from the clipboard (used to paste an API key without a text box).
+pub fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+    use windows::Win32::System::DataExchange::GetClipboardData;
+    unsafe {
+        OpenClipboard(Some(hwnd)).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|h| {
+            let hmem = windows::Win32::Foundation::HGLOBAL(h.0);
+            let ptr = GlobalLock(hmem).cast::<u16>();
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while len < 4096 && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            let _ = GlobalUnlock(hmem);
+            Some(s)
+        });
+        let _ = CloseClipboard();
+        text
     }
 }
 
@@ -93,6 +117,15 @@ pub fn open_in_notepad(file_path: &Path) -> bool {
         return false;
     }
     Command::new("notepad.exe").arg(file_path).spawn().is_ok()
+}
+
+/// Show a modal OK-only warning owned by `hwnd`.
+pub fn show_warning(hwnd: HWND, title: &str, message: &str) {
+    let title_h = HSTRING::from(title);
+    let msg_h = HSTRING::from(message);
+    unsafe {
+        MessageBoxW(Some(hwnd), PCWSTR(msg_h.as_ptr()), PCWSTR(title_h.as_ptr()), MB_OK | MB_ICONWARNING);
+    }
 }
 
 /// Show a modal Yes/No warning confirmation dialog owned by `hwnd`.

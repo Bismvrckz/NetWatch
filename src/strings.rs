@@ -171,6 +171,45 @@ define_strings! {
     TagSystem => ("system", "sistem"),
     TagTrusted => ("trusted", "dipercaya"),
     TagDefault => ("Default", "Bawaan"),
+    QuarantineHeading => ("Quarantine", "Karantina"),
+    SetHashProvider => ("File reputation check", "Cek reputasi file"),
+    HashOff => ("Off", "Mati"),
+    SetVtKey => ("VirusTotal API key", "API key VirusTotal"),
+    VtKeySet => ("Saved", "Tersimpan"),
+    VtKeyMissing => ("Not set", "Belum diisi"),
+    VtKeyInvalid => (
+        "The clipboard does not hold a VirusTotal API key (64 letters and digits). Copy it from your VirusTotal profile first.",
+        "Clipboard tidak berisi API key VirusTotal (64 huruf dan angka). Salin dulu dari profil VirusTotal."
+    ),
+    BtnPasteKey => ("Paste key", "Tempel key"),
+    NoteHashOff => (
+        "Optional: check flagged apps against Defender or VirusTotal.",
+        "Opsional: cek app yang ditandai ke Defender atau VirusTotal."
+    ),
+    NoteHashDefender => (
+        "Defender scans flagged apps locally. Nothing leaves this PC.",
+        "Defender memindai app yang ditandai secara lokal. Tidak ada yang keluar dari PC."
+    ),
+    NoteHashVt => (
+        "Only the SHA-256 hash of flagged apps is sent, never the file. Copy your key, then Paste.",
+        "Hanya hash SHA-256 app yang ditandai yang dikirim, bukan file-nya. Salin key, lalu Tempel."
+    ),
+    BtnRelease => ("Release", "Lepas"),
+    QuarantineEmpty => (
+        "Nothing quarantined. Right-click a connection to quarantine its app.",
+        "Belum ada yang dikarantina. Klik kanan koneksi untuk mengarantina app-nya."
+    ),
+    CtxQuarantine => ("Quarantine app…", "Karantina app…"),
+    CtxReleaseQuarantine => ("Release from quarantine", "Lepas dari karantina"),
+    QuarantineConfirmTitle => ("Quarantine this app?", "Karantina app ini?"),
+    QuarantineConfirmBody => (
+        "{0}\n\nNetWatch will block this app in Windows Firewall (both directions) and stop it if it is running. The file is not deleted or moved. You can release it any time in Settings > Trusted > Quarantine.",
+        "{0}\n\nNetWatch akan memblokir app ini di Windows Firewall (masuk dan keluar) dan menghentikannya jika sedang jalan. File tidak dihapus atau dipindah. Bisa dilepas kapan saja di Settings > Trusted > Karantina."
+    ),
+    QuarantineRefusedSystem => (
+        "Windows system files cannot be quarantined: blocking them can cut off the whole network.",
+        "File sistem Windows tidak bisa dikarantina: memblokirnya bisa memutus seluruh jaringan."
+    ),
     ChipAll => ("All", "Semua"),
     ChipSus => ("Sus", "Sus"),
     ChipUnusual => ("Unusual", "Tak biasa"),
@@ -395,9 +434,10 @@ define_strings! {
     SetVersion => ("Version", "Versi"),
     SetDataSent => ("Data sent anywhere", "Data dikirim ke luar"),
     SetDataSentVal => ("nothing — 100% local", "tidak ada — 100% lokal"),
+    SetDataSentVt => ("file hashes to VirusTotal (your choice)", "hash file ke VirusTotal (pilihanmu)"),
     NoteAbout => (
-        "100% local Windows network monitor. Never blocks connections, no telemetry.",
-        "Pemantau jaringan Windows 100% lokal. Tidak memblokir koneksi, tanpa telemetri."
+        "Local Windows network monitor. Never blocks on its own (only apps you quarantine), no telemetry.",
+        "Pemantau jaringan Windows lokal. Tidak pernah memblokir sendiri (hanya app yang kamu karantina), tanpa telemetri."
     ),
 
     // ---- Classifier Reasons ----

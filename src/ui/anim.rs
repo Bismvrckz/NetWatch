@@ -107,6 +107,7 @@ pub const SEG_SET_THEME: u32 = 6;
 pub const SEG_SET_TRUSTED: u32 = 7;
 pub const SEG_SET_KEEP_LOG: u32 = 8;
 pub const SEG_SET_EFFECTS: u32 = 9;
+pub const SEG_SET_HASH: u32 = 10;
 
 /// Stable toggle-switch animation IDs shared between Settings layout and `window.rs`.
 pub const TOGGLE_START_WITH_WINDOWS: u32 = 1;

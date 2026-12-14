@@ -14,6 +14,7 @@ pub mod logger;
 pub mod model;
 pub mod notify;
 pub mod processes;
+pub mod quarantine;
 pub mod procinfo;
 pub mod stats;
 pub mod strings;

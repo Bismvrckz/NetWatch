@@ -1346,6 +1346,10 @@ pub fn demo_whitelist() -> WhitelistDto {
             },
         ],
         disabled_default_publishers: Vec::new(),
+        quarantined: vec![netwatch::quarantine::QuarantineEntry {
+            path: r"C:\Users\user\AppData\Local\Temp\upd4te.exe".into(),
+            since: "2026-12-15 09:12".into(),
+        }],
     }
 }
 
@@ -1508,7 +1512,7 @@ impl UiDataSource for DemoDataSource {
                 }
                 self.pending_snapshot = true;
             }
-            UiToCore::Hello { .. } | UiToCore::Bye => {}
+            UiToCore::Hello { .. } | UiToCore::Bye | UiToCore::Quarantine { .. } | UiToCore::ReleaseQuarantine { .. } => {}
         }
         true
     }

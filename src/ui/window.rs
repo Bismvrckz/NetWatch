@@ -74,7 +74,7 @@ use crate::strings::{StrKey, t};
 use crate::ui::anim::{
     AnimBank, AnimKey, DUR_BEAM_CARD_MS, TAB_FADE_FROM, DUR_DETAIL_FADE_MS,
     DUR_MODAL_MS, DUR_SEGMENT_MS, DUR_TAB_FADE_MS, DUR_TAB_SLIDE_MS, DUR_TOGGLE_MS, FramePacing,
-    SEG_CONN_DIR, SEG_CONN_MODE, SEG_LOG_RANGE, SEG_PROCS_SORT, SEG_SET_EFFECTS, SEG_SET_KEEP_LOG,
+    SEG_CONN_DIR, SEG_CONN_MODE, SEG_LOG_RANGE, SEG_PROCS_SORT, SEG_SET_EFFECTS, SEG_SET_HASH, SEG_SET_KEEP_LOG,
     SEG_SET_LANG, SEG_SET_THEME, SEG_SET_TRUSTED, TOGGLE_FLAG_NEW_DEST, TOGGLE_NOTIFY_LOST,
     TOGGLE_NOTIFY_SUS, TOGGLE_NOTIFY_UNUSUAL, TOGGLE_OPEN_DASHBOARD_ON_START, TOGGLE_QUIET_HOURS,
     TOGGLE_START_WITH_WINDOWS, TOGGLE_WFP_AUDIT, choose_frame_pacing, vblank_divisor,
@@ -117,7 +117,7 @@ use crate::ui::tabs::processes::{
     hit_test_processes, layout_processes_tab, layout_processes_tab_animated, procs_hit_hover_id,
 };
 use crate::ui::tabs::settings::{
-    SettingsHit, SettingsLayout, SettingsLayoutInput, SettingsTabState, SliderKind, TrustedSubTab,
+    SettingsHit, SettingsLayout, SettingsLayoutInput, SettingsTabState, SliderKind, trusted_tab_index, hash_provider_idx,
     hit_test_settings, layout_settings_tab_animated, settings_hit_hover_id, slider_value_from_x,
 };
 use crate::ui::theme::{self, Palette, ThemeMode};
@@ -131,6 +131,7 @@ const IPC_POLL_MS: u32 = 100;
 const IDC_SEARCH_EDIT: i32 = 210;
 const IDM_CTX_TRUST_PROC: usize = 3001;
 const IDM_CTX_TRUST_DEST: usize = 3002;
+const IDM_CTX_QUARANTINE: usize = 3003;
 
 /// Default window size in DIP matching the 1440×900 dashboard mockup.
 const DEFAULT_WIDTH_DIP: i32 = 1440;
@@ -1289,11 +1290,15 @@ unsafe extern "system" fn wnd_proc(
                     .as_ref()
                     .and_then(|cl| hit_test_connections(cl, pt))
                 {
-                    if let Some(conn) = state.filtered_connection(row_idx) {
+                    if let Some(conn) = state.filtered_connection(row_idx).cloned() {
                         state.selected_conn_key = Some(conn.key.clone());
                         state.conn_detail_scroll = 0.0;
                         request_repaint(hwnd);
-                        unsafe { show_row_context_menu(hwnd, state.settings.language) };
+                        let quarantined = conn.process_path.as_deref().is_some_and(|p| {
+                            state.whitelist.quarantined.iter().any(|q| q.path.eq_ignore_ascii_case(p))
+                        });
+                        let can_quarantine = conn.process_path.is_some();
+                        unsafe { show_row_context_menu(hwnd, state.settings.language, can_quarantine, quarantined) };
                     }
                 }
             }
@@ -1406,6 +1411,11 @@ unsafe extern "system" fn wnd_proc(
                         (host, port)
                     }) {
                         send_command(hwnd, state, UiToCore::TrustDestination { host, port });
+                    }
+                }
+                IDM_CTX_QUARANTINE => {
+                    if let Some(path) = state.selected_connection().and_then(|(_, c)| c.process_path.clone()) {
+                        quarantine_or_release(hwnd, state, path);
                     }
                 }
                 _ => {}
@@ -2803,8 +2813,8 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
         }
         SettingsHit::TrustedTab(tab) => {
             if state.settings_state.trusted_tab != tab {
-                let old = usize::from(state.settings_state.trusted_tab == TrustedSubTab::Destinations);
-                let new = usize::from(tab == TrustedSubTab::Destinations);
+                let old = trusted_tab_index(state.settings_state.trusted_tab);
+                let new = trusted_tab_index(tab);
                 state.settings_state.trusted_tab = tab;
                 state.settings_state.trusted_scroll = 0.0;
                 trigger_segment_anim(hwnd, state, SEG_SET_TRUSTED, old, new);
@@ -2833,6 +2843,11 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
                         publisher_id: pub_entry.id.to_string(),
                     },
                 );
+            }
+        }
+        SettingsHit::ReleaseQuarantine(idx) => {
+            if let Some(entry) = state.whitelist.quarantined.get(idx).cloned() {
+                send_command(hwnd, state, UiToCore::ReleaseQuarantine { path: entry.path });
             }
         }
         SettingsHit::RemoveTrustedDestination(idx) => {
@@ -2916,6 +2931,27 @@ fn handle_settings_click(hwnd: HWND, state: &mut WindowState, hit: SettingsHit, 
                 push_settings_to_core(hwnd, state);
                 request_repaint(hwnd);
             }
+        }
+        SettingsHit::HashProvider(p) => {
+            if state.settings.hash_provider != p {
+                let old = hash_provider_idx(state.settings.hash_provider);
+                state.settings.hash_provider = p;
+                trigger_segment_anim(hwnd, state, SEG_SET_HASH, old, hash_provider_idx(p));
+                push_settings_to_core(hwnd, state);
+                request_repaint(hwnd);
+            }
+        }
+        SettingsHit::PasteVtKey => {
+            // VirusTotal keys are 64 hex chars; refuse anything else so a stray clipboard never gets saved.
+            let key = win_actions::read_clipboard_text(hwnd).unwrap_or_default().trim().to_string();
+            if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                state.settings.vt_api_key = key;
+                push_settings_to_core(hwnd, state);
+            } else {
+                let lang = state.settings.language;
+                win_actions::show_warning(hwnd, t(lang, StrKey::SetVtKey), t(lang, StrKey::VtKeyInvalid));
+            }
+            request_repaint(hwnd);
         }
         SettingsHit::OpenLogFolder => {
             let dir = netwatch_data_dir().join("logs");
@@ -3662,7 +3698,25 @@ fn rebuild_filtered_connections(state: &mut WindowState) {
     state.conn_table_scroll = state.conn_table_scroll.clamp(0.0, max_h);
 }
 
-unsafe fn show_row_context_menu(hwnd: HWND, lang: LanguageSetting) {
+/// Toggle quarantine for one exe. Quarantining always asks first; releasing does not (it only
+/// gives the app its network back).
+fn quarantine_or_release(hwnd: HWND, state: &mut WindowState, path: String) {
+    let lang = state.settings.language;
+    if state.whitelist.quarantined.iter().any(|q| q.path.eq_ignore_ascii_case(&path)) {
+        send_command(hwnd, state, UiToCore::ReleaseQuarantine { path });
+        return;
+    }
+    if crate::quarantine::validate(&path, std::env::current_exe().ok().as_deref()).is_err() {
+        win_actions::show_warning(hwnd, t(lang, StrKey::QuarantineConfirmTitle), t(lang, StrKey::QuarantineRefusedSystem));
+        return;
+    }
+    let body = crate::strings::tf1(lang, StrKey::QuarantineConfirmBody, &path);
+    if win_actions::confirm_warning(hwnd, t(lang, StrKey::QuarantineConfirmTitle), &body) {
+        send_command(hwnd, state, UiToCore::Quarantine { path });
+    }
+}
+
+unsafe fn show_row_context_menu(hwnd: HWND, lang: LanguageSetting, can_quarantine: bool, quarantined: bool) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
@@ -3681,6 +3735,14 @@ unsafe fn show_row_context_menu(hwnd: HWND, lang: LanguageSetting) {
             IDM_CTX_TRUST_DEST,
             PCWSTR(trust_dest.as_ptr()),
         );
+        if can_quarantine {
+            let q_label = HSTRING::from(t(
+                lang,
+                if quarantined { StrKey::CtxReleaseQuarantine } else { StrKey::CtxQuarantine },
+            ));
+            let _ = AppendMenuW(menu, windows::Win32::UI::WindowsAndMessaging::MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, IDM_CTX_QUARANTINE, PCWSTR(q_label.as_ptr()));
+        }
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -3887,6 +3949,7 @@ mod tests {
         };
         let settings = SettingsConfig::default();
         let whitelist = WhitelistDto {
+            quarantined: Vec::new(),
             processes: vec![WhitelistedProcess {
                 path: r"C:\Apps\Discord.exe".into(),
                 signer: "Discord Inc.".into(),

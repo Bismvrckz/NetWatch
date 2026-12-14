@@ -276,7 +276,7 @@ impl ProcCache {
     }
 }
 
-fn query_process_image_path(pid: u32) -> Option<String> {
+pub(crate) fn query_process_image_path(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = vec![0u16; 1024];

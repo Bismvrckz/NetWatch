@@ -392,6 +392,9 @@ pub struct WhitelistDto {
     pub destinations: Vec<WhitelistedDestination>,
     #[serde(default)]
     pub disabled_default_publishers: Vec<String>,
+    /// Apps the user quarantined (firewall-blocked), newest last.
+    #[serde(default)]
+    pub quarantined: Vec<crate::quarantine::QuarantineEntry>,
 }
 
 /// Pesan yang dikirim dari proses **core** ke proses **UI**.
@@ -435,6 +438,10 @@ pub enum UiToCore {
     RemoveTrustDestination { host: String, port: Option<u16> },
     /// Hapus/nonaktifkan satu default trusted publisher bawaan (persisted di `whitelist.toml`).
     RemoveDefaultPublisher { publisher_id: String },
+    /// User asked to quarantine one exe (firewall block both ways + stop it). Validated in core.
+    Quarantine { path: String },
+    /// Remove a quarantine: delete its firewall rules.
+    ReleaseQuarantine { path: String },
     /// Jeda atau lanjutkan pencatatan event baru di aggregator.
     Pause(bool),
     /// Bersihkan daftar koneksi di tampilan/memori core.
@@ -699,6 +706,7 @@ mod tests {
             },
             CoreToUi::SettingsChanged(settings),
             CoreToUi::WhitelistChanged(WhitelistDto {
+            quarantined: Vec::new(),
                 processes: vec![WhitelistedProcess {
                     path: r"C:\Apps\discord.exe".to_string(),
                     signer: "Discord Inc.".to_string(),

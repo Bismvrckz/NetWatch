@@ -58,6 +58,7 @@ pub struct SharedState {
     pub trusted_processes: Vec<WhitelistedProcess>,
     pub trusted_destinations: Vec<WhitelistedDestination>,
     pub disabled_default_publishers: Vec<String>,
+    pub quarantined: Vec<crate::quarantine::QuarantineEntry>,
     /// Naik setiap kali `whitelist.toml` diubah agar thread IPC otomatis mengirim `WhitelistChanged` ke UI.
     pub whitelist_version: u64,
 }
@@ -84,6 +85,8 @@ pub struct Aggregator {
     events_per_sec: u64,
     last_prune: Instant,
     last_state_save: Instant,
+    quarantined: Vec<crate::quarantine::QuarantineEntry>,
+    quarantine_path: PathBuf,
     hash_worker: Option<crate::hashcheck::HashWorker>,
     hash_provider: crate::config::HashProvider,
     vt_api_key: String,
@@ -97,6 +100,7 @@ impl Aggregator {
         whitelist_path: PathBuf,
         paused: Arc<AtomicBool>,
     ) -> Self {
+        let quarantine_path = whitelist_path.with_file_name("quarantine.json");
         Self {
             map: HashMap::new(),
             listening_ports: HashSet::new(),
@@ -119,6 +123,8 @@ impl Aggregator {
             events_per_sec: 0,
             last_prune: Instant::now(),
             last_state_save: Instant::now(),
+            quarantined: crate::quarantine::load(&quarantine_path),
+            quarantine_path,
             hash_worker: None,
             hash_provider: crate::config::HashProvider::Off,
             vt_api_key: String::new(),
@@ -223,6 +229,8 @@ impl Aggregator {
                     | ConnEvent::RemoveTrustProcess { .. }
                     | ConnEvent::RemoveTrustDestination { .. }
                     | ConnEvent::RemoveDefaultPublisher { .. }
+                    | ConnEvent::Quarantine { .. }
+                    | ConnEvent::ReleaseQuarantine { .. }
                     | ConnEvent::ResetLearnedState
                     | ConnEvent::Clear
                     | ConnEvent::ApplySettings(_)
@@ -439,6 +447,39 @@ impl Aggregator {
                     blocked,
                     at,
                 );
+            }
+            ConnEvent::Quarantine { path } => {
+                let own = std::env::current_exe().ok();
+                let result = crate::quarantine::validate(&path, own.as_deref())
+                    .and_then(|()| crate::quarantine::apply(&path));
+                match result {
+                    Ok(stopped) => {
+                        if !self.quarantined.iter().any(|q| q.path.eq_ignore_ascii_case(&path)) {
+                            self.quarantined.push(crate::quarantine::QuarantineEntry {
+                                path: path.clone(),
+                                since: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                            });
+                            let _ = crate::quarantine::save(&self.quarantine_path, &self.quarantined);
+                        }
+                        self.logger.log_trust_change("quarantine", &format!("{path} (stopped {stopped})"));
+                    }
+                    Err(err) => self.logger.log_capture("quarantine_failed", &format!("{path}: {err:#}")),
+                }
+                self.whitelist_version = self.whitelist_version.wrapping_add(1);
+            }
+            ConnEvent::ReleaseQuarantine { path } => {
+                // Only paths NetWatch itself quarantined can be released from here.
+                if self.quarantined.iter().any(|q| q.path.eq_ignore_ascii_case(&path)) {
+                    match crate::quarantine::release(&path) {
+                        Ok(()) => {
+                            self.quarantined.retain(|q| !q.path.eq_ignore_ascii_case(&path));
+                            let _ = crate::quarantine::save(&self.quarantine_path, &self.quarantined);
+                            self.logger.log_trust_change("release_quarantine", &path);
+                        }
+                        Err(err) => self.logger.log_capture("release_failed", &format!("{path}: {err:#}")),
+                    }
+                    self.whitelist_version = self.whitelist_version.wrapping_add(1);
+                }
             }
             ConnEvent::TrustProcess { path, signer } => {
                 if !self
@@ -805,6 +846,7 @@ impl Aggregator {
                 guard.trusted_destinations = self.classifier.whitelist.destinations.clone();
                 guard.disabled_default_publishers =
                     self.classifier.whitelist.disabled_default_publishers.clone();
+                guard.quarantined = self.quarantined.clone();
                 guard.whitelist_version = self.whitelist_version;
             }
             if !self.pending_alerts.is_empty() {

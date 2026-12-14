@@ -180,6 +180,13 @@ pub enum ConnEvent {
     RemoveDefaultPublisher {
         publisher_id: String,
     },
+    /// User-initiated quarantine of one exe (see `quarantine.rs`).
+    Quarantine {
+        path: String,
+    },
+    ReleaseQuarantine {
+        path: String,
+    },
     /// Bersihkan state pembelajaran (`seen_processes`, `seen_destinations`, `beacon_history`).
     ResetLearnedState,
     /// Bersihkan daftar koneksi yang tersimpan di memori aggregator.
