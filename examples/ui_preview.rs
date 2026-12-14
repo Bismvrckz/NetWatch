@@ -43,6 +43,8 @@ use netwatch::ui::window::{
 
 const PREVIEW_W: u32 = 1440;
 const PREVIEW_H: u32 = 900;
+const WIDE_PREVIEW_W: u32 = 2000;
+const WIDE_PREVIEW_H: u32 = 1000;
 
 /// Deterministic Park-Miller LCG matching `design/mockup/index.html`.
 struct MockRng(u64);
@@ -1524,9 +1526,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             hover: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
-            conn_filtered_count: counts[0],
+            conn_filtered_indices: None,
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
             log_state: &log_state,
@@ -1594,9 +1597,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             hover: Some(hover_pt),
             conn_filter: &conn_filter,
             conn_counts: counts,
-            conn_filtered_count: counts[0],
+            conn_filtered_indices: None,
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
             log_state: &log_state,
@@ -1636,9 +1640,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             hover: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
-            conn_filtered_count: counts[0],
+            conn_filtered_indices: None,
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
             log_state: &log_state,
@@ -1659,6 +1664,45 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("connections.png"),
     )?;
 
+    // 3b. Connections tab at 2000×1000 (wide monitor verification: table fills full panel)
+    let conn_wide_scene = build_dashboard_scene(
+        &DashboardSceneInput {
+            snapshot: &snap,
+            flow: &flow,
+            beams: &beams,
+            events: &events,
+            active_tab: Tab::Connections,
+            dark_theme: true,
+            effects: EffectsMode::Full,
+            paused: false,
+            disconnected: false,
+            hover: None,
+            conn_filter: &conn_filter,
+            conn_counts: counts,
+            conn_filtered_indices: None,
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
+            conn_detail_scroll: 0.0,
+            procs_state: &procs_state,
+            log_state: &log_state,
+            log_retention_days: 30,
+            today: demo_today,
+            settings: &demo_settings,
+            whitelist: &demo_wl,
+            settings_state: &settings_state,
+            draw_offscreen_table: true,
+        },
+        (WIDE_PREVIEW_W as f32, WIDE_PREVIEW_H as f32),
+    );
+    assert!(all_shapes_finite(&conn_wide_scene.shapes));
+    renderer.render_to_png(
+        &conn_wide_scene.shapes,
+        (WIDE_PREVIEW_W, WIDE_PREVIEW_H),
+        96.0,
+        &out_dir.join("connections-wide.png"),
+    )?;
+
     // 4. Processes tab ("Coming soon" frosted glass panel)
     let proc_scene = build_dashboard_scene(
         &DashboardSceneInput {
@@ -1674,9 +1718,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             hover: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
-            conn_filtered_count: counts[0],
+            conn_filtered_indices: None,
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
             log_state: &log_state,
@@ -1712,9 +1757,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             hover: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
-            conn_filtered_count: counts[0],
+            conn_filtered_indices: None,
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
             log_state: &log_state,
@@ -1750,9 +1796,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             hover: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
-            conn_filtered_count: counts[0],
+            conn_filtered_indices: None,
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
             log_state: &log_state,
@@ -1788,9 +1835,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             hover: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
-            conn_filtered_count: counts[0],
+            conn_filtered_indices: None,
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
             log_state: &log_state,
@@ -1827,9 +1875,10 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             hover: None,
             conn_filter: &conn_filter,
             conn_counts: counts,
-            conn_filtered_count: counts[0],
+            conn_filtered_indices: None,
             selected_conn: snap.connections.first(),
             selected_conn_row_idx: Some(0),
+            conn_table_scroll: 0.0,
             conn_detail_scroll: 0.0,
             procs_state: &procs_state,
             log_state: &log_state,
@@ -1852,24 +1901,28 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     )?;
 
     println!(
-        "Generated 8 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H}) in {}:",
+        "Generated 9 UI preview PNGs ({PREVIEW_W}x{PREVIEW_H} + {WIDE_PREVIEW_W}x{WIDE_PREVIEW_H}) in {}:",
         out_dir.display()
     );
-    println!("  overview.png        ({} shapes)", ov_scene.shapes.len());
+    println!("  overview.png         ({} shapes)", ov_scene.shapes.len());
     println!(
-        "  overview-hover.png  ({} shapes)",
+        "  overview-hover.png   ({} shapes)",
         ov_hover_scene.shapes.len()
     );
-    println!("  connections.png     ({} shapes)", conn_scene.shapes.len());
-    println!("  processes.png       ({} shapes)", proc_scene.shapes.len());
-    println!("  log.png             ({} shapes)", log_scene.shapes.len());
+    println!("  connections.png      ({} shapes)", conn_scene.shapes.len());
     println!(
-        "  settings.png        ({} shapes)",
+        "  connections-wide.png ({} shapes)",
+        conn_wide_scene.shapes.len()
+    );
+    println!("  processes.png        ({} shapes)", proc_scene.shapes.len());
+    println!("  log.png              ({} shapes)", log_scene.shapes.len());
+    println!(
+        "  settings.png         ({} shapes)",
         settings_scene.shapes.len()
     );
-    println!("  overview-light.png  ({} shapes)", light_scene.shapes.len());
+    println!("  overview-light.png   ({} shapes)", light_scene.shapes.len());
     println!(
-        "  overview-simple.png ({} shapes)",
+        "  overview-simple.png  ({} shapes)",
         simple_scene.shapes.len()
     );
     Ok(())
@@ -1897,22 +1950,23 @@ mod tests {
         let tmp = std::env::temp_dir().join("netwatch_ui_preview_test");
         let _ = fs::remove_dir_all(&tmp);
         generate_preview_pngs(&tmp).expect("generate_preview_pngs");
-        for name in [
-            "overview.png",
-            "overview-hover.png",
-            "connections.png",
-            "processes.png",
-            "log.png",
-            "settings.png",
-            "overview-light.png",
-            "overview-simple.png",
+        for (name, expected_size) in [
+            ("overview.png", (PREVIEW_W, PREVIEW_H)),
+            ("overview-hover.png", (PREVIEW_W, PREVIEW_H)),
+            ("connections.png", (PREVIEW_W, PREVIEW_H)),
+            ("connections-wide.png", (WIDE_PREVIEW_W, WIDE_PREVIEW_H)),
+            ("processes.png", (PREVIEW_W, PREVIEW_H)),
+            ("log.png", (PREVIEW_W, PREVIEW_H)),
+            ("settings.png", (PREVIEW_W, PREVIEW_H)),
+            ("overview-light.png", (PREVIEW_W, PREVIEW_H)),
+            ("overview-simple.png", (PREVIEW_W, PREVIEW_H)),
         ] {
             let bytes = fs::read(tmp.join(name)).expect("PNG should exist");
             assert!(bytes.len() > 500, "{name} unexpectedly small");
             assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{name} invalid PNG header");
             let png_w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
             let png_h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-            assert_eq!((png_w, png_h), (PREVIEW_W, PREVIEW_H));
+            assert_eq!((png_w, png_h), expected_size);
         }
         let _ = fs::remove_dir_all(&tmp);
     }

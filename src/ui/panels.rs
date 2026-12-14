@@ -4,5 +4,5 @@ pub use crate::ui::tabs::connections::{
     ConnectionsFilterState, ConnectionsHit, ConnectionsLayout, ConnectionsLayoutInput,
     DirectionFilter, VerdictFilter, count_verdicts, filter_connection_indices,
     format_connection_details, hit_test_connections, layout_connections_tab,
-    push_connections_table_preview,
+    shorten_path_to_width, solve_connection_column_widths,
 };
