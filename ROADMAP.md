@@ -945,3 +945,9 @@ Seluruh paket **U3 (U3a & U3b)** selesai dikerjakan di branch **`gemini/U3`** (d
 ### Pertanyaan Terbuka untuk Pemilik
 1. **Implementasi registrasi "Start with Windows" berikutnya:** apakah nanti pemilik ingin memakai **Task Scheduler** (*At log on*, *Run with highest privileges*, argumen `--autostart`) agar bisa langsung aktif elevated tanpa prompt UAC saat login?
 2. **Perilaku dialog WFP saat `--autostart`:** saat ini jika WFP audit belum aktif dan core baru mulai, `core_app.rs` menampilkan `MessageBoxW` izin WFP. Apakah saat `--autostart` nanti dialog WFP itu sebaiknya dilewati (tidak muncul popup saat baru login Windows)?
+
+## Keputusan pemilik (14 Des, setelah U3)
+1. **Toast lebih bagus** → pakai toast Windows native (WinRT ToastNotification): ikon app, judul, warna/label verdict, tombol Open/Trust, masuk Action Center. → U4a.
+2. **Toast nyepam** → whitelist default untuk app umum (Claude, agy/Antigravity, VS Code, Chrome, Free Download Manager, Discord, Steam, dll.), dicocokkan dari **publisher + signature valid**, bukan nama exe. LOLBins (powershell, cmd, rundll32, mshta, certutil, wscript, cscript, regsvr32, bitsadmin, dll.) tetap dicek walau ditandatangani Microsoft. → U4b.
+3. **Cek hash VirusTotal** → dicatat saja, jangan dikerjakan dulu. Arah yang dipilih: opt-in (mati default), API key milik user, hanya hash yang dikirim (bukan file), hasil di-cache; hash jahat = langsung Suspicious, hash bersih = skor turun, belum dikenal = aturan biasa tetap jalan. Mengubah janji "100% local" jadi "100% local kecuali kamu nyalakan cek VirusTotal".
+4. Pemilik masih punya catatan bug/ketidaksrekan lain, menyusul.
