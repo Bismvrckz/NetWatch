@@ -57,7 +57,7 @@ Referensi bentuk data: fungsi JS di `design/mockup/index.html` (cari `alerts`, `
 | B5 | G | **Log kejadian (untuk tab Log).** Tulis entry JSONL bertipe `alert`, `new_destination`, `trust_change`, `capture` (mulai/berhenti, events lost, WFP on/off). Tambah pembaca: `read_log(days, types, query) -> Vec<LogEntry>`. Retensi N hari (hapus file lama). | `logger.rs` | ☑ Test: tulis 3 tipe → baca dengan filter tipe & teks → hasil benar; file > N hari terhapus. |
 | B6 | G | **Agregasi per proses (untuk tab Processes).** Fungsi yang mengelompokkan koneksi per program: jumlah koneksi, total byte, verdict terburuk, daftar tujuan, port yang listen (dari snapshot IP Helper) + apakah terbuka ke semua interface. | modul baru `src/processes.rs` | ☑ Test: 3 koneksi 2 proses → kelompok & verdict terburuk benar; listen `0.0.0.0` → `all_interfaces = true`. |
 | B7 | G | **Settings tersimpan.** `settings.toml` di data dir: language, theme, threshold sus/unusual, flag new destination, notifikasi (sus/unusual/lost, quiet hours), retensi log, dashboard effects (Auto/Full/Simple), start with Windows (default off). Load + save + default. Pindahkan `theme.txt` ke sini. | `config.rs` (+ baca di `main.rs`) | ☑ Test: file tidak ada → default; save lalu load → sama; field tak dikenal diabaikan. |
-| B8 | G ◐ | **Teks UI bahasa Inggris + tabel terjemahan.** Modul `strings.rs`: `fn t(key) -> &'static str` dengan tabel EN dan ID. Ganti semua teks Indonesia di `src/ui/*` dan alasan di `classify.rs`. | `src/strings.rs`, `src/ui/*`, `classify.rs` | Tidak ada teks UI Indonesia hard-coded (grep); test: semua key punya EN dan ID. **Kerjakan setelah R4** (UI sedang dirombak). |
+| B8 | G ☑ | **Teks UI bahasa Inggris + tabel terjemahan.** Modul `strings.rs`: `fn t(lang, key) -> &'static str` dengan tabel EN dan ID. Ganti semua teks Indonesia di `src/ui/*`, `tray_host.rs`, dialog core, dan alasan di `classify.rs`. | `src/strings.rs`, `src/ui/*`, `classify.rs`, `tray_host.rs`, `core_app.rs` | ☑ Tidak ada teks UI Indonesia hard-coded (unit test scan `src/ui`, `tray_host.rs`, `core_app.rs`, `classify.rs`); semua key punya EN & ID; switch bahasa live di UI & tray. |
 | B9 | G | **Trait capture.** `trait CaptureSource { fn start(..); fn stats(..); }` dibungkus untuk ETW, snapshot, WFP. `main.rs` cuma bicara lewat trait. Perilaku tidak berubah. | `capture/*`, `main.rs` | Build lulus; acceptance test A3 tetap lulus. Kerjakan setelah B1–B7 merge (banyak sentuh file yang sama). |
 | B10 | U ⛔ | **GeoIP: putuskan.** Tambah database GeoIP offline (~5–60 MB) untuk kode negara, atau buang kode negara dari label. | — | Keputusan tertulis di sini. |
 
@@ -126,7 +126,7 @@ Teknologi gambar: `ID2D1Factory` + `ID2D1HwndRenderTarget` di-cast ke `ID2D1Devi
 
 | ID | Siapa | Task | Butuh |
 |---|---|---|---|
-| P1 | G | Notifikasi toast Windows untuk Sus / events lost, hormati quiet hours (logika jadwal + test). | B7 |
+| P1 | G ◐ | Notifikasi toast Windows untuk Sus / Unusual / events lost, hormati quiet hours & rate limit (logika jadwal murni + test), klik toast buka tab Connections + pilih koneksi. | B7 |
 | P2 | C | Uji performa: RAM/CPU idle di tray, jendela terbuka (proses UI terpisah), RAM core setelah UI dibuka-tutup, 1000 koneksi/menit. Target: tray ≤ 20 MB, CPU idle < 1%. | V1–V5 |
 | P3 | U | Jalankan ulang acceptance test + uji pemakaian sehari-hari. | P2 |
 | P4 | G | README akhir (bahasa Inggris) + screenshot + batasan jujur (bagian 4.7 README). | P3 |
@@ -613,3 +613,56 @@ Dua catatan pemilik dari uji pertama (**poin 2: tabel Connections** dan **poin 3
 1. **Urutan kolom `PATH`:** saat ini `PATH` diletakkan sebelum `REASON` (menjaga kolom `Time`–`Sent / Recv` sama persis dengan urutan mockup). Apakah posisi ini sudah pas, atau lebih nyaman jika `PATH` langsung di sebelah kanan `PROCESS (PID)`?
 2. **Kartu `About` di Settings:** saat ini menempati kolom kiri baris terakhir (lebar 50% sama dengan kartu lain) agar pasangan key-value tidak terlalu renggang. Apakah mau dibiarkan seperti ini atau direntangkan lebar penuh?
 3. **Build ulang exe produksi:** jangan lupa keluar dari `netwatch.exe` yang sedang aktif di tray (PID 8708) sebelum menjalankan `cargo build --release` setelah merge `gemini/polish`.
+
+---
+
+## Laporan Gemini (B8, P1)
+
+Dua task (**B8: terjemahan EN/ID + alasan terstruktur** dan **P1: notifikasi toast dengan quiet hours & rate limit**) selesai dikerjakan di branch **`gemini/B8P1`** (dibuat dari `devel`, belum di-push; `main` dan riwayat lama tidak disentuh). Seluruh build release, build examples, dan unit test lulus dengan **0 warning**.
+
+### Status & Commit per Task
+
+| Task | Status | Commit | Ringkasan |
+|---|---|---|---|
+| **B8** | ☑ | `12394ec` | **Tabel terjemahan EN/ID & teks UI bahasa Inggris:** modul baru `src/strings.rs` (`StrKey`, `t(lang, key)`, `tf1/tf2/tf3`, serta `Reason { key: ReasonKey, args }`). Mengganti semua teks UI hard-coded di `src/ui/*`, menu/tooltip/notifikasi tray (`src/tray_host.rs`, `src/ui/tray.rs`), dialog WFP audit (`src/core_app.rs`), dialog `"NetWatch core is not running"` (`src/ui/app.rs`), serta alasan classifier (`src/classify.rs`, `src/aggregator.rs`). Log JSONL tetap menulis bahasa Inggris (`Reason::to_english()`). Default bahasa Inggris; ganti bahasa di *Settings → General* langsung mengubah UI dan tray tanpa restart. Protokol IPC naik ke v8. |
+| **P1** | ◐ | `c7f6a1d` | **Notifikasi toast dengan quiet hours & rate limit:** modul murni baru `src/notify.rs` memakai mekanisme balloon tray yang sudah ada (`Shell_NotifyIconW` / `NIF_INFO`, tanpa crate baru). Mendukung toast untuk **Suspicious**, **Unusual**, dan **events lost** sesuai toggle di *Settings → Notifications*, menghormati **quiet hours** (termasuk rentang lewat tengah malam seperti `23:00 → 07:00`, jam mulai = jam selesai dianggap tidak aktif, dan toggle on/off), serta **rate limit**: maks 1 toast per `(proses, tujuan)` per 10 menit dan maks 5 toast per menit total lalu 1 ringkasan `"N more alerts"` (terjemahan EN/ID). **Klik toast** (`NIN_BALLOONUSERCLICK`) membuka/memfokuskan UI langsung pada tab **Connections** dengan koneksi pemicu toast terpilih (protokol IPC naik ke v9: `CoreToUi::FocusConnection`). Perubahan pengaturan di Settings langsung berlaku tanpa restart. *(Status `◐` menunggu uji manual sebagai Administrator.)* |
+
+### File Baru & Berubah
+- **Baru:**
+  - `src/strings.rs` — tabel terjemahan EN/ID terpusat, tipe `Reason` / `ReasonKey`, dan 3 unit test (cakupan EN/ID semua key, format semua `ReasonKey`, dan pengecekan otomatis tidak ada kata UI Indonesia tertinggal di `src/ui/*`, `src/tray_host.rs`, `src/core_app.rs`, `src/classify.rs`).
+  - `src/notify.rs` — logika jadwal notifikasi murni (`is_quiet_range`, `is_quiet_time`, `NotificationScheduler`, `NotifyKind`, `ToastAction`, `format_toast`) + 5 unit test.
+- **Berubah:**
+  - Backend & IPC: `src/lib.rs`, `src/config.rs`, `src/model.rs`, `src/classify.rs`, `src/aggregator.rs`, `src/logger.rs`, `src/ipc/protocol.rs` (v9), `src/ipc/pipe.rs`, `src/core_app.rs`, `src/core_ipc.rs`, `src/tray_host.rs`.
+  - UI & Preview: `src/ui/app.rs`, `src/ui/theme.rs`, `src/ui/tray.rs`, `src/ui/data_source.rs`, `src/ui/window.rs`, `src/ui/overview.rs`, `src/ui/layout/{beams,events,flow,frame,proc_traffic}.rs`, `src/ui/tabs/{mod,connections,processes,log,settings}.rs`, `examples/ui_preview.rs`.
+  - Preview PNG (dirender ulang): `design/ui-preview/*.png` (9 file).
+
+### Verifikasi Build, Test, PNG & `dumpbin`
+- `cargo test`: **89/89 lulus** (0 gagal, 0 warning), termasuk 8 test baru:
+  - **B8:** `strings::tests::every_key_has_non_empty_en_and_id`, `strings::tests::every_reason_key_formats_in_both_languages`, `strings::tests::ui_and_core_sources_have_no_leftover_indonesian_ui_words`.
+  - **P1:** `notify::tests::quiet_hours_midnight_crossing_edges` (`22:59`/`23:00`/`00:00`/`06:59`/`07:00`), `notify::tests::quiet_hours_daytime_same_start_end_and_disabled_toggle`, `notify::tests::per_target_cooldown_limits_same_process_and_destination_to_10_minutes`, `notify::tests::burst_caps_at_five_per_minute_then_one_summary_and_recovers_after_window`, `notify::tests::category_toggles_quiet_hours_and_live_settings_changes_apply_immediately`.
+- `cargo test --examples`: **5/5 lulus** (0 warning).
+- `cargo build --release` & `cargo build --release --examples`: **lulus, 0 warning**.
+- **Preview PNG (`design/ui-preview/*.png`):** semua 9 file dirender ulang dengan `examples/ui_preview.rs` dan dicek visual. Alasan bahasa Inggris (`Unsigned in risky folder`, `Suspicious port (4444)`, `Raw IP, no DNS (background)`, `Windows normal`, `Normal application`) pas di kolom **Reason** dan di panel detail *Why flagged* tanpa terpotong janggal.
+- **`dumpbin /dependents` & `dumpbin /headers` pada `target\release\netwatch.exe`:**
+  - **Normal imports:** hanya DLL OS & capture standar — **tidak ada** `d2d1.dll`, `dwrite.dll`, `windowscodecs.dll`, `d3d11.dll`, maupun `dxgi.dll`.
+  - **Delay load imports:** hanya **`d2d1.dll`** dan **`dwrite.dll`**.
+  - **Resource Directory:** `24F000 [37F68]` (`.rsrc` = `0x38000`, ikon tray + ikon aplikasi + manifest tetap tertanam utuh; `build.rs` tidak disentuh).
+
+### Checklist Uji Manual untuk Pemilik (jalankan sebagai Administrator)
+1. **Bahasa default & switch live (B8):**
+   - Jalankan `target\release\netwatch.exe` (UAC admin). Jika dialog WFP audit muncul, pastikan teksnya bahasa Inggris (atau sesuai `language` di `settings.toml`).
+   - Cek tooltip ikon tray (*NetWatch — Safe*) dan klik kanan menu tray (*Open NetWatch*, *Pause Monitoring*, *Open Log Folder*, *Enable/Disable WFP Audit*, *Exit*) sudah bahasa Inggris.
+   - Buka UI → cek semua tab (Overview, Connections kolom **Reason**, Processes, Log, Settings) berbahasa Inggris.
+   - Buka *Settings → General* → ganti **Language** ke **Bahasa Indonesia** → pastikan seluruh tab UI, kolom Reason, menu klik kanan baris, dan menu/tooltip tray langsung berubah ke Bahasa Indonesia tanpa restart; lalu kembalikan ke **English**.
+   - Buka file log JSONL hari ini di `%ProgramData%\NetWatch\logs\` → pastikan field `reasons` tetap bahasa Inggris.
+2. **Notifikasi toast, quiet hours & klik toast (P1):**
+   - Pastikan *Settings → Notifications* → *Toast on Suspicious* aktif dan *Quiet hours* nonaktif.
+   - Picu koneksi Suspicious (atau sementara turunkan slider *Suspicious from score* di Settings agar koneksi mudah kena) → pastikan muncul notifikasi Windows di pojok kanan bawah.
+   - **Klik notifikasi toast tersebut** → pastikan jendela UI terbuka/fokus langsung pada tab **Connections** dengan baris koneksi pemicu toast terpilih.
+   - Aktifkan *Toast on Unusual* tanpa restart → cek koneksi Unusual baru ikut memunculkan toast.
+   - Aktifkan *Quiet hours* dengan rentang yang mencakup jam sekarang (mis. jam sekarang s.d. jam berikutnya, atau coba rentang lewat tengah malam) → pastikan tidak ada toast yang muncul selama jam tenang.
+   - Cek Task Manager/Process Explorer: proses core tetap ~15 MB dan tidak memuat `d2d1.dll` / `dwrite.dll`.
+
+### Pertanyaan Terbuka untuk Pemilik
+1. **Perilaku `quiet_start_hour == quiet_end_hour`:** saat ini jika jam mulai dan jam selesai sama (mis. `23:00 – 23:00`), quiet hours dianggap rentang kosong (tidak membungkam notifikasi) agar user yang mengklik tombol jam tidak sengaja membungkam semua notifikasi 24 jam. Apakah perilaku ini sudah sesuai keinginan?
+2. **Ringkasan `"N more alerts"` saat lonjakan:** saat ada >5 notifikasi dalam 1 menit, NetWatch menampilkan 5 notifikasi pertama lalu 1 ringkasan `"N more alerts"` (maks 1 ringkasan per menit). Klik pada ringkasan tersebut membuka tab Connections tanpa memilih satu baris tertentu (karena merangkum beberapa alert). Apakah sudah pas?
