@@ -300,6 +300,11 @@ fn spawn_and_accept_ui(pipe_server: &PipeServer) -> Option<(Child, ServerConnect
     let exe_path = std::env::current_exe().ok()?;
     let mut child = Command::new(exe_path).arg("--ui").spawn().ok()?;
     let child_pid = child.id();
+    // Izinkan proses UI anak mengangkat jendelanya ke depan layar (penting saat dibuka
+    // otomatis pada peluncuran manual, dari menu tray, maupun dari instance kedua).
+    unsafe {
+        let _ = AllowSetForegroundWindow(child_pid);
+    }
 
     let conn = match pipe_server.accept_one_timeout(child_pid, UI_ACCEPT_TIMEOUT) {
         Ok(c) => c,

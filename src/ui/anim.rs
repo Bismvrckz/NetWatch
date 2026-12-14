@@ -80,6 +80,7 @@ pub const TOGGLE_NOTIFY_SUS: u32 = 4;
 pub const TOGGLE_NOTIFY_UNUSUAL: u32 = 5;
 pub const TOGGLE_NOTIFY_LOST: u32 = 6;
 pub const TOGGLE_QUIET_HOURS: u32 = 7;
+pub const TOGGLE_OPEN_DASHBOARD_ON_START: u32 = 8;
 
 /// Cubic ease-out curve (`1 - (1 - t)^3`), clamped to `[0, 1]`.
 /// Starts fast for crisp responsiveness and settles smoothly without overshoot.

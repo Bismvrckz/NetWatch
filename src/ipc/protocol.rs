@@ -44,7 +44,8 @@ use crate::strings::{Reason, format_reasons_list};
 /// - v7: tambah `WhitelistDto`, `CoreToUi::WhitelistChanged`, `UiToCore::RemoveTrust*`, dan `ResetLearnedState` (V5)
 /// - v8: ubah `ConnectionDto::reasons` & `AlertDto::reasons` ke struktur `Reason { key, args }` untuk i18n EN/ID (B8)
 /// - v9: tambah `CoreToUi::FocusConnection(Option<ConnectionKey>)` untuk buka tab Connections saat klik toast (P1)
-pub const VERSION: u32 = 9;
+/// - v10: tambah `SettingsConfig::open_dashboard_on_start` untuk pengaturan buka dashboard saat mulai (U3a)
+pub const VERSION: u32 = 10;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.

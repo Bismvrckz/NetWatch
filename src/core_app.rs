@@ -26,8 +26,9 @@ use crate::capture::wfp::{
     enable_wfp_audit, query_wfp_audit_state, start_wfp_subscription, AuditPolState,
 };
 use crate::classify::Classifier;
+use crate::cli::should_open_dashboard_on_start;
 use crate::config::{load_rules, load_settings, load_whitelist, AppPaths};
-use crate::core_ipc::{spawn_ipc_thread, IpcThreadContext, WfpController};
+use crate::core_ipc::{spawn_ipc_thread, IpcControl, IpcThreadContext, WfpController};
 use crate::ipc::pipe::PipeServer;
 use crate::ipc::protocol::init_process_epoch;
 use crate::logger::{load_state, JsonlLogger};
@@ -36,7 +37,10 @@ use crate::strings::{StrKey, t};
 use crate::tray_host::{notify_existing_core_instance, run_tray_host, TrayHostContext};
 
 /// Titik masuk utama untuk proses **core** NetWatch.
-pub fn run_core_process() -> Result<()> {
+///
+/// Jika `autostart` bernilai `true` (`--autostart`), core selalu mulai diam di tray tanpa
+/// membuka jendela dashboard meskipun `settings.open_dashboard_on_start` aktif.
+pub fn run_core_process(autostart: bool) -> Result<()> {
     // 1. Single-instance guard memakai named mutex.
     let mutex_handle = unsafe {
         CreateMutexW(
@@ -46,7 +50,9 @@ pub fn run_core_process() -> Result<()> {
         )?
     };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        notify_existing_core_instance();
+        if !autostart {
+            notify_existing_core_instance();
+        }
         unsafe {
             let _ = CloseHandle(mutex_handle);
         }
@@ -59,6 +65,7 @@ pub fn run_core_process() -> Result<()> {
     // 2. Muat konfigurasi, aturan, whitelist, dan state tersimpan.
     let paths = AppPaths::init()?;
     let settings = load_settings(&paths.settings_path);
+    let open_dashboard_on_start = settings.open_dashboard_on_start;
     let mut rules = load_rules(&paths.rules_path);
     rules.suspicious_threshold = settings.suspicious_threshold;
     rules.unusual_threshold = settings.unusual_threshold;
@@ -200,6 +207,12 @@ pub fn run_core_process() -> Result<()> {
             core_start,
         },
     )?;
+
+    // Saat user menjalankan `netwatch.exe` manual (bukan `--autostart`) dan opsi
+    // `open_dashboard_on_start` aktif, langsung buka dashboard lewat jalur yang sama dengan "Open" tray.
+    if should_open_dashboard_on_start(autostart, open_dashboard_on_start) {
+        let _ = ipc_runtime.ctrl_tx.send(IpcControl::OpenOrFocusUi);
+    }
 
     // 10. Jalankan tray host (jendela tersembunyi) di main thread sampai user klik Keluar.
     let tray_res = run_tray_host(TrayHostContext {

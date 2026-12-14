@@ -136,6 +136,10 @@ pub struct SettingsConfig {
     pub log_retention_days: u64,
     pub dashboard_effects: DashboardEffects,
     pub start_with_windows: bool,
+    /// Buka jendela dashboard langsung saat user menjalankan `netwatch.exe` manual.
+    /// Memakai `default_true` agar file `settings.toml` versi lama otomatis tetap aktif (`true`).
+    #[serde(default = "default_true")]
+    pub open_dashboard_on_start: bool,
 }
 
 impl Default for SettingsConfig {
@@ -150,6 +154,7 @@ impl Default for SettingsConfig {
             log_retention_days: 30,
             dashboard_effects: DashboardEffects::Auto,
             start_with_windows: false,
+            open_dashboard_on_start: true,
         }
     }
 }
@@ -284,6 +289,7 @@ mod tests {
         cfg.log_retention_days = 14;
         cfg.dashboard_effects = DashboardEffects::Simple;
         cfg.start_with_windows = true;
+        cfg.open_dashboard_on_start = false;
 
         save_settings(&path, &cfg).unwrap();
         let loaded = load_settings(&path);
@@ -294,6 +300,44 @@ mod tests {
         raw.push_str("\nunknown_future_field = 12345\n");
         fs::write(&path, raw).unwrap();
         assert_eq!(load_settings(&path), cfg);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn settings_old_file_without_open_dashboard_defaults_to_true() {
+        let path = temp_settings_path("legacy_open_dashboard");
+        // Simulasi `settings.toml` lama sebelum field `open_dashboard_on_start` ada.
+        let legacy_toml = r#"
+language = "id"
+theme = "dark"
+suspicious_threshold = 55
+unusual_threshold = 25
+flag_new_destination = false
+log_retention_days = 14
+dashboard_effects = "simple"
+start_with_windows = true
+
+[notifications]
+notify_suspicious = true
+notify_unusual = true
+notify_events_lost = false
+quiet_hours_enabled = false
+quiet_start_hour = 23
+quiet_end_hour = 7
+"#;
+        fs::write(&path, legacy_toml).unwrap();
+
+        let loaded = load_settings(&path);
+        assert!(loaded.open_dashboard_on_start);
+        assert_eq!(loaded.language, LanguageSetting::Id);
+        assert_eq!(loaded.theme, ThemeSetting::Dark);
+        assert_eq!(loaded.suspicious_threshold, 55);
+        assert_eq!(loaded.unusual_threshold, 25);
+        assert!(!loaded.flag_new_destination);
+        assert_eq!(loaded.log_retention_days, 14);
+        assert_eq!(loaded.dashboard_effects, DashboardEffects::Simple);
+        assert!(loaded.start_with_windows);
 
         let _ = fs::remove_file(&path);
     }
