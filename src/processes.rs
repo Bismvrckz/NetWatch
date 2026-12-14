@@ -175,6 +175,7 @@ mod tests {
             },
             process_name: name.to_string(),
             process_path: Some(format!("C:\\Apps\\{}", name)),
+            parent_name: Some("explorer.exe".to_string()),
             service_name: None,
             signer: "Test Signer".to_string(),
             domain: None,

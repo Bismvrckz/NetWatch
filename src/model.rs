@@ -177,6 +177,7 @@ pub struct Connection {
     pub key: ConnectionKey,
     pub process_name: String,
     pub process_path: Option<String>,
+    pub parent_name: Option<String>,
     pub service_name: Option<String>,
     pub signer: String,
     pub domain: Option<String>,

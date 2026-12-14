@@ -36,7 +36,8 @@ use crate::stats::{EventRateSnapshot, ProcessByteSnapshot};
 /// - v1: protokol awal (I1)
 /// - v2: tambah `CoreToUi::Focus`, `CoreToUi::Shutdown`, dan `UiToCore::SetWfpAudit` (S1)
 /// - v3: tambah `SnapshotDto::core_ram_bytes` untuk menampilkan RAM proses core di status bar UI (R4)
-pub const VERSION: u32 = 3;
+/// - v4: tambah `ConnectionDto::parent_name` untuk panel detail Connections & header Processes (V2)
+pub const VERSION: u32 = 4;
 
 /// Ukuran maksimum satu bingkai pesan (16 MiB).
 /// Dipakai sebagai pelindung sebelum mengalokasikan buffer pembacaan.
@@ -142,6 +143,8 @@ pub struct ConnectionDto {
     pub key: ConnectionKey,
     pub process_name: String,
     pub process_path: Option<String>,
+    #[serde(default)]
+    pub parent_name: Option<String>,
     pub service_name: Option<String>,
     pub signer: String,
     pub domain: Option<String>,
@@ -197,6 +200,7 @@ impl ConnectionDto {
             key: conn.key.clone(),
             process_name: conn.process_name.clone(),
             process_path: conn.process_path.clone(),
+            parent_name: conn.parent_name.clone(),
             service_name: conn.service_name.clone(),
             signer: conn.signer.clone(),
             domain: conn.domain.clone(),
@@ -228,6 +232,7 @@ impl ConnectionDto {
             key: self.key.clone(),
             process_name: self.process_name.clone(),
             process_path: self.process_path.clone(),
+            parent_name: self.parent_name.clone(),
             service_name: self.service_name.clone(),
             signer: self.signer.clone(),
             domain: self.domain.clone(),
@@ -527,6 +532,7 @@ mod tests {
             },
             process_name: format!("app_{}.exe", idx % 50),
             process_path: Some(format!(r"C:\Program Files\Vendor\app_{}.exe", idx % 50)),
+            parent_name: Some("explorer.exe".to_string()),
             service_name: if idx % 5 == 0 {
                 Some("Dnscache".to_string())
             } else {

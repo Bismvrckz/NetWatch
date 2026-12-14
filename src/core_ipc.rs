@@ -611,6 +611,7 @@ mod tests {
                 },
                 process_name: "demo.exe".to_string(),
                 process_path: Some(r"C:\demo.exe".to_string()),
+                parent_name: None,
                 service_name: None,
                 signer: "Test".to_string(),
                 domain: Some("example.com".to_string()),

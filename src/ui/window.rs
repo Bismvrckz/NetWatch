@@ -20,18 +20,20 @@ use chrono::{DateTime, Local};
 use windows::core::{PCWSTR, PWSTR, w};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontIndirectW, DeleteObject, EndPaint, HFONT, InvalidateRect, PAINTSTRUCT,
+    BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT,
+    InvalidateRect, PAINTSTRUCT, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDRF_DODEFAULT, CDRF_NEWFONT, CDRF_NOTIFYITEMDRAW,
-    ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
-    LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVIF_TEXT, LVM_GETCOLUMNWIDTH,
-    LVM_GETHEADER, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_SETBKCOLOR, LVM_SETCOLUMNWIDTH,
-    LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT, LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR,
-    LVN_GETDISPINFOW, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_OWNERDATA,
-    LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSICF_NOINVALIDATEALL, LVSICF_NOSCROLL,
-    NM_CUSTOMDRAW, NM_RCLICK, NMHDR, NMLVCUSTOMDRAW, NMLVDISPINFOW, WC_LISTVIEWW, WM_MOUSELEAVE,
+    EM_SETCUEBANNER, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
+    InitCommonControlsEx, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCOLUMNW, LVIF_TEXT,
+    LVIS_SELECTED, LVM_GETCOLUMNWIDTH, LVM_GETHEADER, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW,
+    LVM_SETBKCOLOR, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMCOUNT,
+    LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVNI_SELECTED,
+    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS,
+    LVS_SINGLESEL, LVSICF_NOINVALIDATEALL, LVSICF_NOSCROLL, NM_CUSTOMDRAW, NM_RCLICK, NMHDR,
+    NMLISTVIEW, NMLVCUSTOMDRAW, NMLVDISPINFOW, WC_EDITW, WC_LISTVIEWW, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -42,23 +44,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HMENU, IDC_ARROW, IDC_HAND, IsIconic,
-    KillTimer, LoadCursorW, LoadIconW, MF_STRING, MSG, MoveWindow, NONCLIENTMETRICSW,
-    PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETNONCLIENTMETRICS,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN, TPM_TOPALIGN,
-    TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NOTIFY, WM_PAINT,
-    WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA,
+    GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW,
+    HMENU, IDC_ARROW, IDC_HAND, IsIconic, KillTimer, LoadCursorW, LoadIconW, MF_STRING, MSG,
+    MoveWindow, NONCLIENTMETRICSW, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_LEFTALIGN,
+    TPM_TOPALIGN, TrackPopupMenu, TranslateMessage, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
 };
 
 use crate::config::{SettingsConfig, ThemeSetting};
 use crate::ipc::pipe::ClientConnection;
 use crate::ipc::protocol::{ConnectionDto, SnapshotDto, UiToCore};
-use crate::model::Verdict;
+use crate::model::{ConnectionKey, Verdict};
 use crate::ui::d2d::D2dRenderer;
 use crate::ui::data_source::{PipeDataSource, UiDataSource, UiEvent};
 use crate::ui::layout::beams::BeamsData;
@@ -72,12 +74,14 @@ use crate::ui::overview::{
     OverviewHoverSig, layout_overview_tab, snapshot_to_beams, snapshot_to_events, snapshot_to_flow,
     snapshot_to_status,
 };
-use crate::ui::panels::{
-    ConnectionsChromeInput, ConnectionsChromeLayout, ConnectionsHit, VerdictFilter,
-    hit_test_connections, layout_connections_chrome, push_connections_table_preview,
-};
 use crate::ui::shapes::{Point, Shape};
+use crate::ui::tabs::connections::{
+    ConnectionsFilterState, ConnectionsHit, ConnectionsLayout, ConnectionsLayoutInput,
+    DirectionFilter, count_verdicts, filter_connection_indices, format_connection_details,
+    hit_test_connections, layout_connections_tab, push_connections_table_preview,
+};
 use crate::ui::theme::{self, Palette, ThemeMode};
+use crate::ui::win_actions;
 
 pub const WINDOW_CLASS_NAME: &str = "NetWatchMainWindow";
 
@@ -85,6 +89,7 @@ const IDT_IPC_POLL: usize = 1;
 const IPC_POLL_MS: u32 = 100;
 
 const IDC_LISTVIEW: i32 = 209;
+const IDC_SEARCH_EDIT: i32 = 210;
 const IDM_CTX_TRUST_PROC: usize = 3001;
 const IDM_CTX_TRUST_DEST: usize = 3002;
 
@@ -120,12 +125,14 @@ pub struct DashboardSceneInput<'a> {
     pub paused: bool,
     pub disconnected: bool,
     pub hover: Option<Point>,
-    pub conn_filter: VerdictFilter,
-    pub conn_counts: [usize; 5],
-    pub history_mode: bool,
-    pub hide_loopback: bool,
-    /// When `true` (offscreen PNG export), draws the Connections table rows with Direct2D
-    /// because WIC bitmap targets do not capture native Win32 child ListView controls.
+    pub conn_filter: &'a ConnectionsFilterState,
+    pub conn_counts: [usize; 6],
+    pub conn_filtered_count: usize,
+    pub selected_conn: Option<&'a ConnectionDto>,
+    pub selected_conn_row_idx: Option<usize>,
+    pub conn_detail_scroll: f32,
+    /// When `true` (offscreen PNG export), draws the Connections table rows & search placeholder
+    /// with Direct2D because WIC bitmap targets do not capture native Win32 child controls.
     pub draw_offscreen_table: bool,
 }
 
@@ -133,7 +140,7 @@ pub struct DashboardSceneInput<'a> {
 pub struct DashboardScene {
     pub shapes: Vec<Shape>,
     pub frame: FrameLayout,
-    pub conn_chrome: Option<ConnectionsChromeLayout>,
+    pub conn_layout: Option<ConnectionsLayout>,
     pub overview_hover: OverviewHoverSig,
     pub has_strand_hover: bool,
     pub beams_canvas_origin: Point,
@@ -158,7 +165,7 @@ pub fn build_dashboard_scene(
     );
 
     let mut shapes = frame.shapes.clone();
-    let mut conn_chrome = None;
+    let mut conn_layout = None;
     let mut overview_hover = OverviewHoverSig::default();
     let mut has_strand_hover = false;
     let mut beams_canvas_origin = Point::new(0.0, 0.0);
@@ -182,38 +189,59 @@ pub fn build_dashboard_scene(
             shapes.extend(ov.shapes);
         }
         Tab::Connections => {
-            let chrome = layout_connections_chrome(
-                &ConnectionsChromeInput {
-                    active_filter: input.conn_filter,
+            let filtered_indices = if input.draw_offscreen_table {
+                Some(filter_connection_indices(
+                    &input.snapshot.connections,
+                    input.conn_filter,
+                ))
+            } else {
+                None
+            };
+            let row_count = filtered_indices
+                .as_ref()
+                .map_or(input.conn_filtered_count, Vec::len);
+            let selected_for_panel = input.selected_conn.or_else(|| {
+                filtered_indices
+                    .as_ref()
+                    .and_then(|v| v.first().and_then(|&i| input.snapshot.connections.get(i)))
+            });
+
+            let layout = layout_connections_tab(
+                &ConnectionsLayoutInput {
+                    filter: input.conn_filter,
                     counts: input.conn_counts,
-                    history_mode: input.history_mode,
-                    hide_loopback: input.hide_loopback,
+                    total_filtered_rows: row_count,
+                    selected: selected_for_panel,
                     dark_theme: input.dark_theme,
                     hover: input.hover,
+                    detail_scroll: input.conn_detail_scroll,
+                    draw_search_text: input.draw_offscreen_table,
                 },
                 frame.content_rect,
                 frame.eye_rect,
                 size_dip,
             );
-            if chrome.hovered.is_some() {
+            if layout.hovered.is_some() {
                 hovered_clickable = true;
             }
-            shapes.extend(chrome.shapes.clone());
-            if input.draw_offscreen_table {
-                let filtered = filter_connections(
-                    &input.snapshot.connections,
-                    input.conn_filter,
-                    input.history_mode,
-                    input.hide_loopback,
-                );
+            shapes.extend(layout.shapes.clone());
+            if let Some(indices) = filtered_indices {
+                let refs: Vec<&ConnectionDto> = indices
+                    .iter()
+                    .filter_map(|&i| input.snapshot.connections.get(i))
+                    .collect();
+                let sel_idx = input
+                    .selected_conn_row_idx
+                    .or_else(|| (!refs.is_empty()).then_some(0));
                 push_connections_table_preview(
                     &mut shapes,
-                    chrome.listview_rect,
-                    &filtered,
+                    layout.listview_rect,
+                    &refs,
+                    sel_idx,
                     input.dark_theme,
                 );
             }
-            conn_chrome = Some(chrome);
+            conn_layout = Some(layout);
         }
         Tab::Processes => {
             shapes.extend(layout_placeholder_tab(
@@ -250,7 +278,7 @@ pub fn build_dashboard_scene(
     DashboardScene {
         shapes,
         frame,
-        conn_chrome,
+        conn_layout,
         overview_hover,
         has_strand_hover,
         beams_canvas_origin,
@@ -258,57 +286,13 @@ pub fn build_dashboard_scene(
     }
 }
 
-/// Count connections per filter chip (`[All, SUS, UNUSUAL, WIN, APP]`).
+/// Count connections per filter chip (`[All, Sus, Unusual, New, App, Windows]`).
 pub fn count_connections_by_verdict(
     conns: &[ConnectionDto],
     history_mode: bool,
     hide_loopback: bool,
-) -> [usize; 5] {
-    let mut counts = [0usize; 5];
-    for c in conns {
-        if !history_mode && c.closed {
-            continue;
-        }
-        if hide_loopback && c.verdict == Verdict::Local {
-            continue;
-        }
-        counts[0] += 1;
-        match c.verdict {
-            Verdict::Suspicious => counts[1] += 1,
-            Verdict::Unusual => counts[2] += 1,
-            Verdict::WindowsCommon => counts[3] += 1,
-            Verdict::App => counts[4] += 1,
-            Verdict::Local => {}
-        }
-    }
-    counts
-}
-
-fn filter_connections(
-    conns: &[ConnectionDto],
-    filter: VerdictFilter,
-    history_mode: bool,
-    hide_loopback: bool,
-) -> Vec<ConnectionDto> {
-    conns
-        .iter()
-        .filter(|c| {
-            if !history_mode && c.closed {
-                return false;
-            }
-            if hide_loopback && c.verdict == Verdict::Local {
-                return false;
-            }
-            match filter {
-                VerdictFilter::All => true,
-                VerdictFilter::Suspicious => c.verdict == Verdict::Suspicious,
-                VerdictFilter::Unusual => c.verdict == Verdict::Unusual,
-                VerdictFilter::Windows => c.verdict == Verdict::WindowsCommon,
-                VerdictFilter::App => c.verdict == Verdict::App,
-            }
-        })
-        .cloned()
-        .collect()
+) -> [usize; 6] {
+    count_verdicts(conns, history_mode, hide_loopback)
 }
 
 struct RowDisplay {
@@ -328,6 +312,7 @@ struct WindowState {
     paused: bool,
     theme_mode: ThemeMode,
     pal: Palette,
+    edit_bg_brush: HBRUSH,
     dpi: u32,
     client_dip: (f32, f32),
     hover_pos: Option<Point>,
@@ -337,14 +322,17 @@ struct WindowState {
     last_conn_hit: Option<ConnectionsHit>,
     last_overview_hover: OverviewHoverSig,
     last_frame_layout: Option<FrameLayout>,
-    last_conn_chrome: Option<ConnectionsChromeLayout>,
+    last_conn_layout: Option<ConnectionsLayout>,
     renderer: Option<D2dRenderer>,
     hwnd_list: HWND,
+    hwnd_search: HWND,
+    updating_search_text: bool,
     font: HFONT,
-    filter: VerdictFilter,
-    filter_counts: [usize; 5],
-    history_mode: bool,
-    hide_loopback: bool,
+    conn_filter: ConnectionsFilterState,
+    conn_counts: [usize; 6],
+    selected_conn_key: Option<ConnectionKey>,
+    conn_detail_scroll: f32,
+    selected_process_name: Option<String>,
     rows: Vec<RowDisplay>,
     scratch_text: Vec<u16>,
     cursor_arrow: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
@@ -359,6 +347,16 @@ impl WindowState {
     fn is_dark(&self) -> bool {
         self.theme_mode.is_dark()
     }
+
+    fn selected_connection(&self) -> Option<(usize, &ConnectionDto)> {
+        if let Some(key) = &self.selected_conn_key {
+            if let Some((idx, row)) = self.rows.iter().enumerate().find(|(_, r)| &r.conn.key == key)
+            {
+                return Some((idx, &row.conn));
+            }
+        }
+        self.rows.first().map(|r| (0, &r.conn))
+    }
 }
 
 impl Drop for WindowState {
@@ -367,6 +365,9 @@ impl Drop for WindowState {
         unsafe {
             if !self.font.is_invalid() {
                 let _ = DeleteObject(self.font.into());
+            }
+            if !self.edit_bg_brush.is_invalid() {
+                let _ = DeleteObject(self.edit_bg_brush.into());
             }
         }
     }
@@ -428,6 +429,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             paused: false,
             theme_mode,
             pal: theme::palette(theme_mode.is_dark()),
+            edit_bg_brush: HBRUSH::default(),
             dpi: 96,
             client_dip: (DEFAULT_WIDTH_DIP as f32, DEFAULT_HEIGHT_DIP as f32),
             hover_pos: None,
@@ -437,14 +439,17 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             last_conn_hit: None,
             last_overview_hover: OverviewHoverSig::default(),
             last_frame_layout: None,
-            last_conn_chrome: None,
+            last_conn_layout: None,
             renderer: None,
             hwnd_list: HWND::default(),
+            hwnd_search: HWND::default(),
+            updating_search_text: false,
             font: HFONT::default(),
-            filter: VerdictFilter::All,
-            filter_counts: [0; 5],
-            history_mode: true,
-            hide_loopback: true,
+            conn_filter: ConnectionsFilterState::default(),
+            conn_counts: [0; 6],
+            selected_conn_key: None,
+            conn_detail_scroll: 0.0,
+            selected_process_name: None,
             rows: Vec::new(),
             scratch_text: Vec::with_capacity(256),
             cursor_arrow,
@@ -518,7 +523,10 @@ unsafe extern "system" fn wnd_proc(
             }
         }
 
-        unsafe { init_listview(hwnd, state) };
+        unsafe {
+            init_listview(hwnd, state);
+            init_search_edit(hwnd, state);
+        }
         apply_font(state);
         apply_theme(hwnd, state);
         sync_listview_geometry(hwnd, state);
@@ -653,6 +661,27 @@ unsafe extern "system" fn wnd_proc(
             handle_click(hwnd, state, pt);
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            handle_mouse_wheel(hwnd, state, delta);
+            LRESULT(0)
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            unsafe {
+                let bg = if state.is_dark() {
+                    theme::rgb(13, 19, 27)
+                } else {
+                    theme::rgb(252, 253, 255)
+                };
+                SetTextColor(hdc, state.pal.text);
+                SetBkColor(hdc, bg);
+            }
+            if !state.edit_bg_brush.is_invalid() {
+                return LRESULT(state.edit_bg_brush.0 as isize);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             unsafe {
@@ -672,6 +701,16 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as usize;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if id == IDC_SEARCH_EDIT as usize && code == EN_CHANGE && !state.updating_search_text {
+                let text = read_edit_text(state.hwnd_search);
+                if state.active_tab == Tab::Connections && state.conn_filter.query != text {
+                    state.conn_filter.query = text;
+                    rebuild_listview_rows(state);
+                    request_repaint(hwnd);
+                }
+                return LRESULT(0);
+            }
             match id {
                 IDM_CTX_TRUST_PROC => {
                     if let Some((path, signer)) = selected_row(state)
@@ -765,6 +804,19 @@ unsafe extern "system" fn wnd_proc(
                             _ => LRESULT(CDRF_DODEFAULT as isize),
                         };
                     }
+                    LVN_ITEMCHANGED => {
+                        let nmlv = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
+                        if (nmlv.uNewState & LVIS_SELECTED.0) != 0 && nmlv.iItem >= 0 {
+                            if let Some(row) = state.rows.get(nmlv.iItem as usize) {
+                                if state.selected_conn_key.as_ref() != Some(&row.conn.key) {
+                                    state.selected_conn_key = Some(row.conn.key.clone());
+                                    state.conn_detail_scroll = 0.0;
+                                    request_repaint(hwnd);
+                                }
+                            }
+                        }
+                        return LRESULT(0);
+                    }
                     NM_RCLICK => {
                         if !state.disconnected && selected_row(state).is_some() {
                             unsafe { show_row_context_menu(hwnd) };
@@ -817,6 +869,10 @@ fn update_client_dip(hwnd: HWND, state: &mut WindowState) {
 
 fn paint_frame(hwnd: HWND, state: &mut WindowState) {
     let dark = state.is_dark();
+    let (sel_row_idx, sel_conn_owned) = match state.selected_connection() {
+        Some((idx, c)) => (Some(idx), Some(c.clone())),
+        None => (None, None),
+    };
     let scene_input = DashboardSceneInput {
         snapshot: &state.last_snapshot,
         flow: &state.flow_data,
@@ -827,25 +883,45 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) {
         paused: state.paused,
         disconnected: state.disconnected,
         hover: state.hover_pos,
-        conn_filter: state.filter,
-        conn_counts: state.filter_counts,
-        history_mode: state.history_mode,
-        hide_loopback: state.hide_loopback,
+        conn_filter: &state.conn_filter,
+        conn_counts: state.conn_counts,
+        conn_filtered_count: state.rows.len(),
+        selected_conn: sel_conn_owned.as_ref(),
+        selected_conn_row_idx: sel_row_idx,
+        conn_detail_scroll: state.conn_detail_scroll,
         draw_offscreen_table: false,
     };
     let scene = build_dashboard_scene(&scene_input, state.client_dip);
     state.hovered_clickable = scene.hovered_clickable;
     state.last_frame_hit = scene.frame.hovered;
-    state.last_conn_hit = scene.conn_chrome.as_ref().and_then(|c| c.hovered);
+    state.last_conn_hit = scene.conn_layout.as_ref().and_then(|c| c.hovered);
     state.last_overview_hover = scene.overview_hover;
     state.last_frame_layout = Some(scene.frame);
-    state.last_conn_chrome = scene.conn_chrome;
+    state.last_conn_layout = scene.conn_layout;
 
     if let Some(d2d) = state.renderer.as_mut() {
         d2d.set_clear_color(frame_colors(dark).bg);
         if d2d.draw(&scene.shapes).is_err() {
             // Re-attach cleanly if a transient target error occurred.
             let _ = d2d.attach(hwnd);
+        }
+    }
+}
+
+fn handle_mouse_wheel(hwnd: HWND, state: &mut WindowState, wheel_delta: i16) {
+    let step = -(wheel_delta as f32 / 120.0) * 36.0;
+    if state.active_tab == Tab::Connections {
+        if let Some(layout) = &state.last_conn_layout {
+            if state
+                .hover_pos
+                .is_some_and(|pt| layout.detail_panel_rect.contains(pt))
+            {
+                let next = (state.conn_detail_scroll + step).clamp(0.0, layout.detail_max_scroll);
+                if (next - state.conn_detail_scroll).abs() > 0.1 {
+                    state.conn_detail_scroll = next;
+                    request_repaint(hwnd);
+                }
+            }
         }
     }
 }
@@ -883,7 +959,7 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
         }
         Tab::Connections => {
             let new_conn_hit = state
-                .last_conn_chrome
+                .last_conn_layout
                 .as_ref()
                 .and_then(|ch| hit_test_connections(ch, pt));
             if new_conn_hit.is_some() {
@@ -954,27 +1030,97 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
 
     if state.active_tab == Tab::Connections {
         if let Some(hit) = state
-            .last_conn_chrome
+            .last_conn_layout
             .as_ref()
             .and_then(|ch| hit_test_connections(ch, pt))
         {
             match hit {
                 ConnectionsHit::Filter(f) => {
-                    if state.filter != f {
-                        state.filter = f;
+                    if state.conn_filter.verdict != f {
+                        state.conn_filter.verdict = f;
                         rebuild_listview_rows(state);
                         request_repaint(hwnd);
                     }
                 }
-                ConnectionsHit::ToggleHistory => {
-                    state.history_mode = !state.history_mode;
+                ConnectionsHit::ModeLive => {
+                    if state.conn_filter.history_mode {
+                        state.conn_filter.history_mode = false;
+                        rebuild_listview_rows(state);
+                        request_repaint(hwnd);
+                    }
+                }
+                ConnectionsHit::ModeHistory => {
+                    if !state.conn_filter.history_mode {
+                        state.conn_filter.history_mode = true;
+                        rebuild_listview_rows(state);
+                        request_repaint(hwnd);
+                    }
+                }
+                ConnectionsHit::DirAll => {
+                    if state.conn_filter.direction != DirectionFilter::All {
+                        state.conn_filter.direction = DirectionFilter::All;
+                        rebuild_listview_rows(state);
+                        request_repaint(hwnd);
+                    }
+                }
+                ConnectionsHit::DirIn => {
+                    if state.conn_filter.direction != DirectionFilter::Inbound {
+                        state.conn_filter.direction = DirectionFilter::Inbound;
+                        rebuild_listview_rows(state);
+                        request_repaint(hwnd);
+                    }
+                }
+                ConnectionsHit::DirOut => {
+                    if state.conn_filter.direction != DirectionFilter::Outbound {
+                        state.conn_filter.direction = DirectionFilter::Outbound;
+                        rebuild_listview_rows(state);
+                        request_repaint(hwnd);
+                    }
+                }
+                ConnectionsHit::ToggleLoopback => {
+                    state.conn_filter.hide_loopback = !state.conn_filter.hide_loopback;
                     rebuild_listview_rows(state);
                     request_repaint(hwnd);
                 }
-                ConnectionsHit::ToggleLoopback => {
-                    state.hide_loopback = !state.hide_loopback;
-                    rebuild_listview_rows(state);
-                    request_repaint(hwnd);
+                ConnectionsHit::TrustProcess => {
+                    if let Some((_, c)) = state.selected_connection() {
+                        if let Some(path) = c.process_path.clone() {
+                            let signer = c.signer.clone();
+                            send_command(hwnd, state, UiToCore::TrustProcess { path, signer });
+                        }
+                    }
+                }
+                ConnectionsHit::TrustDestination => {
+                    if let Some((_, c)) = state.selected_connection() {
+                        let host = c
+                            .domain
+                            .clone()
+                            .filter(|d| !d.is_empty())
+                            .unwrap_or_else(|| c.key.remote_addr.to_string());
+                        let port = (c.key.remote_port != 0).then_some(c.key.remote_port);
+                        send_command(hwnd, state, UiToCore::TrustDestination { host, port });
+                    }
+                }
+                ConnectionsHit::OpenFileLocation => {
+                    if let Some((_, c)) = state.selected_connection() {
+                        if let Some(path) = c.process_path.as_deref() {
+                            let _ = win_actions::open_file_location(path);
+                        }
+                    }
+                }
+                ConnectionsHit::CopyDetails => {
+                    if let Some((_, c)) = state.selected_connection() {
+                        let text = format_connection_details(c);
+                        let _ = win_actions::copy_text_to_clipboard(hwnd, &text);
+                    }
+                }
+                ConnectionsHit::ShowProcess => {
+                    if let Some((_, c)) = state.selected_connection() {
+                        state.selected_process_name = Some(c.process_name.clone());
+                        state.active_tab = Tab::Processes;
+                        sync_listview_geometry(hwnd, state);
+                        request_repaint(hwnd);
+                    }
                 }
             }
         }
@@ -1142,14 +1288,59 @@ unsafe fn init_listview(hwnd: HWND, state: &mut WindowState) {
     }
 }
 
-/// Show and position the native ListView on the Connections tab; hide it on all other tabs.
-fn sync_listview_geometry(_hwnd: HWND, state: &WindowState) {
+unsafe fn init_search_edit(hwnd: HWND, state: &mut WindowState) {
+    let hinst: HINSTANCE = unsafe { GetModuleHandleW(None) }.unwrap_or_default().into();
+    state.hwnd_search = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            WC_EDITW,
+            PCWSTR::null(),
+            WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            0,
+            0,
+            0,
+            0,
+            Some(hwnd),
+            Some(HMENU(IDC_SEARCH_EDIT as isize as *mut c_void)),
+            Some(hinst),
+            None,
+        )
+    }
+    .unwrap_or_default();
+
+    if !state.hwnd_search.0.is_null() {
+        let cue = w!("Search process, IP, domain, port…");
+        unsafe {
+            SendMessageW(
+                state.hwnd_search,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue.0 as isize)),
+            );
+        }
+    }
+}
+
+fn read_edit_text(hwnd_edit: HWND) -> String {
+    if hwnd_edit.0.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetWindowTextW(hwnd_edit, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..len.min(buf.len())])
+}
+
+/// Show and position native child controls (virtual ListView & search Edit) for the active tab.
+fn sync_listview_geometry(_hwnd: HWND, state: &mut WindowState) {
     if state.hwnd_list.0.is_null() {
         return;
     }
     if state.active_tab != Tab::Connections {
         unsafe {
             let _ = ShowWindow(state.hwnd_list, SW_HIDE);
+            if !state.hwnd_search.0.is_null() {
+                let _ = ShowWindow(state.hwnd_search, SW_HIDE);
+            }
         }
         return;
     }
@@ -1164,20 +1355,24 @@ fn sync_listview_geometry(_hwnd: HWND, state: &WindowState) {
         },
         state.client_dip,
     );
-    let chrome = layout_connections_chrome(
-        &ConnectionsChromeInput {
-            active_filter: state.filter,
-            counts: state.filter_counts,
-            history_mode: state.history_mode,
-            hide_loopback: state.hide_loopback,
+    let sel_conn = state.selected_connection().map(|(_, c)| c.clone());
+    let layout = layout_connections_tab(
+        &ConnectionsLayoutInput {
+            filter: &state.conn_filter,
+            counts: state.conn_counts,
+            total_filtered_rows: state.rows.len(),
+            selected: sel_conn.as_ref(),
             dark_theme: state.is_dark(),
             hover: None,
+            detail_scroll: state.conn_detail_scroll,
+            draw_search_text: false,
         },
         frame.content_rect,
         frame.eye_rect,
         state.client_dip,
     );
-    let r = chrome.listview_rect;
+    let r = layout.listview_rect;
+    let sr = layout.search_rect;
     unsafe {
         let _ = MoveWindow(
             state.hwnd_list,
@@ -1188,6 +1383,19 @@ fn sync_listview_geometry(_hwnd: HWND, state: &WindowState) {
             true,
         );
         let _ = ShowWindow(state.hwnd_list, SW_SHOW);
+
+        if !state.hwnd_search.0.is_null() {
+            // Inset slightly inside our rounded D2D search frame so the border stays crisp.
+            let _ = MoveWindow(
+                state.hwnd_search,
+                state.px(sr.x + 10.0),
+                state.px(sr.y + 7.0),
+                state.px(sr.w - 20.0).max(20),
+                state.px((sr.h - 14.0).max(16.0)),
+                true,
+            );
+            let _ = ShowWindow(state.hwnd_search, SW_SHOW);
+        }
     }
 }
 
@@ -1216,6 +1424,14 @@ fn apply_font(state: &mut WindowState) {
             Some(WPARAM(new_font.0 as usize)),
             Some(LPARAM(1)),
         );
+        if !state.hwnd_search.0.is_null() {
+            SendMessageW(
+                state.hwnd_search,
+                WM_SETFONT,
+                Some(WPARAM(new_font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+        }
     }
     if !state.font.is_invalid() {
         unsafe {
@@ -1233,12 +1449,25 @@ fn apply_theme(hwnd: HWND, state: &mut WindowState) {
     theme::apply_menu_mode(dark);
 
     theme::apply_control_theme(state.hwnd_list, dark, w!("DarkMode_Explorer"));
+    if !state.hwnd_search.0.is_null() {
+        theme::apply_control_theme(state.hwnd_search, dark, w!("DarkMode_CFD"));
+    }
     let header = HWND(
         unsafe { SendMessageW(state.hwnd_list, LVM_GETHEADER, None, None) }.0 as *mut c_void,
     );
     theme::apply_control_theme(header, dark, w!("DarkMode_ItemsView"));
 
     unsafe {
+        if !state.edit_bg_brush.is_invalid() {
+            let _ = DeleteObject(state.edit_bg_brush.into());
+        }
+        let edit_bg = if dark {
+            theme::rgb(13, 19, 27)
+        } else {
+            theme::rgb(252, 253, 255)
+        };
+        state.edit_bg_brush = CreateSolidBrush(edit_bg);
+
         let s = LPARAM(state.pal.surface.0 as isize);
         SendMessageW(state.hwnd_list, LVM_SETBKCOLOR, None, Some(s));
         SendMessageW(state.hwnd_list, LVM_SETTEXTBKCOLOR, None, Some(s));
@@ -1249,25 +1478,24 @@ fn apply_theme(hwnd: HWND, state: &mut WindowState) {
             Some(LPARAM(state.pal.text.0 as isize)),
         );
         let _ = InvalidateRect(Some(state.hwnd_list), None, true);
+        if !state.hwnd_search.0.is_null() {
+            let _ = InvalidateRect(Some(state.hwnd_search), None, true);
+        }
     }
 }
 
 fn rebuild_listview_rows(state: &mut WindowState) {
-    state.filter_counts = count_connections_by_verdict(
+    state.conn_counts = count_connections_by_verdict(
         &state.last_snapshot.connections,
-        state.history_mode,
-        state.hide_loopback,
+        state.conn_filter.history_mode,
+        state.conn_filter.hide_loopback,
     );
 
-    let filtered = filter_connections(
-        &state.last_snapshot.connections,
-        state.filter,
-        state.history_mode,
-        state.hide_loopback,
-    );
+    let indices = filter_connection_indices(&state.last_snapshot.connections, &state.conn_filter);
 
-    let mut new_rows = Vec::with_capacity(filtered.len());
-    for c in filtered {
+    let mut new_rows = Vec::with_capacity(indices.len());
+    for idx in indices {
+        let c = state.last_snapshot.connections[idx].clone();
         let sys_time = UNIX_EPOCH + Duration::from_millis(c.first_seen_unix_ms);
         let dt: DateTime<Local> = sys_time.into();
         let verdict_text = if c.verdict == Verdict::App && c.is_new_destination {
@@ -1294,6 +1522,11 @@ fn rebuild_listview_rows(state: &mut WindowState) {
     }
 
     state.rows = new_rows;
+    if state.selected_conn_key.is_none() {
+        if let Some(first) = state.rows.first() {
+            state.selected_conn_key = Some(first.conn.key.clone());
+        }
+    }
     let count = state.rows.len();
     unsafe {
         SendMessageW(

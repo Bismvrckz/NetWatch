@@ -315,6 +315,7 @@ mod tests {
             },
             process_name: "app.exe".to_string(),
             process_path: None,
+            parent_name: None,
             service_name: None,
             signer: "-".to_string(),
             domain: None,

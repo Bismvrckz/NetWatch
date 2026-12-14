@@ -26,7 +26,7 @@ use netwatch::ui::layout::frame::{FrameInput, Tab, frame_colors, layout_frame};
 use netwatch::ui::overview::{
     overview_panels, snapshot_to_beams, snapshot_to_events, snapshot_to_flow, snapshot_to_status,
 };
-use netwatch::ui::panels::VerdictFilter;
+use netwatch::ui::panels::ConnectionsFilterState;
 use netwatch::ui::shapes::{Point, all_shapes_finite};
 use netwatch::ui::window::{
     DashboardSceneInput, build_dashboard_scene, count_connections_by_verdict,
@@ -90,6 +90,14 @@ pub fn demo_snapshot() -> SnapshotDto {
             },
             process_name: proc_name.to_string(),
             process_path: Some(path.to_string()),
+            parent_name: Some(match proc_name {
+                "updater_x.exe" | "powershell.exe" => "cmd.exe ← explorer.exe",
+                "svchost.exe" | "MsMpEng.exe" => "services.exe",
+                "node.exe" => "Code.exe",
+                "postgres.exe" => "pg_ctl.exe",
+                _ => "explorer.exe",
+            }
+            .to_string()),
             service_name: service.map(str::to_string),
             signer: signer.to_string(),
             domain: domain.map(str::to_string),
@@ -985,7 +993,8 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
     let flow = snapshot_to_flow(&snap);
     let beams = snapshot_to_beams(&snap);
     let events = snapshot_to_events(&snap);
-    let counts = count_connections_by_verdict(&snap.connections, true, true);
+    let conn_filter = ConnectionsFilterState::default();
+    let counts = count_connections_by_verdict(&snap.connections, false, true);
     let size_dip = (PREVIEW_W as f32, PREVIEW_H as f32);
 
     let mut renderer = D2dRenderer::new()?;
@@ -1002,10 +1011,12 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: None,
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1061,10 +1072,12 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: Some(hover_pt),
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1081,7 +1094,7 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
         &out_dir.join("overview-hover.png"),
     )?;
 
-    // 3. Connections tab
+    // 3. Connections tab (V2 full: toolbar + table + 340 px right detail panel + footer)
     let conn_scene = build_dashboard_scene(
         &DashboardSceneInput {
             snapshot: &snap,
@@ -1093,10 +1106,12 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: None,
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1121,10 +1136,12 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: None,
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
             draw_offscreen_table: true,
         },
         size_dip,
@@ -1149,10 +1166,12 @@ fn generate_preview_pngs(out_dir: &Path) -> Result<()> {
             paused: false,
             disconnected: false,
             hover: None,
-            conn_filter: VerdictFilter::All,
+            conn_filter: &conn_filter,
             conn_counts: counts,
-            history_mode: true,
-            hide_loopback: true,
+            conn_filtered_count: counts[0],
+            selected_conn: snap.connections.first(),
+            selected_conn_row_idx: Some(0),
+            conn_detail_scroll: 0.0,
             draw_offscreen_table: true,
         },
         size_dip,

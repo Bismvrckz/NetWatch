@@ -1040,6 +1040,7 @@ mod tests {
             },
             process_name: proc.to_string(),
             process_path: Some(format!(r"C:\Users\u\AppData\Local\Temp\{proc}")),
+            parent_name: Some("cmd.exe".to_string()),
             service_name: None,
             signer: if verdict == Verdict::Suspicious {
                 String::new()
