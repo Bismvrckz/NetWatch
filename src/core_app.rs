@@ -214,12 +214,15 @@ pub fn run_core_process() -> Result<()> {
     let _ = trace.stop();
     drop(tx);
 
-    let _ = agg_handle.join();
-    let _ = snap_handle.join();
-
     if let Ok(mut wfp_guard) = wfp.lock() {
         wfp_guard.shutdown_revert();
     }
+    // WfpController holds a Sender clone; the aggregator only exits once every Sender is gone,
+    // so drop it before joining or the join waits forever (tray Exit left the process alive).
+    drop(wfp);
+
+    let _ = agg_handle.join();
+    let _ = snap_handle.join();
 
     unsafe {
         let _ = CloseHandle(mutex_handle);
