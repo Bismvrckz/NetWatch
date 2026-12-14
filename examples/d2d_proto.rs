@@ -106,8 +106,9 @@ const IDT_TICK_1S: usize = 1;
 // ============================================================================
 
 mod synthetic {
-    use super::layout::{ChartMark, Color};
     use netwatch::stats::{EventKind, EventRateSnapshot, EventRateTracker};
+    use netwatch::ui::layout::events::ChartMark;
+    use netwatch::ui::shapes::Color;
 
     /// Penghasil data sintetis 60 detik untuk seluruh 7 `EventKind` + burst `events_lost`.
     /// Memakai `EventRateTracker` asli dari `netwatch::stats` agar bentuk datanya
@@ -276,604 +277,39 @@ mod synthetic {
 }
 
 // ============================================================================
-// 2. Pure layout module (NO Direct2D / Win32 types — siap pindah ke src/ui/shapes.rs)
+// 2. Thin layout wrapper delegating to `netwatch::ui::shapes` & `ui::layout::events`
 // ============================================================================
 
 pub mod layout {
+    pub use netwatch::ui::layout::events::{ChartMark, EventsData, SERIES_SPECS};
+    pub use netwatch::ui::shapes::{
+        BlendMode, Brush, Color, DashKind, FontWeight, PathSegment, Point, Shape, Stroke,
+        TextAlign, all_shapes_finite, catmull_rom_to_beziers,
+    };
     use netwatch::stats::{EventKind, EventRateSnapshot};
+    use netwatch::ui::layout::events::layout_events;
 
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub struct Point {
-        pub x: f32,
-        pub y: f32,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub struct Color {
-        pub r: f32,
-        pub g: f32,
-        pub b: f32,
-        pub a: f32,
-    }
-
-    impl Color {
-        pub const fn rgba8(r: u8, g: u8, b: u8, a: f32) -> Self {
-            Self {
-                r: r as f32 / 255.0,
-                g: g as f32 / 255.0,
-                b: b as f32 / 255.0,
-                a,
-            }
-        }
-
-        pub const fn rgb8(r: u8, g: u8, b: u8) -> Self {
-            Self::rgba8(r, g, b, 1.0)
-        }
-
-        pub const fn with_alpha(self, a: f32) -> Self {
-            Self { a, ..self }
-        }
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub struct CubicSegment {
-        pub c1: Point,
-        pub c2: Point,
-        pub end: Point,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum BlendMode {
-        Normal,
-        /// Additive blending (`D2D1_PRIMITIVE_BLEND_ADD` / HTML5 Canvas `lighter`).
-        /// Garis-garis tipis yang bertumpuk akan saling menjumlahkan kecerahan -> efek glow.
-        Additive,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum DashKind {
-        Solid,
-        Grid, // [4, 6]
-        Mark, // [2, 3]
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum TextAlign {
-        Left,
-        Center,
-        Right,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum FontStyle {
-        Title,
-        Axis,
-        Label,
-        Status,
-    }
-
-    /// Penanda kejadian khusus di bagian atas grafik (burst proses atau events lost).
-    #[derive(Debug, Clone)]
-    pub struct ChartMark {
-        pub sec_index: usize,
-        pub label: String,
-        pub color: Color,
-    }
-
-    /// Konfigurasi visual per jenis event (Versi B: hanya 3 tipe tersibuk yang jadi glow bundle).
-    #[derive(Debug, Clone, Copy)]
-    pub struct SeriesSpec {
-        pub kind: EventKind,
-        pub name: &'static str,
-        pub rgb: (u8, u8, u8),
-        /// Jumlah "proses/lajur" untuk bundle; `0` = satu garis tipis saja.
-        pub bundle_procs: usize,
-    }
-
-    /// Urutan legend & warna mengikuti `design/mockup/index.html` + tambahan `WFP 5157`.
-    pub const SERIES_SPECS: [SeriesSpec; EventKind::COUNT] = [
-        SeriesSpec {
-            kind: EventKind::Udp,
-            name: "UDP send/recv",
-            rgb: (92, 200, 255),
-            bundle_procs: 6,
-        },
-        SeriesSpec {
-            kind: EventKind::TcpConnect,
-            name: "TCP connect",
-            rgb: (127, 211, 255),
-            bundle_procs: 5,
-        },
-        SeriesSpec {
-            kind: EventKind::Wfp5156,
-            name: "WFP 5156",
-            rgb: (61, 155, 224),
-            bundle_procs: 4,
-        },
-        SeriesSpec {
-            kind: EventKind::Dns,
-            name: "DNS query",
-            rgb: (169, 227, 255),
-            bundle_procs: 0,
-        },
-        SeriesSpec {
-            kind: EventKind::TcpAccept,
-            name: "TCP accept",
-            rgb: (47, 127, 214),
-            bundle_procs: 0,
-        },
-        SeriesSpec {
-            kind: EventKind::Wfp5157,
-            name: "WFP 5157",
-            rgb: (88, 146, 202),
-            bundle_procs: 0,
-        },
-        SeriesSpec {
-            kind: EventKind::ProcessStart,
-            name: "Process start",
-            rgb: (111, 182, 232),
-            bundle_procs: 0,
-        },
-    ];
-
-    /// Daftar bentuk independen-platform yang nanti dipakai ulang oleh `src/ui/shapes.rs` (R3).
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum Shape {
-        Line {
-            from: Point,
-            to: Point,
-            color: Color,
-            width: f32,
-            dash: DashKind,
-            blend: BlendMode,
-        },
-        Rect {
-            x: f32,
-            y: f32,
-            w: f32,
-            h: f32,
-            fill: Option<Color>,
-            stroke: Option<(Color, f32)>,
-            blend: BlendMode,
-        },
-        Curve {
-            start: Point,
-            segments: Vec<CubicSegment>,
-            color: Color,
-            width: f32,
-            /// Jika true, backend menggambar lapisan halo lembut sebelum garis utamanya.
-            glow_halo: bool,
-            blend: BlendMode,
-        },
-        RadialGlow {
-            center: Point,
-            radius: f32,
-            inner: Color,
-            outer: Color,
-            blend: BlendMode,
-        },
-        Text {
-            x: f32,
-            y: f32,
-            w: f32,
-            h: f32,
-            text: String,
-            color: Color,
-            align: TextAlign,
-            font: FontStyle,
-        },
-    }
-
-    /// Konversi daftar titik (x, y) menjadi kurva halus Catmull-Rom -> Cubic Bezier.
-    /// Rumus persis mengikuti fungsi `curve(pts)` di `design/mockup/index.html` baris 400–402:
-    ///   c1 = p1 + (p - p0) / 6
-    ///   c2 = p  - (p2 - p1) / 6
-    pub fn catmull_rom_to_beziers(
-        pts: &[Point],
-        y_min: f32,
-        y_max: f32,
-    ) -> Option<(Point, Vec<CubicSegment>)> {
-        if pts.len() < 2 {
-            return None;
-        }
-        let mut segments = Vec::with_capacity(pts.len() - 1);
-        for i in 1..pts.len() {
-            let p0 = if i >= 2 { pts[i - 2] } else { pts[i - 1] };
-            let p1 = pts[i - 1];
-            let p = pts[i];
-            let p2 = if i + 1 < pts.len() { pts[i + 1] } else { p };
-
-            let c1 = Point {
-                x: p1.x + (p.x - p0.x) / 6.0,
-                y: (p1.y + (p.y - p0.y) / 6.0).clamp(y_min, y_max),
-            };
-            let c2 = Point {
-                x: p.x - (p2.x - p1.x) / 6.0,
-                y: (p.y - (p2.y - p1.y) / 6.0).clamp(y_min, y_max),
-            };
-            segments.push(CubicSegment { c1, c2, end: p });
-        }
-        Some((pts[0], segments))
-    }
-
-    /// Fungsi layout utama (matematika murni): ubah `EventRateSnapshot` + ukuran kanvas (DIP)
-    /// menjadi daftar `Shape` yang siap digambar oleh backend Direct2D (atau backend OS lain).
+    /// Bangun daftar `Shape` untuk jendela prototipe R1 memakai modul layout portabel di library.
     pub fn build_eps_chart_shapes(
         snapshot: &EventRateSnapshot,
         marks: &[ChartMark],
         width: f32,
         height: f32,
     ) -> Vec<Shape> {
-        let w = width.max(360.0);
-        let h = height.max(140.0);
-
-        // Margin responsif agar tampilan tetap proporsional di 900x260 maupun setelah di-resize.
-        let pad_x = 20.0;
-        let header_h = 26.0;
-        let legend_w = 178.0_f32.min(w * 0.28);
-
-        let x0 = pad_x + 28.0; // ruang angka sumbu Y di kiri
-        let x1 = (w - pad_x - legend_w - 14.0).max(x0 + 160.0);
-        let y0 = header_h + 36.0; // ruang tag burst di atas grafik
-        let y1 = (h - 24.0).max(y0 + 60.0);
-
-        // Skala maksimum sumbu Y: default 60/s (seperti mockup), naik otomatis kalau ada lonjakan.
-        let peak_observed = SERIES_SPECS
-            .iter()
-            .filter_map(|spec| snapshot.by_kind.get(&spec.kind))
-            .flat_map(|rows| rows.iter())
-            .map(|r| r.avg_per_sec as f32)
-            .fold(0.0_f32, f32::max);
-        let max_rate = if peak_observed <= 60.0 {
-            60.0
-        } else {
-            ((peak_observed / 20.0).ceil() * 20.0).max(60.0)
-        };
-
-        let ex = |sec: usize| -> f32 { x0 + (sec as f32 / 59.0) * (x1 - x0) };
-        let ey = |val: f32| -> f32 {
-            let clamped = val.clamp(0.0, max_rate);
-            y1 - (clamped / max_rate) * (y1 - y0)
-        };
-
-        let mut shapes = Vec::with_capacity(220);
-
-        // --- Header judul & ringkasan status (mirip panel bawah mockup) ---
-        shapes.push(Shape::Text {
-            x: pad_x,
-            y: 12.0,
-            w: 240.0,
-            h: 16.0,
-            text: "EVENTS PER SECOND".to_string(),
-            color: Color::rgb8(138, 154, 171), // #8a9aab
-            align: TextAlign::Left,
-            font: FontStyle::Title,
-        });
-
-        let total_lost_60s: u32 = snapshot.lost_per_sec.iter().copied().sum();
-        let right_edge = w - pad_x;
-        let meta_text = "Window: 60 s   ·   Direct2D glow prototype";
-        shapes.push(Shape::Text {
-            x: right_edge - 255.0,
-            y: 11.0,
-            w: 255.0,
-            h: 16.0,
-            text: meta_text.to_string(),
-            color: Color::rgb8(138, 154, 171),
-            align: TextAlign::Right,
-            font: FontStyle::Status,
-        });
-        let lost_text = format!("Events lost: {total_lost_60s} (60 s)");
-        shapes.push(Shape::Text {
-            x: right_edge - 420.0,
-            y: 11.0,
-            w: 155.0,
-            h: 16.0,
-            text: lost_text,
-            color: if total_lost_60s > 0 {
-                Color::rgb8(255, 102, 88)
-            } else {
-                Color::rgb8(138, 154, 171)
-            },
-            align: TextAlign::Right,
-            font: FontStyle::Status,
-        });
-
-        // --- Sumbu Y + garis grid putus-putus ---
-        let step = (max_rate / 3.0).round().max(20.0);
-        let mut tick = 0.0;
-        while tick <= max_rate + 0.01 {
-            let y = ey(tick);
-            shapes.push(Shape::Line {
-                from: Point { x: x0, y },
-                to: Point { x: x1, y },
-                color: Color::rgba8(160, 190, 220, 0.09),
-                width: 1.0,
-                dash: DashKind::Grid,
-                blend: BlendMode::Normal,
-            });
-            shapes.push(Shape::Text {
-                x: pad_x - 2.0,
-                y: y - 7.0,
-                w: 24.0,
-                h: 14.0,
-                text: format!("{}", tick as u32),
-                color: Color::rgb8(138, 154, 171),
-                align: TextAlign::Right,
-                font: FontStyle::Axis,
-            });
-            tick += step;
-        }
-
-        // --- Label sumbu X (-59s, -44s, -29s, -14s, now) ---
-        for &sec in &[0usize, 15, 30, 45, 59] {
-            let x = ex(sec);
-            let label = if sec == 59 {
-                "now".to_string()
-            } else {
-                format!("-{}s", 59 - sec)
-            };
-            shapes.push(Shape::Text {
-                x: x - 22.0,
-                y: y1 + 5.0,
-                w: 44.0,
-                h: 14.0,
-                text: label,
-                color: Color::rgb8(138, 154, 171),
-                align: TextAlign::Center,
-                font: FontStyle::Axis,
-            });
-        }
-
-        // --- Pita merah "events lost" ---
-        for (sec, &lost_count) in snapshot.lost_per_sec.iter().enumerate() {
-            if lost_count == 0 || sec >= 60 {
-                continue;
-            }
-            let x = ex(sec);
-            shapes.push(Shape::Rect {
-                x: x - 6.0,
-                y: y0,
-                w: 12.0,
-                h: y1 - y0,
-                fill: Some(Color::rgba8(255, 77, 61, 0.16)),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-            shapes.push(Shape::Line {
-                from: Point { x, y: y0 },
-                to: Point { x, y: y1 },
-                color: Color::rgba8(255, 77, 61, 0.72),
-                width: 1.0,
-                dash: DashKind::Solid,
-                blend: BlendMode::Normal,
-            });
-        }
-
-        // --- Kurva seri: tipe garis tipis dulu, baru glow bundles di atasnya ---
-        // (Urutan menggambar tidak mengubah hasil additive blend, tetapi tetap rapi kalau
-        //  suatu saat fallback ke normal blend).
-        let draw_order: Vec<(usize, &SeriesSpec)> = SERIES_SPECS
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.bundle_procs == 0)
-            .chain(
-                SERIES_SPECS
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.bundle_procs > 0),
-            )
-            .collect();
-
-        for (spec_idx, spec) in draw_order {
-            let Some(rows) = snapshot.by_kind.get(&spec.kind) else {
-                continue;
-            };
-            if rows.len() < 2 {
-                continue;
-            }
-            let (r, g, b) = spec.rgb;
-
-            // Versi B: serat glow bundle hanya untuk UDP send/recv, TCP connect, WFP 5156.
-            if spec.bundle_procs > 0 {
-                let fiber_count = spec.bundle_procs * 4;
-                for p in 0..fiber_count {
-                    let lane = p as f32 / (fiber_count - 1) as f32 - 0.5;
-                    let phase = p as f32 * 0.9 + spec_idx as f32;
-                    let pts: Vec<Point> = rows
-                        .iter()
-                        .enumerate()
-                        .map(|(s, d)| {
-                            let avg = d.avg_per_sec as f32;
-                            // Setengah rentang dari bucket 100 ms (min..max), dijaga agar tetap proporsional.
-                            let raw_half = ((d.max_per_sec.saturating_sub(d.min_per_sec)) as f32) * 0.5;
-                            let half_span = raw_half.clamp(1.0 + avg * 0.14, 2.0 + avg * 0.34);
-                            let wave = (s as f32 / 4.0 + phase).sin() * 0.35;
-                            let val = avg + (lane * 2.0 + wave) * half_span;
-                            Point {
-                                x: ex(s),
-                                y: ey(val),
-                            }
-                        })
-                        .collect();
-
-                    if let Some((start, segments)) = catmull_rom_to_beziers(&pts, y0, y1) {
-                        let alpha = 0.075 + if p % 4 == 0 { 0.06 } else { 0.0 };
-                        shapes.push(Shape::Curve {
-                            start,
-                            segments,
-                            color: Color::rgba8(r, g, b, alpha),
-                            width: 0.85,
-                            glow_halo: false,
-                            blend: BlendMode::Additive,
-                        });
-                    }
-                }
-            }
-
-            // Garis rata-rata utama (crisp avg line) di atas bundle / sebagai garis tunggal.
-            let avg_pts: Vec<Point> = rows
-                .iter()
-                .enumerate()
-                .map(|(s, d)| Point {
-                    x: ex(s),
-                    y: ey(d.avg_per_sec as f32),
-                })
-                .collect();
-
-            if let Some((start, segments)) = catmull_rom_to_beziers(&avg_pts, y0, y1) {
-                let is_bundle = spec.bundle_procs > 0;
-                shapes.push(Shape::Curve {
-                    start,
-                    segments,
-                    color: Color::rgba8(r, g, b, if is_bundle { 0.68 } else { 0.36 }),
-                    width: if is_bundle { 1.25 } else { 0.95 },
-                    glow_halo: is_bundle,
-                    blend: BlendMode::Additive,
-                });
-            }
-
-            // Kilau radial di puncak lonjakan (avg >= 20/s), sama seperti mockup baris 423–425.
-            if let Some((peak_sec, peak_row)) = rows
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.avg_per_sec.total_cmp(&b.1.avg_per_sec))
-            {
-                if peak_row.avg_per_sec >= 20.0 {
-                    shapes.push(Shape::RadialGlow {
-                        center: Point {
-                            x: ex(peak_sec),
-                            y: ey(peak_row.avg_per_sec as f32),
-                        },
-                        radius: 24.0,
-                        inner: Color::rgba8(220, 245, 255, 0.48),
-                        outer: Color::rgba8(92, 200, 255, 0.0),
-                        blend: BlendMode::Additive,
-                    });
-                }
-            }
-        }
-
-        // --- Penanda burst & events lost di bagian atas (BlendMode::Normal) ---
-        for (i, mark) in marks.iter().enumerate() {
-            if mark.sec_index >= 60 {
-                continue;
-            }
-            let x = ex(mark.sec_index);
-            let y = header_h + 13.0 + (i % 2) as f32 * 13.0;
-
-            // Kotak indikator berlapis (frame luar + titik dalam) seperti mockup baris 430.
-            shapes.push(Shape::Rect {
-                x: x - 4.0,
-                y: y - 4.0,
-                w: 8.0,
-                h: 8.0,
-                fill: None,
-                stroke: Some((mark.color, 1.1)),
-                blend: BlendMode::Normal,
-            });
-            shapes.push(Shape::Rect {
-                x: x - 2.0,
-                y: y - 2.0,
-                w: 4.0,
-                h: 4.0,
-                fill: Some(mark.color),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-
-            // Jika terlalu dekat batas kanan plot, taruh teks di kiri marker agar tidak nabrak legend.
-            let near_right = x + 115.0 > x1;
-            let (tx, align) = if near_right {
-                (x - 128.0, TextAlign::Right)
-            } else {
-                (x + 8.0, TextAlign::Left)
-            };
-            shapes.push(Shape::Text {
-                x: tx,
-                y: y - 7.0,
-                w: 120.0,
-                h: 14.0,
-                text: mark.label.clone(),
-                color: Color::rgb8(201, 214, 226), // #c9d6e2
-                align,
-                font: FontStyle::Label,
-            });
-
-            // Garis putus-putus vertikal turun ke dasar grafik.
-            shapes.push(Shape::Line {
-                from: Point { x, y: y + 5.0 },
-                to: Point { x, y: y1 },
-                color: Color::rgba8(160, 190, 220, 0.22),
-                width: 1.0,
-                dash: DashKind::Mark,
-                blend: BlendMode::Normal,
-            });
-        }
-
-        // --- Legend di sisi kanan dengan nilai terkini (/s) ---
-        let legend_x = x1 + 18.0;
-        let value_w = 46.0;
-        let name_w = (w - pad_x - legend_x - value_w).max(60.0);
-        let row_step = ((y1 - y0 - 8.0) / (SERIES_SPECS.len() as f32)).clamp(16.0, 22.0);
-
-        for (k, spec) in SERIES_SPECS.iter().enumerate() {
-            let y = y0 + 2.0 + (k as f32) * row_step;
-            let (r, g, b) = spec.rgb;
-            let current_val = snapshot
-                .by_kind
-                .get(&spec.kind)
-                .and_then(|rows| rows.last())
-                .map(|d| d.avg_per_sec.round() as u64)
-                .unwrap_or(0);
-
-            // Indikator garis kecil warna seri (tebal + terang untuk bundle, tipis untuk non-bundle).
-            shapes.push(Shape::Line {
-                from: Point { x: legend_x, y: y + 7.0 },
-                to: Point {
-                    x: legend_x + 10.0,
-                    y: y + 7.0,
-                },
-                color: Color::rgba8(r, g, b, if spec.bundle_procs > 0 { 0.95 } else { 0.55 }),
-                width: if spec.bundle_procs > 0 { 2.2 } else { 1.1 },
-                dash: DashKind::Solid,
-                blend: BlendMode::Normal,
-            });
-
-            shapes.push(Shape::Text {
-                x: legend_x + 15.0,
-                y,
-                w: name_w,
-                h: 15.0,
-                text: spec.name.to_string(),
-                color: Color::rgba8(r, g, b, if spec.bundle_procs > 0 { 1.0 } else { 0.80 }),
-                align: TextAlign::Left,
-                font: FontStyle::Label,
-            });
-
-            shapes.push(Shape::Text {
-                x: w - pad_x - value_w,
-                y,
-                w: value_w,
-                h: 15.0,
-                text: format!("{current_val}/s"),
-                color: Color::rgb8(223, 232, 241), // #dfe8f1
-                align: TextAlign::Right,
-                font: FontStyle::Label,
-            });
-        }
-
-        shapes
+        let mut data = EventsData::from_snapshot(snapshot, marks.to_vec());
+        data.title = Some("EVENTS PER SECOND".to_string());
+        data.status_text = Some("Window: 60 s   ·   Direct2D glow prototype".to_string());
+        layout_events(&data, (width.max(360.0), height.max(140.0)), None).shapes
     }
 
     /// Self-check deterministik untuk memverifikasi layout murni (dipanggil dari `--bench` & unit test).
     pub fn self_check() {
         // 1. Cek Catmull-Rom -> Cubic Bezier menghasilkan N-1 segmen dan ujung tepat di titik input.
         let pts = [
-            Point { x: 0.0, y: 100.0 },
-            Point { x: 10.0, y: 80.0 },
-            Point { x: 20.0, y: 90.0 },
-            Point { x: 30.0, y: 60.0 },
+            Point::new(0.0, 100.0),
+            Point::new(10.0, 80.0),
+            Point::new(20.0, 90.0),
+            Point::new(30.0, 60.0),
         ];
         let (start, segs) = catmull_rom_to_beziers(&pts, 0.0, 200.0).expect("valid curve");
         assert_eq!(start, pts[0]);
@@ -888,10 +324,11 @@ pub mod layout {
         let snap = feed.snapshot();
         let marks = feed.marks(&snap);
         let shapes = build_eps_chart_shapes(&snap, &marks, 900.0, 260.0);
+        assert!(all_shapes_finite(&shapes));
 
         let curve_count = shapes
             .iter()
-            .filter(|s| matches!(s, Shape::Curve { .. }))
+            .filter(|s| matches!(s, Shape::Path { .. }))
             .count();
         let expected_fibers: usize = SERIES_SPECS.iter().map(|s| s.bundle_procs * 4).sum();
         assert_eq!(
@@ -902,7 +339,18 @@ pub mod layout {
 
         let halo_count = shapes
             .iter()
-            .filter(|s| matches!(s, Shape::Curve { glow_halo: true, .. }))
+            .filter(|s| {
+                matches!(
+                    s,
+                    Shape::Path {
+                        stroke: Some(Stroke {
+                            glow_halo: true,
+                            ..
+                        }),
+                        ..
+                    }
+                )
+            })
             .count();
         assert_eq!(halo_count, 3, "hanya 3 tipe Versi B yang memakai glow halo");
 
@@ -912,7 +360,7 @@ pub mod layout {
                 matches!(
                     s,
                     Shape::Rect {
-                        fill: Some(c),
+                        fill: Some(Brush::Solid(c)),
                         ..
                     } if c.r > 0.9 && c.g < 0.4 && c.a < 0.3
                 )
@@ -961,7 +409,6 @@ struct DeviceIndependentResources {
     fmt_axis_center: IDWriteTextFormat,
     fmt_label_left: IDWriteTextFormat,
     fmt_label_right: IDWriteTextFormat,
-    fmt_status_right: IDWriteTextFormat,
     stroke_smooth: ID2D1StrokeStyle,
     stroke_grid_dash: ID2D1StrokeStyle,
     stroke_mark_dash: ID2D1StrokeStyle,
@@ -1054,13 +501,6 @@ fn create_device_independent_resources() -> Result<DeviceIndependentResources> {
             DWRITE_TEXT_ALIGNMENT_TRAILING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         )?;
-        let fmt_status_right = create_text_format(
-            &dwrite_factory,
-            10.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-        )?;
 
         // Round cap & join agar sambungan segmen Bezier terlihat halus tanpa sudut tajam.
         let smooth_props = D2D1_STROKE_STYLE_PROPERTIES {
@@ -1094,7 +534,6 @@ fn create_device_independent_resources() -> Result<DeviceIndependentResources> {
             fmt_axis_center,
             fmt_label_left,
             fmt_label_right,
-            fmt_status_right,
             stroke_smooth,
             stroke_grid_dash,
             stroke_mark_dash,
@@ -1317,6 +756,16 @@ fn draw_shapes(
                     fill,
                     stroke,
                     blend,
+                }
+                | layout::Shape::RoundRect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill,
+                    stroke,
+                    blend,
+                    ..
                 } => {
                     set_blend(*blend, &mut current_blend);
                     let rect = D2D_RECT_F {
@@ -1325,33 +774,67 @@ fn draw_shapes(
                         right: x + w,
                         bottom: y + h,
                     };
-                    if let Some(c) = fill {
+                    if let Some(layout::Brush::Solid(c)) = fill {
                         brushes.solid.SetColor(&to_d2d_color(*c));
                         rt.FillRectangle(&rect, &brushes.solid);
                     }
-                    if let Some((c, sw)) = stroke {
-                        brushes.solid.SetColor(&to_d2d_color(*c));
-                        rt.DrawRectangle(&rect, &brushes.solid, *sw, None);
+                    if let Some(st) = stroke {
+                        if let layout::Brush::Solid(c) = st.brush {
+                            brushes.solid.SetColor(&to_d2d_color(c));
+                            rt.DrawRectangle(&rect, &brushes.solid, st.width, None);
+                        }
                     }
                 }
-                layout::Shape::Curve {
-                    start,
-                    segments,
-                    color,
-                    width,
-                    glow_halo,
+                layout::Shape::Polyline {
+                    points,
+                    stroke,
                     blend,
                 } => {
                     set_blend(*blend, &mut current_blend);
+                    if let layout::Brush::Solid(c) = stroke.brush {
+                        brushes.solid.SetColor(&to_d2d_color(c));
+                        let style = match stroke.dash {
+                            layout::DashKind::Solid => Some(&indep.stroke_smooth),
+                            layout::DashKind::Grid => Some(&indep.stroke_grid_dash),
+                            layout::DashKind::Mark => Some(&indep.stroke_mark_dash),
+                        };
+                        for win in points.windows(2) {
+                            rt.DrawLine(
+                                to_vec2(win[0]),
+                                to_vec2(win[1]),
+                                &brushes.solid,
+                                stroke.width,
+                                style,
+                            );
+                        }
+                    }
+                }
+                layout::Shape::Path {
+                    start,
+                    segments,
+                    stroke,
+                    blend,
+                    ..
+                } => {
+                    set_blend(*blend, &mut current_blend);
+                    let Some(st) = stroke else { continue };
+                    let layout::Brush::Solid(color) = st.brush else {
+                        continue;
+                    };
                     if let Ok(path) = indep.d2d_factory.CreatePathGeometry() {
                         if let Ok(sink) = path.Open() {
                             sink.BeginFigure(to_vec2(*start), D2D1_FIGURE_BEGIN_HOLLOW);
                             for seg in segments {
-                                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                                    point1: to_vec2(seg.c1),
-                                    point2: to_vec2(seg.c2),
-                                    point3: to_vec2(seg.end),
-                                });
+                                match seg {
+                                    layout::PathSegment::LineTo(p) => sink.AddLine(to_vec2(*p)),
+                                    layout::PathSegment::CubicTo { c1, c2, end } => {
+                                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                                            point1: to_vec2(*c1),
+                                            point2: to_vec2(*c2),
+                                            point3: to_vec2(*end),
+                                        });
+                                    }
+                                }
                             }
                             sink.EndFigure(D2D1_FIGURE_END_OPEN);
                             let _ = sink.Close();
@@ -1359,8 +842,10 @@ fn draw_shapes(
                             // Untuk garis rata-rata pada glow bundle, gambar 3 lapisan lebar
                             // ber-alpha rendah dengan additive blend untuk meniru `shadowBlur = 10`
                             // di HTML Canvas TANPA mengalokasikan bitmap offscreen Gaussian blur.
-                            if *glow_halo {
-                                for (halo_w, halo_a) in [(11.0_f32, 0.045_f32), (6.0, 0.085), (3.0, 0.16)] {
+                            if st.glow_halo {
+                                for (halo_w, halo_a) in
+                                    [(11.0_f32, 0.045_f32), (6.0, 0.085), (3.0, 0.16)]
+                                {
                                     brushes
                                         .solid
                                         .SetColor(&to_d2d_color(color.with_alpha(halo_a)));
@@ -1373,63 +858,74 @@ fn draw_shapes(
                                 }
                             }
 
-                            brushes.solid.SetColor(&to_d2d_color(*color));
+                            brushes.solid.SetColor(&to_d2d_color(color));
                             rt.DrawGeometry(
                                 &path,
                                 &brushes.solid,
-                                *width,
+                                st.width,
                                 Some(&indep.stroke_smooth),
                             );
                         }
                     }
                 }
-                layout::Shape::RadialGlow {
+                layout::Shape::Circle {
                     center,
                     radius,
+                    fill,
                     blend,
                     ..
                 } => {
                     set_blend(*blend, &mut current_blend);
-                    brushes.peak_glow.SetCenter(to_vec2(*center));
-                    brushes.peak_glow.SetRadiusX(*radius);
-                    brushes.peak_glow.SetRadiusY(*radius);
                     let ellipse = D2D1_ELLIPSE {
                         point: to_vec2(*center),
                         radiusX: *radius,
                         radiusY: *radius,
                     };
-                    rt.FillEllipse(&ellipse, &brushes.peak_glow);
+                    match fill {
+                        Some(layout::Brush::RadialGradient { .. }) => {
+                            brushes.peak_glow.SetCenter(to_vec2(*center));
+                            brushes.peak_glow.SetRadiusX(*radius);
+                            brushes.peak_glow.SetRadiusY(*radius);
+                            rt.FillEllipse(&ellipse, &brushes.peak_glow);
+                        }
+                        Some(layout::Brush::Solid(c)) => {
+                            brushes.solid.SetColor(&to_d2d_color(*c));
+                            rt.FillEllipse(&ellipse, &brushes.solid);
+                        }
+                        _ => {}
+                    }
                 }
                 layout::Shape::Text {
-                    x,
-                    y,
-                    w,
-                    h,
+                    pos,
                     text,
+                    size,
+                    weight,
                     color,
                     align,
-                    font,
                 } => {
                     set_blend(layout::BlendMode::Normal, &mut current_blend);
                     brushes.solid.SetColor(&to_d2d_color(*color));
-                    let fmt = match (font, align) {
-                        (layout::FontStyle::Title, _) => &indep.fmt_title,
-                        (layout::FontStyle::Status, _) => &indep.fmt_status_right,
-                        (layout::FontStyle::Axis, layout::TextAlign::Center) => {
-                            &indep.fmt_axis_center
+                    let fmt = match (weight, align, *size <= 9.5) {
+                        (layout::FontWeight::SemiBold | layout::FontWeight::Bold, _, _) => {
+                            &indep.fmt_title
                         }
-                        (layout::FontStyle::Axis, _) => &indep.fmt_axis_right,
-                        (layout::FontStyle::Label, layout::TextAlign::Right) => {
-                            &indep.fmt_label_right
-                        }
-                        (layout::FontStyle::Label, _) => &indep.fmt_label_left,
+                        (_, layout::TextAlign::Center, _) => &indep.fmt_axis_center,
+                        (_, layout::TextAlign::Right, true) => &indep.fmt_axis_right,
+                        (_, layout::TextAlign::Right, false) => &indep.fmt_label_right,
+                        (_, layout::TextAlign::Left, _) => &indep.fmt_label_left,
                     };
                     let utf16: Vec<u16> = text.encode_utf16().collect();
+                    let box_w = 320.0;
+                    let (left, right) = match align {
+                        layout::TextAlign::Left => (pos.x, pos.x + box_w),
+                        layout::TextAlign::Center => (pos.x - box_w * 0.5, pos.x + box_w * 0.5),
+                        layout::TextAlign::Right => (pos.x - box_w, pos.x),
+                    };
                     let rect = D2D_RECT_F {
-                        left: *x,
-                        top: *y,
-                        right: x + w,
-                        bottom: y + h,
+                        left,
+                        top: pos.y - size * 1.05,
+                        right,
+                        bottom: pos.y + size * 0.35,
                     };
                     rt.DrawText(
                         &utf16,
