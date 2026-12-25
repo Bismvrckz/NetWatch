@@ -116,6 +116,16 @@ impl ProcessByteTracker {
             .record_at(minute_index, sent, recv);
     }
 
+    /// Forget programs with no traffic in the whole history window.
+    pub fn prune_idle(&mut self) {
+        let minute = self.started_at.elapsed().as_secs() / 60;
+        self.by_process.retain(|_, h| {
+            h.slots
+                .iter()
+                .any(|s| s.initialized && minute.saturating_sub(s.minute_index) < MINUTE_SLOTS as u64)
+        });
+    }
+
     /// Snapshot plus the clock it was taken at, in seconds: the last slot is minute `secs / 60`.
     pub fn snapshot(&self) -> (HashMap<String, ProcessByteSnapshot>, f64) {
         let elapsed = self.started_at.elapsed();

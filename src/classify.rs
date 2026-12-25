@@ -36,6 +36,11 @@ pub struct Classifier {
     pub hash_wanted: Vec<String>,
 }
 
+/// Remembered destinations per process; keeps RAM and `state.json` bounded.
+const MAX_SEEN_PER_PROCESS: usize = 2_000;
+/// Destinations with beacon timing kept at once.
+const MAX_BEACON_KEYS: usize = 10_000;
+
 pub struct ClassifyInput<'a> {
     pub proc_info: &'a ProcInfo,
     pub parent_name: Option<&'a str>,
@@ -82,6 +87,26 @@ impl Classifier {
         }
     }
 
+    /// Drop beacon timing for destinations silent for a day; beaconing only looks at gaps of up to
+    /// one hour, so nothing it could still detect is lost.
+    pub fn prune_stale(&mut self) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let before = self.beacon_windows.len();
+        self.beacon_windows
+            .retain(|_, q| q.back().is_some_and(|&t| now.saturating_sub(t) < 86_400));
+        if self.beacon_windows.len() > MAX_BEACON_KEYS {
+            // Keep the most recently contacted destinations.
+            let mut last: Vec<u64> = self.beacon_windows.values().filter_map(|q| q.back().copied()).collect();
+            let cut = last.len() - MAX_BEACON_KEYS;
+            let oldest_kept = *last.select_nth_unstable(cut).1;
+            self.beacon_windows.retain(|_, q| q.back().is_some_and(|&t| t >= oldest_kept));
+        }
+        if self.beacon_windows.len() != before {
+            self.beacon_windows.shrink_to_fit();
+            self.state_dirty = true;
+        }
+    }
+
     /// Bersihkan seluruh state pembelajaran (dipanggil dari tombol "Reset learned state" di Settings).
     pub fn reset_learned_state(&mut self) {
         self.seen_processes.clear();
@@ -114,11 +139,13 @@ impl Classifier {
             format!("{}:{}", host, remote_port)
         };
 
-        let inserted = self
-            .seen_destinations
-            .entry(proc_key)
-            .or_default()
-            .insert(dest_key);
+        let seen = self.seen_destinations.entry(proc_key).or_default();
+        // shortcut: past the cap (torrent and game clients) new hosts are not remembered or flagged;
+        // store last-seen times and evict the oldest if "New" must stay exact for those apps.
+        if seen.len() >= MAX_SEEN_PER_PROCESS {
+            return false;
+        }
+        let inserted = seen.insert(dest_key);
         if inserted {
             self.state_dirty = true;
         }

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::Receiver;
 
@@ -18,6 +18,12 @@ use crate::stats::{
     EventKind, EventRateSnapshot, EventRateTracker, ProcessByteSnapshot, ProcessByteTracker,
 };
 use crate::strings::{Reason, ReasonKey, format_reasons_list};
+
+/// History kept in memory: connections finished longer ago than this are dropped (the JSONL log
+/// still has them). One hour matches the longest window the dashboard draws.
+const HISTORY_KEEP: Duration = Duration::from_secs(3600);
+/// Hard cap on finished connections, so a port scan or a busy hour cannot fill RAM.
+const MAX_FINISHED: usize = 5_000;
 
 #[derive(Debug, Clone)]
 pub struct SuspiciousAlert {
@@ -665,7 +671,47 @@ impl Aggregator {
 
         if self.last_prune.elapsed().as_secs() >= 60 {
             self.proc_cache.prune_exited();
+            self.classifier.prune_stale();
+            self.byte_tracker.prune_idle();
             self.last_prune = Instant::now();
+        }
+    }
+
+    /// Forget finished connections. `in_tables` holds every socket Windows still lists: those are
+    /// alive however long they stay silent. UDP and ICMP have no close event, so there "finished"
+    /// means gone from the tables and idle.
+    fn prune_connections(&mut self, now: Instant, in_tables: &HashSet<ConnectionKey>) {
+        let idle = |c: &Connection| now.saturating_duration_since(c.last_seen);
+        self.map.retain(|k, c| {
+            if c.direction == Direction::Listen {
+                return in_tables.contains(k) || idle(c) < HISTORY_KEEP;
+            }
+            (!c.closed && in_tables.contains(k)) || idle(c) < HISTORY_KEEP
+        });
+        if self.map.len() > MAX_FINISHED {
+            let mut finished: Vec<(Instant, ConnectionKey)> = self
+                .map
+                .iter()
+                .filter(|(k, c)| c.closed || !in_tables.contains(*k))
+                .map(|(k, c)| (c.last_seen, k.clone()))
+                .collect();
+            if finished.len() > MAX_FINISHED {
+                finished.sort_unstable_by_key(|(seen, _)| *seen);
+                for (_, k) in &finished[..finished.len() - MAX_FINISHED] {
+                    self.map.remove(k);
+                }
+            }
+        }
+        if self.map.capacity() > self.map.len() * 4 + 256 {
+            self.map.shrink_to(self.map.len() * 2);
+        }
+        if !self.wfp_blocked_counts.is_empty() {
+            let live: HashSet<(u32, std::net::IpAddr, u16)> = self
+                .map
+                .keys()
+                .map(|k| (k.pid, k.remote_addr, k.remote_port))
+                .collect();
+            self.wfp_blocked_counts.retain(|k, _| live.contains(k));
         }
     }
 
@@ -683,6 +729,19 @@ impl Aggregator {
 
         // Set kunci aktif dari snapshot untuk menandai koneksi TCP yang sudah tidak ada di tabel sebagai closed
         let mut active_tcp_keys: HashSet<ConnectionKey> = HashSet::new();
+        let mut in_tables: HashSet<ConnectionKey> = HashSet::with_capacity(entries.len());
+        // TIME_WAIT rows belong to PID 0. When the real owner's connection is already known they are
+        // its leftovers, not something capture missed.
+        let known: HashSet<(Proto, std::net::IpAddr, u16, std::net::IpAddr, u16)> =
+            if entries.iter().any(|e| e.pid == 0) {
+                self.map
+                    .keys()
+                    .filter(|k| k.pid != 0)
+                    .map(|k| (k.proto, k.local_addr, k.local_port, k.remote_addr, k.remote_port))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
 
         for e in entries {
             let key = ConnectionKey {
@@ -694,9 +753,16 @@ impl Aggregator {
                 remote_port: e.remote_port,
             };
 
+            if e.pid == 0
+                && known.contains(&(e.proto, e.local_addr, e.local_port, e.remote_addr, e.remote_port))
+            {
+                continue;
+            }
+
             if e.proto == Proto::Tcp && !e.is_listen {
                 active_tcp_keys.insert(key.clone());
             }
+            in_tables.insert(key.clone());
 
             if !self.map.contains_key(&key) {
                 // Jika snapshot melaporkan socket UDP lokal (0.0.0.0:port), jangan tandai snapshot_only
@@ -811,6 +877,8 @@ impl Aggregator {
                 }
             }
         }
+
+        self.prune_connections(now, &in_tables);
     }
 
     pub fn publish(&mut self, shared: &Arc<RwLock<SharedState>>) {
@@ -1143,6 +1211,51 @@ mod tests {
         assert!(agg.map.is_empty());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn finished_connections_are_forgotten_but_live_ones_stay() {
+        let dir = std::env::temp_dir().join(format!("netwatch_agg_prune_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let mut agg = Aggregator::new(
+            Classifier::new(load_rules(&dir.join("none.toml")), WhitelistConfig::default(), PersistentState::default()),
+            JsonlLogger::new(dir.join("logs"), 30),
+            dir.join("state.json"),
+            dir.join("whitelist.toml"),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let local = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+        let remote = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+        let net = |sport: u16, is_disconnect: bool| ConnEvent::Network {
+            pid: 999_999, proto: Proto::Tcp, is_send: false, is_connect: !is_disconnect, is_accept: false,
+            is_disconnect, saddr: local, sport, daddr: remote, dport: 443, size: 0, at: Instant::now(),
+        };
+        let row = |pid: u32, local_port: u16| SnapshotEntry {
+            pid, proto: Proto::Tcp, local_addr: local, local_port, remote_addr: remote, remote_port: 443, is_listen: false, tcp_state: None,
+        };
+
+        agg.handle_event(net(1, false)); // stays open and silent
+        for p in 2..=(MAX_FINISHED as u16 + 50) {
+            agg.handle_event(net(p, false));
+            agg.handle_event(net(p, true));
+        }
+        // The cap applies at the next reconcile; a TIME_WAIT row (PID 0) of a known connection adds nothing.
+        let newest = MAX_FINISHED as u16 + 50;
+        agg.reconcile_snapshot(vec![row(999_999, 1), row(0, newest)], false);
+        assert_eq!(agg.map.len(), MAX_FINISHED + 1);
+        assert!(agg.map.keys().all(|k| k.pid != 0));
+
+        // Two hours later only the connection Windows still lists is left.
+        let later = Instant::now() + Duration::from_secs(7200);
+        let open: HashSet<ConnectionKey> = agg.map.keys().filter(|k| k.local_port == 1).cloned().collect();
+        agg.prune_connections(later, &open);
+        assert_eq!(agg.map.len(), 1);
+        assert!(!agg.map.values().next().unwrap().closed);
+
+        // A row whose owner was never seen is still reported.
+        agg.reconcile_snapshot(vec![row(999_999, 1), row(0, 60_000)], false);
+        assert!(agg.map.keys().any(|k| k.pid == 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

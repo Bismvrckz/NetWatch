@@ -6,14 +6,14 @@ use std::path::Path;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
 use windows::Win32::Security::Cryptography::Catalog::{
     CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2,
     CryptCATAdminEnumCatalogFromHash, CryptCATAdminReleaseCatalogContext,
     CryptCATAdminReleaseContext, CryptCATCatalogInfoFromContext, CATALOG_INFO,
 };
 use windows::Win32::Security::Cryptography::{
-    CertGetNameStringW, BCRYPT_SHA256_ALGORITHM, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+    CertGetNameStringW, BCRYPT_SHA1_ALGORITHM, BCRYPT_SHA256_ALGORITHM, CERT_NAME_SIMPLE_DISPLAY_TYPE,
 };
 use windows::Win32::Security::WinTrust::{
     WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData,
@@ -412,7 +412,7 @@ fn refresh_visible_windows() -> HashSet<u32> {
 }
 
 /// Verifikasi tanda tangan digital file via WinVerifyTrust (file embedded, lalu fallback catalog).
-fn verify_file_signature(path: &str) -> SignatureStatus {
+pub fn verify_file_signature(path: &str) -> SignatureStatus {
     let wide_path: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
 
     // 1. Coba verifikasi embedded Authenticode signature terlebih dahulu
@@ -478,145 +478,116 @@ fn verify_embedded_signature(wide_path: &[u16]) -> Option<String> {
 }
 
 fn verify_catalog_signature(wide_path: &[u16]) -> Option<String> {
+    // Most system files are listed in SHA-256 catalogs; some packages still ship SHA-1 ones.
+    verify_catalog_with(wide_path, BCRYPT_SHA256_ALGORITHM)
+        .or_else(|| verify_catalog_with(wide_path, BCRYPT_SHA1_ALGORITHM))
+}
+
+fn verify_catalog_with(wide_path: &[u16], algorithm: PCWSTR) -> Option<String> {
     unsafe {
         let mut cat_admin: isize = 0;
-        if CryptCATAdminAcquireContext2(
-            &mut cat_admin,
-            None,
-            BCRYPT_SHA256_ALGORITHM,
-            None,
-            Some(0),
-        )
-        .is_err()
-        {
-            return None;
-        }
+        CryptCATAdminAcquireContext2(&mut cat_admin, None, algorithm, None, Some(0)).ok()?;
 
-        let file_handle = match CreateFileW(
-            PCWSTR(wide_path.as_ptr()),
-            0x8000_0000, // GENERIC_READ
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            None,
-        ) {
-            Ok(h) if h != INVALID_HANDLE_VALUE => h,
-            _ => {
-                let _ = CryptCATAdminReleaseContext(cat_admin, 0);
-                return None;
-            }
-        };
-
-        let mut hash_len: u32 = 0;
-        let _ = CryptCATAdminCalcHashFromFileHandle2(
-            cat_admin,
-            file_handle,
-            &mut hash_len,
-            None,
-            Some(0),
-        );
-        if hash_len == 0 {
+        let signer = (|| {
+            let file_handle = CreateFileW(
+                PCWSTR(wide_path.as_ptr()),
+                0x8000_0000, // GENERIC_READ
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+            .ok()?;
+            let signer = find_catalog_signer(cat_admin, file_handle, wide_path);
             let _ = CloseHandle(file_handle);
-            let _ = CryptCATAdminReleaseContext(cat_admin, 0);
+            signer
+        })();
+
+        let _ = CryptCATAdminReleaseContext(cat_admin, 0);
+        signer
+    }
+}
+
+/// Try every catalog that lists this file's hash. The first one is not always the valid one:
+/// after an update, a superseded catalog can come first.
+unsafe fn find_catalog_signer(cat_admin: isize, file_handle: HANDLE, wide_path: &[u16]) -> Option<String> {
+    unsafe {
+        let mut hash_len: u32 = 0;
+        let _ = CryptCATAdminCalcHashFromFileHandle2(cat_admin, file_handle, &mut hash_len, None, Some(0));
+        if hash_len == 0 {
             return None;
         }
-
         let mut hash = vec![0u8; hash_len as usize];
-        if CryptCATAdminCalcHashFromFileHandle2(
+        CryptCATAdminCalcHashFromFileHandle2(
             cat_admin,
             file_handle,
             &mut hash_len,
             Some(hash.as_mut_ptr()),
             Some(0),
         )
-        .is_err()
-        {
-            let _ = CloseHandle(file_handle);
-            let _ = CryptCATAdminReleaseContext(cat_admin, 0);
-            return None;
-        }
+        .ok()?;
+        let member_tag: String = hash.iter().map(|b| format!("{b:02X}")).collect();
+        let member_tag_wide: Vec<u16> = member_tag.encode_utf16().chain(std::iter::once(0)).collect();
 
-        let cat_ctx = CryptCATAdminEnumCatalogFromHash(
-            cat_admin,
-            &hash,
-            Some(0),
-            None,
-        );
-        if cat_ctx == 0 {
-            let _ = CloseHandle(file_handle);
-            let _ = CryptCATAdminReleaseContext(cat_admin, 0);
-            return None;
-        }
-
-        let mut cat_info = CATALOG_INFO {
-            cbStruct: size_of::<CATALOG_INFO>() as u32,
-            wszCatalogFile: [0u16; 260],
-        };
-        if CryptCATCatalogInfoFromContext(cat_ctx, &mut cat_info, 0).is_err() {
-            let _ = CryptCATAdminReleaseCatalogContext(cat_admin, cat_ctx, 0);
-            let _ = CloseHandle(file_handle);
-            let _ = CryptCATAdminReleaseContext(cat_admin, 0);
-            return None;
-        }
-
-        let member_tag: String = hash.iter().map(|b| format!("{:02X}", b)).collect();
-        let member_tag_wide: Vec<u16> = member_tag
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-
-        let mut wci = WINTRUST_CATALOG_INFO {
-            cbStruct: size_of::<WINTRUST_CATALOG_INFO>() as u32,
-            pcwszCatalogFilePath: PCWSTR(cat_info.wszCatalogFile.as_ptr()),
-            pcwszMemberTag: PCWSTR(member_tag_wide.as_ptr()),
-            pcwszMemberFilePath: PCWSTR(wide_path.as_ptr()),
-            hMemberFile: file_handle,
-            pbCalculatedFileHash: hash.as_mut_ptr(),
-            cbCalculatedFileHash: hash_len,
-            ..Default::default()
-        };
-
-        let mut data = WINTRUST_DATA {
-            cbStruct: size_of::<WINTRUST_DATA>() as u32,
-            dwUIChoice: WINTRUST_DATA_UICHOICE(WTD_UI_NONE.0),
-            fdwRevocationChecks: WTD_REVOKE_NONE,
-            dwUnionChoice: WTD_CHOICE_CATALOG,
-            Anonymous: WINTRUST_DATA_0 {
-                pCatalog: &mut wci,
-            },
-            dwStateAction: WTD_STATEACTION_VERIFY,
-            ..Default::default()
-        };
-
-        let mut action: GUID = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-        let status = WinVerifyTrust(
-            HWND::default(),
-            &mut action,
-            (&mut data as *mut WINTRUST_DATA).cast::<c_void>(),
-        );
-
-        let signer = if status == 0 {
-            extract_signer_name(data.hWVTStateData)
-        } else {
-            None
-        };
-
-        data.dwStateAction = WTD_STATEACTION_CLOSE;
-        let _ = WinVerifyTrust(
-            HWND::default(),
-            &mut action,
-            (&mut data as *mut WINTRUST_DATA).cast::<c_void>(),
-        );
-
-        let _ = CryptCATAdminReleaseCatalogContext(cat_admin, cat_ctx, 0);
-        let _ = CloseHandle(file_handle);
-        let _ = CryptCATAdminReleaseContext(cat_admin, 0);
-
-        if status == 0 {
-            Some(signer.unwrap_or_else(|| "Signed (Catalog)".to_string()))
-        } else {
-            None
+        // Passing the previous context to Enum releases it, so only the context still held when
+        // the loop breaks needs an explicit release.
+        let mut prev: isize = 0;
+        loop {
+            let cat_ctx = CryptCATAdminEnumCatalogFromHash(
+                cat_admin,
+                &hash,
+                Some(0),
+                if prev == 0 { None } else { Some(&mut prev) },
+            );
+            if cat_ctx == 0 {
+                return None;
+            }
+            let mut cat_info = CATALOG_INFO {
+                cbStruct: size_of::<CATALOG_INFO>() as u32,
+                wszCatalogFile: [0u16; 260],
+            };
+            if CryptCATCatalogInfoFromContext(cat_ctx, &mut cat_info, 0).is_ok() {
+                let mut wci = WINTRUST_CATALOG_INFO {
+                    cbStruct: size_of::<WINTRUST_CATALOG_INFO>() as u32,
+                    pcwszCatalogFilePath: PCWSTR(cat_info.wszCatalogFile.as_ptr()),
+                    pcwszMemberTag: PCWSTR(member_tag_wide.as_ptr()),
+                    pcwszMemberFilePath: PCWSTR(wide_path.as_ptr()),
+                    hMemberFile: file_handle,
+                    pbCalculatedFileHash: hash.as_mut_ptr(),
+                    cbCalculatedFileHash: hash_len,
+                    // Tells WinVerifyTrust which hash algorithm this catalog context uses.
+                    hCatAdmin: cat_admin,
+                    ..Default::default()
+                };
+                let mut data = WINTRUST_DATA {
+                    cbStruct: size_of::<WINTRUST_DATA>() as u32,
+                    dwUIChoice: WINTRUST_DATA_UICHOICE(WTD_UI_NONE.0),
+                    fdwRevocationChecks: WTD_REVOKE_NONE,
+                    dwUnionChoice: WTD_CHOICE_CATALOG,
+                    Anonymous: WINTRUST_DATA_0 { pCatalog: &mut wci },
+                    dwStateAction: WTD_STATEACTION_VERIFY,
+                    ..Default::default()
+                };
+                let mut action: GUID = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+                let data_ptr = (&mut data as *mut WINTRUST_DATA).cast::<c_void>();
+                let status = WinVerifyTrust(HWND::default(), &mut action, data_ptr);
+                let signer = (status == 0).then(|| {
+                    extract_signer_name(data.hWVTStateData)
+                        .unwrap_or_else(|| "Signed (Catalog)".to_string())
+                });
+                data.dwStateAction = WTD_STATEACTION_CLOSE;
+                let _ = WinVerifyTrust(
+                    HWND::default(),
+                    &mut action,
+                    (&mut data as *mut WINTRUST_DATA).cast::<c_void>(),
+                );
+                if signer.is_some() {
+                    let _ = CryptCATAdminReleaseCatalogContext(cat_admin, cat_ctx, 0);
+                    return signer;
+                }
+            }
+            prev = cat_ctx;
         }
     }
 }
