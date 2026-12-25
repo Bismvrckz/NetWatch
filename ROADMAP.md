@@ -1,6 +1,6 @@
 # NetWatch — Roadmap (UI baru + data dashboard)
 
-Status: M1–M8 dari README selesai (lihat REPORT.md). Roadmap ini lanjutan: tampilan baru sesuai mockup
+Status: M1–M8 dari docs/BUILD-INSTRUCTIONS.md selesai (lihat REPORT.md). Roadmap ini lanjutan: tampilan baru sesuai mockup
 `design/mockup/index.html` + data backend yang dibutuhkan mockup itu.
 
 Keputusan yang sudah final (jangan diubah tanpa tanya pemilik):
@@ -23,7 +23,7 @@ Kolom **Siapa**:
 - **U** = butuh pemilik (keputusan, atau jalan sebagai admin).
 
 Aturan untuk yang mengerjakan task **G**:
-1. Baca README bagian 0 dulu, lalu task di sini, lalu `design/NOTES.md`.
+1. Baca docs/BUILD-INSTRUCTIONS.md (dulu README) bagian 0 dulu, lalu task di sini, lalu `design/NOTES.md`.
 2. Satu task = satu branch dari `devel`, nama `gemini/<ID>` (contoh `gemini/B1`). Jangan push ke `main`.
 3. **Jangan sentuh `src/ui/`** kecuali task-nya menyebut file itu. Task C jalan paralel di sana.
 4. Jangan tambah crate baru tanpa tanya. Pakai yang sudah ada di `Cargo.toml`.
@@ -42,7 +42,7 @@ Status: ☐ belum · ◐ jalan · ☑ selesai · ⛔ menunggu keputusan
 |---|---|---|---|---|
 | A1 | C | Commit pekerjaan UI yang belum di-commit (tema gelap/terang, DPI, icon, `theme.rs`, `assets/`, `design/`). | — | ☑ `git status` bersih di `devel`. |
 | A2 | C | `cargo test` bisa jalan: manifest `requireAdministrator` cuma ditempel ke binary, bukan ke test (`cargo:rustc-link-arg-bins`). | A1 | ☑ `cargo test` jalan tanpa UAC; test `fmt_bytes_units` lulus. |
-| A3 | U | Jalankan acceptance test README (butuh admin) dan catat hasilnya di REPORT.md. | A1 | Semua tes README punya hasil tertulis. |
+| A3 | U | Jalankan acceptance test docs/BUILD-INSTRUCTIONS.md (butuh admin) dan catat hasilnya di REPORT.md. | A1 | Semua tes README punya hasil tertulis. |
 
 ## Fase B — Data untuk dashboard (backend, cocok untuk Gemini)
 
@@ -129,7 +129,7 @@ Teknologi gambar: `ID2D1Factory` + `ID2D1HwndRenderTarget` di-cast ke `ID2D1Devi
 | P1 | G ◐ | Notifikasi toast Windows untuk Sus / Unusual / events lost, hormati quiet hours & rate limit (logika jadwal murni + test), klik toast buka tab Connections + pilih koneksi. | B7 |
 | P2 | C | Uji performa: RAM/CPU idle di tray, jendela terbuka (proses UI terpisah), RAM core setelah UI dibuka-tutup, 1000 koneksi/menit. Target: tray ≤ 20 MB, CPU idle < 1%. | V1–V5 |
 | P3 | U | Jalankan ulang acceptance test + uji pemakaian sehari-hari. | P2 |
-| P4 | G | README akhir (bahasa Inggris) + screenshot + batasan jujur (bagian 4.7 README). | P3 |
+| P4 | G | README akhir (bahasa Inggris) + screenshot + batasan jujur (bagian 4.7 docs/BUILD-INSTRUCTIONS.md). | P3 |
 | P5 | U ⛔ | Putuskan distribusi: zip portable / installer, code signing (berbayar). | P3 |
 
 ---

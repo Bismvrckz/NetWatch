@@ -3,3 +3,28 @@
 2 ICON "tray-green.ico"
 3 ICON "tray-yellow.ico"
 4 ICON "tray-red.ico"
+
+// Properties > Details of the exe. Keep the version equal to Cargo.toml (checked by a unit test).
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "NetWatch network monitor"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "InternalName", "netwatch"
+      VALUE "OriginalFilename", "netwatch.exe"
+      VALUE "ProductName", "NetWatch"
+      VALUE "ProductVersion", "0.1.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 0x04B0
+  END
+END
