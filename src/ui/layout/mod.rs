@@ -4,6 +4,7 @@
 //! unit-tested without a GPU or display and rendered by any 2D backend.
 
 pub mod beams;
+pub mod beams_motion;
 pub mod events;
 pub mod flow;
 pub mod frame;
@@ -181,6 +182,7 @@ mod tests {
                     inbound: false,
                     details: Vec::new(),
                 }],
+                ..Default::default()
             },
             (526.0, 756.0),
             bad_hover,

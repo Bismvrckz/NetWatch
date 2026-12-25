@@ -15,8 +15,8 @@ use crate::model::{Direction, Verdict};
 use crate::strings::{StrKey, t, tf1, tf2};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::beams::{
-    AlertBeam, BeamVerdict, BeamsData, BeamsLayout, ProcessStrand, StrandHoverInfo,
-    layout_beam_hover_card_lang, layout_beams_with_selection,
+    AlertBeam, BeamVerdict, BeamsData, BeamsLayout, ProcessStrand, RibbonClock, StrandHoverInfo,
+    layout_beam_hover_card_lang, layout_beams_split,
 };
 use crate::ui::layout::events::{
     ChartMark, EventsAnimParams, EventsData, EventsHoverInfo, EventsStripLayout,
@@ -353,13 +353,23 @@ pub fn snapshot_to_beams(snap: &SnapshotDto) -> BeamsData {
 /// - Alert beams: connections with `Suspicious`, `Unusual`, or `is_new_destination`, grouped
 ///   by `(process, service, dest, port, verdict)` so bursts combine into `conns`, capped at 7.
 pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> BeamsData {
-    // 1. Collect alert connections (SUS, UNUSUAL, or new destination).
     let latest_unix_ms = snap
         .connections
         .iter()
         .map(|c| c.first_seen_unix_ms)
         .max()
         .unwrap_or(0);
+    snapshot_to_beams_at(snap, lang, latest_unix_ms)
+}
+
+/// Same, with alert ages measured from `now_unix_ms`. The live UI passes the wall clock: ages
+/// relative to the newest connection made every beam hop when a connection opened.
+pub fn snapshot_to_beams_at(
+    snap: &SnapshotDto,
+    lang: LanguageSetting,
+    now_unix_ms: u64,
+) -> BeamsData {
+    // 1. Collect alert connections (SUS, UNUSUAL, or new destination).
 
     #[derive(Hash, PartialEq, Eq)]
     // One beam per process + service + verdict (not per destination): an app talking to 7 IPs
@@ -444,17 +454,17 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
     let mut alerting_procs: BTreeSet<String> = BTreeSet::new();
     let mut alerts = Vec::with_capacity(group_vec.len());
 
-    // Spread alerts across the 60-minute axis using their timestamps relative to `latest_unix_ms`.
+    // Spread alerts across the 60-minute axis using their timestamps relative to `now_unix_ms`.
     // When multiple alerts fall in the exact same minute (e.g. fresh startup), nudge slightly
     // so beams remain visually distinct instead of stacking on a single pixel column.
     let mut used_minutes: Vec<f32> = Vec::with_capacity(group_vec.len());
     for g in group_vec {
         alerting_procs.insert(g.rep.process_name.to_ascii_lowercase());
-        let age_ms = latest_unix_ms.saturating_sub(g.latest_unix_ms);
+        let age_ms = now_unix_ms.saturating_sub(g.latest_unix_ms);
         let age_min = (age_ms as f64 / 60_000.0) as f32;
         // Real time position. Beams that land on top of each other get only a small nudge
         // (1.5 min) so they stay readable without faking a time spread.
-        let mut minute = (59.0 - age_min).clamp(1.0, 59.0);
+        let mut minute = (60.0 - age_min).clamp(1.0, 59.0);
         while used_minutes.iter().any(|&m| (m - minute).abs() < 1.4) && minute > 1.5 {
             minute -= 1.5;
         }
@@ -497,7 +507,7 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
             .or_insert_with(|| c.process_name.clone());
     }
 
-    let mut strand_entries: Vec<(String, u64, bool, Vec<u64>)> = snap
+    let mut strand_entries: Vec<(String, u64, bool, Vec<f32>)> = snap
         .process_bytes
         .iter()
         .map(|(k, pb)| {
@@ -505,10 +515,10 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
             let display = case_lookup.get(&lower).cloned().unwrap_or_else(|| k.clone());
             let total = pb.total_sent.saturating_add(pb.total_recv);
             let has_alert = alerting_procs.contains(&lower);
-            let bytes_per_min: Vec<u64> = pb
+            let bytes_per_min: Vec<f32> = pb
                 .minutes
                 .iter()
-                .map(|&(s, r)| s.saturating_add(r))
+                .map(|&(s, r)| s.saturating_add(r) as f32)
                 .collect();
             (display, total, has_alert, bytes_per_min)
         })
@@ -531,7 +541,20 @@ pub fn snapshot_to_beams_lang(snap: &SnapshotDto, lang: LanguageSetting) -> Beam
         })
         .collect();
 
-    BeamsData { strands, alerts }
+    let clock = if snap.process_bytes_secs > 0.0 {
+        RibbonClock {
+            now_min: snap.process_bytes_secs / 60.0,
+            last_min: (snap.process_bytes_secs / 60.0).floor(),
+        }
+    } else {
+        RibbonClock::default()
+    };
+    BeamsData {
+        strands,
+        alerts,
+        clock,
+        scale_max: None,
+    }
 }
 
 /// Convert a [`SnapshotDto`] into Overview bottom-panel [`EventsData`] (English).
@@ -706,6 +729,7 @@ pub fn layout_overview_tab_animated(
             hover_sig: OverviewHoverSig::default(),
             beams_layout: BeamsLayout {
                 shapes: Vec::new(),
+                overlay: Vec::new(),
                 ruler_top_y: 0.0,
                 ruler_bottom_y: 0.0,
                 beam_hits: Vec::new(),
@@ -768,42 +792,19 @@ pub fn layout_overview_tab_animated(
         align: TextAlign::Left,
     });
 
-    let beams_origin = Point::new(panels.beams_panel.x + 14.0, panels.beams_panel.y + 36.0);
-    let beams_inner = Rect::new(
-        beams_origin.x,
-        beams_origin.y,
-        (panels.beams_panel.w - 28.0).max(40.0),
-        (panels.beams_panel.h - 46.0).max(40.0),
-    );
-    let beams_hover = hover.and_then(|p| local_point(p, beams_inner));
-    let mut beams_layout = layout_beams_with_selection(
+    let (beams_layout, beams_origin) = layout_beams_panel(
         beams_data,
-        (beams_inner.w, beams_inner.h),
-        beams_hover,
+        panels.beams_panel,
+        hover,
         selected_beam,
+        dark_theme,
         effects,
         lang,
+        beam_card_appear,
+        true,
     );
-
-    let mut beam_shapes = std::mem::take(&mut beams_layout.shapes);
-    if let Some(card) = &beams_layout.hover_card {
-        let mut card_shapes = layout_beam_hover_card_lang(card, lang);
-        let t_card = beam_card_appear.clamp(0.0, 1.0);
-        if t_card < 0.999 {
-            let slide = (1.0 - t_card) * 6.0;
-            translate_shapes(&mut card_shapes, 0.0, slide);
-            multiply_shapes_alpha(&mut card_shapes, t_card);
-        }
-        beam_shapes.extend(card_shapes);
-    }
-    if let Some(strand) = &beams_layout.hovered_strand {
-        push_strand_tooltip(&mut beam_shapes, strand, (beams_inner.w, beams_inner.h));
-    }
-    if !dark_theme {
-        remap_shapes_for_light_theme(&mut beam_shapes);
-    }
-    translate_shapes(&mut beam_shapes, beams_inner.x, beams_inner.y);
-    shapes.extend(beam_shapes);
+    shapes.extend_from_slice(&beams_layout.shapes);
+    shapes.extend_from_slice(&beams_layout.overlay);
 
     // ------------------------------------------------------------------------
     // 3. Bottom-left panel: Events per second
@@ -941,41 +942,18 @@ pub fn layout_overview_split(
         color: c.muted,
         align: TextAlign::Left,
     });
-    let beams_origin = Point::new(panels.beams_panel.x + 14.0, panels.beams_panel.y + 36.0);
-    let beams_inner = Rect::new(
-        beams_origin.x,
-        beams_origin.y,
-        (panels.beams_panel.w - 28.0).max(40.0),
-        (panels.beams_panel.h - 46.0).max(40.0),
-    );
-    let beams_hover = hover.and_then(|p| local_point(p, beams_inner));
-    let mut beams_layout = layout_beams_with_selection(
+    let (mut beams_layout, beams_origin) = layout_beams_panel(
         beams_data,
-        (beams_inner.w, beams_inner.h),
-        beams_hover,
+        panels.beams_panel,
+        hover,
         selected_beam,
+        dark_theme,
         effects,
         lang,
+        beam_card_appear,
+        true,
     );
-    let mut beam_shapes = std::mem::take(&mut beams_layout.shapes);
-    if let Some(card) = &beams_layout.hover_card {
-        let mut card_shapes = layout_beam_hover_card_lang(card, lang);
-        let t_card = beam_card_appear.clamp(0.0, 1.0);
-        if t_card < 0.999 {
-            let slide = (1.0 - t_card) * 6.0;
-            translate_shapes(&mut card_shapes, 0.0, slide);
-            multiply_shapes_alpha(&mut card_shapes, t_card);
-        }
-        beam_shapes.extend(card_shapes);
-    }
-    if let Some(strand) = &beams_layout.hovered_strand {
-        push_strand_tooltip(&mut beam_shapes, strand, (beams_inner.w, beams_inner.h));
-    }
-    if !dark_theme {
-        remap_shapes_for_light_theme(&mut beam_shapes);
-    }
-    translate_shapes(&mut beam_shapes, beams_inner.x, beams_inner.y);
-    static_shapes.extend(beam_shapes);
+    static_shapes.append(&mut beams_layout.shapes);
 
     // 3. Events panel: glass + title + axes go in static_shapes; moving curves in GPU strip;
     //    lightweight marks/legend/lost/hover in overlay_shapes.
@@ -1027,6 +1005,7 @@ pub fn layout_overview_split(
         remap_shapes_for_light_theme(&mut ev_overlay);
     }
     translate_shapes(&mut ev_overlay, events_inner.x, events_inner.y);
+    ev_overlay.append(&mut beams_layout.overlay);
 
     let strip_layout = strip_local.map(|sl| EventsStripLayout {
         clip_rect: Rect::new(
@@ -1068,19 +1047,64 @@ pub fn layout_overview_split(
     )
 }
 
+/// Lay out the beams panel content in window coordinates. The heavy fibres go to `shapes`
+/// (skipped when `with_base` is false); ribbon, labels, card and tooltip go to `overlay`.
+#[allow(clippy::too_many_arguments)]
+fn layout_beams_panel(
+    data: &BeamsData,
+    panel: Rect,
+    hover: Option<Point>,
+    selected_beam: Option<u64>,
+    dark_theme: bool,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+    beam_card_appear: f32,
+    with_base: bool,
+) -> (BeamsLayout, Point) {
+    let origin = Point::new(panel.x + 14.0, panel.y + 36.0);
+    let size = ((panel.w - 28.0).max(40.0), (panel.h - 46.0).max(40.0));
+    let inner = Rect::new(origin.x, origin.y, size.0, size.1);
+    let local_hover = hover.and_then(|p| local_point(p, inner));
+    let mut layout =
+        layout_beams_split(data, size, local_hover, selected_beam, effects, lang, with_base);
+    if let Some(card) = &layout.hover_card {
+        let mut card_shapes = layout_beam_hover_card_lang(card, lang);
+        let t_card = beam_card_appear.clamp(0.0, 1.0);
+        if t_card < 0.999 {
+            let slide = (1.0 - t_card) * 6.0;
+            translate_shapes(&mut card_shapes, 0.0, slide);
+            multiply_shapes_alpha(&mut card_shapes, t_card);
+        }
+        layout.overlay.extend(card_shapes);
+    }
+    if let Some(strand) = &layout.hovered_strand {
+        push_strand_tooltip(&mut layout.overlay, strand, size);
+    }
+    for shapes in [&mut layout.shapes, &mut layout.overlay] {
+        if !dark_theme {
+            remap_shapes_for_light_theme(shapes);
+        }
+        translate_shapes(shapes, origin.x, origin.y);
+    }
+    (layout, origin)
+}
+
 /// Fast path for ambient Overview frames when the static base bitmap is already cached:
 /// computes ONLY the GPU strip geometry and lightweight non-Bezier overlay (lost bands, marks,
-/// legend, hover tooltip).
+/// legend, hover tooltip), plus the moving ribbon of the beams panel.
 #[allow(clippy::too_many_arguments)]
 pub fn layout_overview_events_overlay_only(
+    beams_data: &BeamsData,
     events_data: &EventsData,
     content_rect: Rect,
     hover: Option<Point>,
+    selected_beam: Option<u64>,
     dark_theme: bool,
     effects: EffectsMode,
     lang: LanguageSetting,
     events_anim: EventsAnimParams,
     legend_override: Option<&[u64]>,
+    beam_card_appear: f32,
 ) -> OverviewEventsStrip {
     if !content_rect.is_finite() || content_rect.w < 1.0 || content_rect.h < 1.0 {
         return OverviewEventsStrip {
@@ -1114,6 +1138,18 @@ pub fn layout_overview_events_overlay_only(
         remap_shapes_for_light_theme(&mut ev_overlay);
     }
     translate_shapes(&mut ev_overlay, events_inner.x, events_inner.y);
+    let (mut beams_layout, _) = layout_beams_panel(
+        beams_data,
+        panels.beams_panel,
+        hover,
+        selected_beam,
+        dark_theme,
+        effects,
+        lang,
+        beam_card_appear,
+        false,
+    );
+    ev_overlay.append(&mut beams_layout.overlay);
 
     let strip_layout = strip_local.map(|sl| EventsStripLayout {
         clip_rect: Rect::new(
@@ -1605,6 +1641,7 @@ mod tests {
             processes: Vec::new(),
             event_rates: rate_tracker.snapshot_at(59_500),
             process_bytes: byte_tracker.snapshot_at(59),
+            process_bytes_secs: 0.0,
             events_processed: 500,
             events_per_sec: 42,
             events_lost: 12,

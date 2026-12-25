@@ -116,9 +116,10 @@ impl ProcessByteTracker {
             .record_at(minute_index, sent, recv);
     }
 
-    pub fn snapshot(&self) -> HashMap<String, ProcessByteSnapshot> {
-        let minute = self.started_at.elapsed().as_secs() / 60;
-        self.snapshot_at(minute)
+    /// Snapshot plus the clock it was taken at, in seconds: the last slot is minute `secs / 60`.
+    pub fn snapshot(&self) -> (HashMap<String, ProcessByteSnapshot>, f64) {
+        let elapsed = self.started_at.elapsed();
+        (self.snapshot_at(elapsed.as_secs() / 60), elapsed.as_secs_f64())
     }
 
     pub fn snapshot_at(&self, current_minute: u64) -> HashMap<String, ProcessByteSnapshot> {

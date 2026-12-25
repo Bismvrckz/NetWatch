@@ -14,7 +14,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use chrono::NaiveDate;
@@ -87,6 +87,7 @@ use crate::ui::effects::{
     unregister_wts_session_notification,
 };
 use crate::ui::layout::beams::{BEAM_HIT_RADIUS_X, BeamHit, BeamsData, hit_test_beam};
+use crate::ui::layout::beams_motion::BeamsInterpolator;
 use crate::ui::layout::events::{EventsAnimParams, EventsData, EventsInterpolator};
 use crate::ui::layout::flow::FlowData;
 use crate::ui::layout::frame::{
@@ -98,7 +99,7 @@ use crate::ui::layout::frame::{
 use crate::ui::overview::{
     OverviewHoverSig, build_overview_events_strip_shapes,
     layout_overview_events_overlay_only, layout_overview_split, layout_overview_tab_animated,
-    layout_overview_tab_with_selection, snapshot_to_beams_lang, snapshot_to_events_lang,
+    layout_overview_tab_with_selection, snapshot_to_beams_at, snapshot_to_events_lang,
     snapshot_to_flow_lang, snapshot_to_status,
 };
 use crate::ui::shapes::{BlendMode, Point, Shape, multiply_shapes_alpha};
@@ -449,7 +450,7 @@ struct WindowState {
     disconnected: bool,
     last_snapshot: SnapshotDto,
     flow_data: FlowData,
-    beams_data: BeamsData,
+    beams_interp: BeamsInterpolator,
     events_data: EventsData,
     events_interp: EventsInterpolator,
     overview_base_gen: u64,
@@ -538,6 +539,7 @@ impl WindowState {
         if self.animations_instant() {
             self.anim.finish_all();
             self.events_interp.finish();
+            self.beams_interp.finish();
         }
     }
 
@@ -644,7 +646,7 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             disconnected: false,
             last_snapshot: SnapshotDto::default(),
             flow_data: FlowData::default(),
-            beams_data: BeamsData::default(),
+            beams_interp: BeamsInterpolator::default(),
             events_data: EventsData::default(),
             events_interp: EventsInterpolator::new(),
             overview_base_gen: 1,
@@ -808,8 +810,11 @@ pub fn run_ui_window_with_source(source: Box<dyn UiDataSource>) -> anyhow::Resul
             let tweens_changed = state.anim.tick(dt_ms);
             let overview_motion = overview_motion_active(state);
             let events_changed = overview_motion && state.events_interp.tick(dt_ms, false);
+            if overview_motion {
+                state.beams_interp.tick(dt_ms);
+            }
 
-            if tweens_changed || events_changed || state.pending_repaint {
+            if tweens_changed || events_changed || overview_motion || state.pending_repaint {
                 state.pending_repaint = false;
                 if paint_frame(hwnd, state) {
                     let _ = ValidateRect(Some(hwnd), None);
@@ -1050,6 +1055,7 @@ unsafe extern "system" fn wnd_proc(
             if state.is_hidden {
                 state.anim.finish_all();
                 state.events_interp.finish();
+                state.beams_interp.finish();
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -1083,6 +1089,7 @@ unsafe extern "system" fn wnd_proc(
                 state.client_dip = (0.0, 0.0);
                 state.anim.finish_all();
                 state.events_interp.finish();
+                state.beams_interp.finish();
                 if !state.hwnd_search.0.is_null() && state.last_search_visible {
                     unsafe {
                         let _ = ShowWindow(state.hwnd_search, SW_HIDE);
@@ -1733,14 +1740,17 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
                 .expect("checked above")
                 .content_rect;
             let ev_strip = layout_overview_events_overlay_only(
+                state.beams_interp.data(),
                 &ev_data,
                 content_rect,
                 state.hover_pos,
+                state.selected_overview_beam,
                 dark,
                 state.effects_mode,
                 lang,
                 ev_anim,
                 legend_opt,
+                state.anim.beam_card_appear(),
             );
             let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
                 strip_key,
@@ -1788,7 +1798,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
         let beam_card_t = state.anim.beam_card_appear();
         let (ov, ev_strip) = layout_overview_split(
             &state.flow_data,
-            &state.beams_data,
+            state.beams_interp.data(),
             &ev_data,
             frame.content_rect,
             frame.eye_rect,
@@ -1868,7 +1878,7 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
     let scene_input = DashboardSceneInput {
         snapshot: &state.last_snapshot,
         flow: &state.flow_data,
-        beams: &state.beams_data,
+        beams: state.beams_interp.data(),
         events: &state.events_data,
         active_tab: state.active_tab,
         dark_theme: dark,
@@ -2116,7 +2126,7 @@ fn handle_mouse_move(hwnd: HWND, state: &mut WindowState, pt: Point) {
             if let Some(fl) = &state.last_frame_layout {
                 let ov = layout_overview_tab_with_selection(
                     &state.flow_data,
-                    &state.beams_data,
+                    state.beams_interp.data(),
                     &state.events_data,
                     fl.content_rect,
                     fl.eye_rect,
@@ -3290,12 +3300,17 @@ fn send_command(hwnd: HWND, state: &mut WindowState, cmd: UiToCore) {
 fn rebuild_overview_data(state: &mut WindowState) {
     let lang = state.settings.language;
     state.flow_data = snapshot_to_flow_lang(&state.last_snapshot, lang);
-    state.beams_data = snapshot_to_beams_lang(&state.last_snapshot, lang);
+    let now_unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let beams = snapshot_to_beams_at(&state.last_snapshot, lang, now_unix_ms);
     state.events_data = snapshot_to_events_lang(&state.last_snapshot, lang);
     let instant = state.animations_instant();
     state
         .events_interp
         .push_snapshot(state.events_data.clone(), instant);
+    // While paused no frames tick the ribbon clock, so show each snapshot as it is.
+    state.beams_interp.push_snapshot(beams, instant || state.paused);
     state.bump_overview_base();
 }
 

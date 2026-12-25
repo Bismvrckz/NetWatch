@@ -54,6 +54,8 @@ pub struct SharedState {
     pub wfp_active: bool,
     pub pending_alerts: Vec<SuspiciousAlert>,
     pub process_bytes: HashMap<String, ProcessByteSnapshot>,
+    /// Clock of `process_bytes` (see `ProcessByteTracker::snapshot`).
+    pub process_bytes_secs: f64,
     pub event_rates: EventRateSnapshot,
     pub trusted_processes: Vec<WhitelistedProcess>,
     pub trusted_destinations: Vec<WhitelistedDestination>,
@@ -839,7 +841,7 @@ impl Aggregator {
             guard.events_processed = self.events_processed;
             guard.events_per_sec = self.events_per_sec;
             guard.snapshot_only_count = snapshot_only_count;
-            guard.process_bytes = self.byte_tracker.snapshot();
+            (guard.process_bytes, guard.process_bytes_secs) = self.byte_tracker.snapshot();
             guard.event_rates = self.rate_tracker.snapshot();
             if guard.whitelist_version != self.whitelist_version {
                 guard.trusted_processes = self.classifier.whitelist.processes.clone();

@@ -581,7 +581,7 @@ fn mockup_beams_data() -> BeamsData {
                     let px_height =
                         amp * 1.7 * (0.55 + 0.45 * (m / 7.0 + seed).sin() * (m / 17.0 + seed * 2.0).sin())
                             + bump;
-                    (px_height.max(0.0) * 9.0 * 1024.0).round() as u64
+                    (px_height.max(0.0) * 9.0 * 1024.0) as f32
                 })
                 .collect();
             ProcessStrand {
@@ -714,7 +714,7 @@ fn mockup_beams_data() -> BeamsData {
         },
     ];
 
-    BeamsData { strands, alerts }
+    BeamsData { strands, alerts, ..Default::default() }
 }
 
 fn mockup_flow_data() -> FlowData {

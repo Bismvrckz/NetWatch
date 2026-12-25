@@ -327,6 +327,9 @@ pub struct SnapshotDto {
     pub processes: Vec<ProcessSummary>,
     pub event_rates: EventRateSnapshot,
     pub process_bytes: HashMap<String, ProcessByteSnapshot>,
+    /// Core clock of `process_bytes` in seconds; lets the UI scroll the ribbon between snapshots.
+    #[serde(default)]
+    pub process_bytes_secs: f64,
     pub events_processed: u64,
     pub events_per_sec: u64,
     pub events_lost: u32,
@@ -372,6 +375,7 @@ impl SnapshotDto {
 
         self.event_rates = state.event_rates.clone();
         self.process_bytes = state.process_bytes.clone();
+        self.process_bytes_secs = state.process_bytes_secs;
         self.events_processed = state.events_processed;
         self.events_per_sec = state.events_per_sec;
         self.events_lost = state.events_lost;
@@ -671,6 +675,7 @@ mod tests {
             processes: aggregate_processes(&[conn]),
             event_rates: rate_tracker.snapshot_at(900),
             process_bytes: byte_tracker.snapshot_at(0),
+            process_bytes_secs: 12.5,
             events_processed: 98765,
             events_per_sec: 120,
             events_lost: 2,
@@ -948,6 +953,7 @@ mod tests {
             processes: Vec::new(),
             event_rates: rate_tracker.snapshot_at(59_500),
             process_bytes: byte_tracker.snapshot_at(0),
+            process_bytes_secs: 12.5,
             events_processed: 500_000,
             events_per_sec: 850,
             events_lost: 0,

@@ -11,12 +11,12 @@
 
 use crate::config::LanguageSetting;
 use crate::strings::{StrKey, t};
-use crate::ui::anim::lerp_color;
+use crate::ui::anim::{lerp, lerp_color};
 use crate::ui::effects::EffectsMode;
 use crate::ui::layout::{Lcg, sanitize_f32};
 use crate::ui::shapes::{
     BlendMode, Brush, Color, DashKind, FontWeight, GradientStop, PathSegment, Point, Rect, Shape,
-    Stroke, TextAlign, catmull_rom_to_path,
+    Stroke, TextAlign,
 };
 use crate::ui::tabs::measure_text_w;
 
@@ -67,7 +67,7 @@ impl BeamVerdict {
 pub struct ProcessStrand {
     pub process: String,
     /// Bytes transferred per minute (sent + recv), oldest → newest (typically 60 slots).
-    pub bytes_per_min: Vec<u64>,
+    pub bytes_per_min: Vec<f32>,
     /// True if this process triggered an alert in the window (drawn brighter when idle).
     pub has_alert: bool,
 }
@@ -98,6 +98,32 @@ pub struct AlertBeam {
 pub struct BeamsData {
     pub strands: Vec<ProcessStrand>,
     pub alerts: Vec<AlertBeam>,
+    pub clock: RibbonClock,
+    /// Bytes/min at the top of the ribbon (`None` = largest value in `strands`).
+    pub scale_max: Option<f32>,
+}
+
+/// Where the ribbon's time axis is, in minutes since the core started counting bytes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RibbonClock {
+    pub now_min: f64,
+    /// Minute number of the last `bytes_per_min` slot (usually still filling up).
+    pub last_min: f64,
+}
+
+impl Default for RibbonClock {
+    /// For data without a clock: the newest slot is a complete minute.
+    fn default() -> Self {
+        Self { now_min: 60.0, last_min: 59.0 }
+    }
+}
+
+/// Largest bytes/min in the ribbon, with a 1 KB floor so an idle ribbon stays flat.
+pub(crate) fn ribbon_max(strands: &[ProcessStrand]) -> f32 {
+    strands
+        .iter()
+        .flat_map(|s| s.bytes_per_min.iter().copied())
+        .fold(1024.0, f32::max)
 }
 
 /// Hit-test geometry recorded for each beam (useful for debugging and unit tests).
@@ -139,6 +165,9 @@ pub struct StrandHoverInfo {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BeamsLayout {
     pub shapes: Vec<Shape>,
+    /// Moving parts (ribbon, anchor nodes, labels), drawn above `shapes` on every frame.
+    /// Only filled by [`layout_beams_split`].
+    pub overlay: Vec<Shape>,
     pub ruler_top_y: f32,
     pub ruler_bottom_y: f32,
     pub beam_hits: Vec<BeamHit>,
@@ -184,6 +213,8 @@ struct BeamsFrame {
     ribbon_top: f32,
     ribbon_base: f32,
     max_bytes: f32,
+    /// One curve per strand: x = minute (`0.0..=60.0`), y = DIP.
+    curves: Vec<Vec<Point>>,
 }
 
 impl BeamsFrame {
@@ -201,15 +232,7 @@ impl BeamsFrame {
             return None;
         }
 
-        let max_bytes = data
-            .strands
-            .iter()
-            .flat_map(|s| s.bytes_per_min.iter().copied())
-            .max()
-            .unwrap_or(0)
-            .max(1024) as f32;
-
-        Some(Self {
+        let mut frame = Self {
             w,
             h,
             x0,
@@ -219,8 +242,20 @@ impl BeamsFrame {
             rb,
             ribbon_top: 24.0_f32.min(ry * 0.25),
             ribbon_base: (ry - 10.0).max(26.0),
-            max_bytes,
-        })
+            max_bytes: data.scale_max.unwrap_or_else(|| ribbon_max(&data.strands)),
+            curves: Vec::new(),
+        };
+        frame.curves = data
+            .strands
+            .iter()
+            .map(|s| {
+                ribbon_points(s, &data.clock)
+                    .into_iter()
+                    .map(|(m, bytes)| Point::new(m, frame.bytes_y(bytes)))
+                    .collect()
+            })
+            .collect();
+        Some(frame)
     }
 
     fn x_at(&self, minute: f32) -> f32 {
@@ -233,34 +268,8 @@ impl BeamsFrame {
         self.rt + (s / 100.0) * (self.rb - self.rt)
     }
 
-    /// Sample a process strand's bytes/min smoothly at continuous minute `m` (`0.0..=60.0`),
-    /// applying a gentle 3-tap smoothing kernel so noisy 1-minute spikes flow as organic curves.
-    fn sample_bytes(&self, strand: &ProcessStrand, m: f32) -> f32 {
-        let len = strand.bytes_per_min.len();
-        if len == 0 {
-            return 0.0;
-        }
-        if len == 1 {
-            return strand.bytes_per_min[0] as f32;
-        }
-        let smoothed_at = |idx: usize| -> f32 {
-            let prev = strand.bytes_per_min[idx.saturating_sub(1)] as f32;
-            let cur = strand.bytes_per_min[idx] as f32;
-            let next = strand.bytes_per_min[(idx + 1).min(len - 1)] as f32;
-            prev * 0.22 + cur * 0.56 + next * 0.22
-        };
-        let pos = (m.clamp(0.0, 60.0) / 60.0) * (len - 1) as f32;
-        let lo = (pos.floor() as usize).min(len - 1);
-        let hi = (lo + 1).min(len - 1);
-        let frac = pos - lo as f32;
-        let a = smoothed_at(lo);
-        let b = smoothed_at(hi);
-        a + (b - a) * frac
-    }
-
-    /// Y-coordinate of a process strand at minute `m`. Higher bytes/min rises upward.
-    fn strand_y(&self, strand: &ProcessStrand, m: f32) -> f32 {
-        let bytes = self.sample_bytes(strand, m);
+    /// Y-coordinate for a bytes/min value. Higher bytes/min rises upward.
+    fn bytes_y(&self, bytes: f32) -> f32 {
         let span = (self.ribbon_base - self.ribbon_top).max(1.0);
         // Log scale: one big burst (e.g. a download manager) used to flatten every other
         // process into a single line on the baseline. ln(1+x) keeps small traffic visible.
@@ -268,6 +277,18 @@ impl BeamsFrame {
             .clamp(0.0, 1.0)
             * span;
         self.ribbon_base - height
+    }
+
+    /// Y-coordinate of strand `idx` at minute `m`, on the drawn curve.
+    fn strand_y(&self, idx: usize, m: f32) -> f32 {
+        let pts = &self.curves[idx];
+        let i = pts.partition_point(|p| p.x <= m).clamp(1, pts.len() - 1);
+        let (a, b) = (pts[i - 1], pts[i]);
+        let h = b.x - a.x;
+        let t = ((m - a.x) / h).clamp(0.0, 1.0);
+        let (c1, c2) = (a.y + curve_slope(pts, i - 1) * h / 3.0, b.y - curve_slope(pts, i) * h / 3.0);
+        let u = 1.0 - t;
+        u * u * u * a.y + 3.0 * u * u * t * c1 + 3.0 * u * t * t * c2 + t * t * t * b.y
     }
 
     /// Find the index of the source process strand in the ribbon for `alert` (case-insensitive,
@@ -289,10 +310,59 @@ impl BeamsFrame {
     /// Find the starting Y on the ribbon for an alert (matching its process strand if present).
     fn alert_start_y(&self, strands: &[ProcessStrand], alert: &AlertBeam) -> (Option<usize>, f32) {
         match self.match_strand_idx(strands, alert) {
-            Some(idx) => (Some(idx), self.strand_y(&strands[idx], alert.minute)),
+            Some(idx) => (Some(idx), self.strand_y(idx, alert.minute)),
             None => (None, (self.ribbon_base - 18.0).max(self.ribbon_top)),
         }
     }
+}
+
+/// Smoothed `(minute, bytes/min)` points of a strand, oldest first, from minute 0 to 60.
+///
+/// Every formula here gives the same value just before and just after a minute change, so the
+/// ribbon glides through it. The minute in progress is shown as "bytes in the last 60 s" (its
+/// bytes plus the not-yet-replaced share of the previous minute); its raw count restarts at 0.
+fn ribbon_points(strand: &ProcessStrand, clock: &RibbonClock) -> Vec<(f32, f32)> {
+    let slots = &strand.bytes_per_min;
+    if slots.is_empty() {
+        return vec![(0.0, 0.0), (60.0, 0.0)];
+    }
+    let past_last = clock.now_min - clock.last_min;
+    let phase = (past_last - past_last.floor()) as f32;
+    let cur = slots.len() as i64 - 1 + past_last.floor() as i64;
+    let at = |i: i64| -> f32 {
+        // Before the history: hold the oldest value. After it (late snapshot): nothing yet.
+        slots.get(i.max(0) as usize).copied().unwrap_or(0.0)
+    };
+    let last_60s = at(cur) + at(cur - 1) * (1.0 - phase);
+    // Gentle 3-tap smoothing so noisy 1-minute spikes flow as organic curves.
+    let smooth = |i: i64| -> f32 {
+        let next = if i == cur - 1 { last_60s } else { at(i + 1) };
+        at(i - 1) * 0.22 + at(i) * 0.56 + next * 0.22
+    };
+
+    let mut pts = Vec::with_capacity(62);
+    pts.push((0.0, lerp(smooth(cur - 61), smooth(cur - 60), phase)));
+    for i in (cur - 60)..cur {
+        let m = 60.0 - phase - (cur - 1 - i) as f32;
+        if m > 1e-3 && m < 60.0 - 1e-3 {
+            pts.push((m, smooth(i)));
+        }
+    }
+    pts.push((60.0, lerp(smooth(cur - 1), at(cur - 1) * 0.22 + last_60s * 0.78, phase)));
+    pts
+}
+
+/// Linear bytes/min lookup in [`ribbon_points`] output, for the tooltip.
+fn bytes_at(pts: &[(f32, f32)], m: f32) -> f32 {
+    let i = pts.partition_point(|p| p.0 <= m).clamp(1, pts.len() - 1);
+    let (a, b) = (pts[i - 1], pts[i]);
+    lerp(a.1, b.1, (m - a.0) / (b.0 - a.0))
+}
+
+/// Curve slope at point `i`, correct for uneven spacing (the points next to both edges).
+fn curve_slope(pts: &[Point], i: usize) -> f32 {
+    let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(pts.len() - 1)]);
+    (b.y - a.y) / (b.x - a.x)
 }
 
 /// Precomputed per-alert geometry shared between hit-testing, drawing, and travelling pulses.
@@ -320,19 +390,14 @@ fn beam_spine_points(b: &ComputedBeam<'_>) -> (Point, Point, Point, Point) {
 /// Compute normalized traffic weight (`0.0..=1.0`) for each process strand so busier strands
 /// render slightly fuller while quiet strands stay delicate.
 pub(crate) fn strand_traffic_weights(strands: &[ProcessStrand]) -> Vec<f32> {
-    let totals: Vec<u64> = strands
+    let totals: Vec<f32> = strands
         .iter()
-        .map(|s| {
-            s.bytes_per_min
-                .iter()
-                .copied()
-                .fold(0u64, u64::saturating_add)
-        })
+        .map(|s| s.bytes_per_min.iter().sum())
         .collect();
-    let max_total = totals.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let max_total = totals.iter().copied().fold(1.0, f32::max);
     totals
         .into_iter()
-        .map(|tot| (tot as f32 / max_total).sqrt().clamp(0.0, 1.0))
+        .map(|tot| (tot / max_total).sqrt().clamp(0.0, 1.0))
         .collect()
 }
 
@@ -371,10 +436,27 @@ pub fn layout_beams_with_selection(
     effects: EffectsMode,
     lang: LanguageSetting,
 ) -> BeamsLayout {
+    let mut out = layout_beams_split(data, size, hover, selected_beam, effects, lang, true);
+    out.shapes.append(&mut out.overlay);
+    out
+}
+
+/// Like [`layout_beams_with_selection`], with the moving parts kept apart in `overlay` so the
+/// heavy beam fibres can stay in a cached bitmap. `with_base = false` leaves `shapes` empty.
+pub fn layout_beams_split(
+    data: &BeamsData,
+    size: (f32, f32),
+    hover: Option<Point>,
+    selected_beam: Option<u64>,
+    effects: EffectsMode,
+    lang: LanguageSetting,
+    with_base: bool,
+) -> BeamsLayout {
     let (w, h) = (sanitize_f32(size.0), sanitize_f32(size.1));
     let Some(frame) = BeamsFrame::new(data, w, h) else {
         return BeamsLayout {
             shapes: Vec::new(),
+            overlay: Vec::new(),
             ruler_top_y: 0.0,
             ruler_bottom_y: 0.0,
             beam_hits: Vec::new(),
@@ -443,22 +525,28 @@ pub fn layout_beams_with_selection(
         focused_beam_ref.map(|b| b.alert.verdict.color())
     };
 
-    let mut shapes = Vec::with_capacity(288);
-    push_time_axis(&mut shapes, &frame, lang);
-    push_risk_ruler(&mut shapes, &frame, lang);
+    let mut shapes = Vec::new();
+    if with_base {
+        shapes.reserve(288);
+        push_time_axis(&mut shapes, &frame, lang);
+        push_risk_ruler(&mut shapes, &frame, lang);
+        push_beams(&mut shapes, &computed, active_focus, effects);
+    }
+    let mut overlay = Vec::with_capacity(64);
     push_ribbon(
-        &mut shapes,
-        &data.strands,
+        &mut overlay,
+        data,
         highlighted_strand_idx,
         highlight_tint,
         &frame,
         effects,
     );
-    push_beams(&mut shapes, &computed, active_focus, effects);
-    push_beam_labels(&mut shapes, &computed, hovered_beam, selected_beam, &frame, lang);
+    push_beam_anchors(&mut overlay, &computed, active_focus, effects);
+    push_beam_labels(&mut overlay, &computed, hovered_beam, selected_beam, &frame, lang);
 
     BeamsLayout {
         shapes,
+        overlay,
         ruler_top_y: frame.rt,
         ruler_bottom_y: frame.rb,
         beam_hits,
@@ -520,15 +608,15 @@ fn resolve_hover(
     if p.y < f.ry + 8.0 && p.x >= f.x0 && p.x <= f.x1 {
         let m = (((p.x - f.x0) / (f.x1 - f.x0)) * 60.0).clamp(0.0, 60.0);
         let mut best: Option<(usize, f32)> = None;
-        for (idx, strand) in data.strands.iter().enumerate() {
-            let dist = (f.strand_y(strand, m) - p.y).abs();
+        for idx in 0..data.strands.len() {
+            let dist = (f.strand_y(idx, m) - p.y).abs();
             if dist < 8.0 && best.is_none_or(|(_, d)| dist < d) {
                 best = Some((idx, dist));
             }
         }
         if let Some((idx, _)) = best {
             let strand = &data.strands[idx];
-            let kb_per_min = (f.sample_bytes(strand, m) / 1024.0).round() as u64;
+            let kb_per_min = (bytes_at(&ribbon_points(strand, &data.clock), m) / 1024.0).round() as u64;
             let info = StrandHoverInfo {
                 process: strand.process.clone(),
                 kb_per_min,
@@ -779,15 +867,14 @@ fn push_risk_ruler(shapes: &mut Vec<Shape>, f: &BeamsFrame, lang: LanguageSettin
 
 fn push_ribbon(
     shapes: &mut Vec<Shape>,
-    strands: &[ProcessStrand],
+    data: &BeamsData,
     highlighted_idx: Option<usize>,
     highlight_tint: Option<Color>,
     f: &BeamsFrame,
     effects: EffectsMode,
 ) {
     let simple = effects.is_simple();
-    // Smooth Catmull-Rom control points along the 60-minute window (37 samples -> silky waves).
-    let steps: usize = if simple { 30 } else { 36 };
+    let strands = &data.strands;
     let sub_strands = if simple { 1 } else { 3 };
     let blend = if simple {
         BlendMode::Normal
@@ -839,18 +926,22 @@ fn push_ribbon(
 
         for d in 0..sub_strands {
             let is_core = simple || d == 1;
-            let mut pts = Vec::with_capacity(steps + 1);
-            for step in 0..=steps {
-                let m = (step as f32 / steps as f32) * 60.0;
-                let spread_amp = 1.6 + weight * 2.2;
-                let offset = if is_core {
-                    0.0
-                } else {
-                    (d as f32 - 1.0) * spread_amp * (m / 5.5 + k as f32 * 0.9).sin()
-                };
-                let y = (f.strand_y(strand, m) + offset).clamp(min_y, max_y);
-                pts.push(Point::new(f.x_at(m), y));
-            }
+            // Wave phase follows absolute time, so the side strands travel with the data.
+            let spread_amp = 1.6 + weight * 2.2;
+            let first_min = (data.clock.now_min - 60.0) as f32;
+            let pts: Vec<Point> = f.curves[k]
+                .iter()
+                .map(|p| {
+                    let offset = if is_core {
+                        0.0
+                    } else {
+                        (d as f32 - 1.0)
+                            * spread_amp
+                            * ((first_min + p.x) / 5.5 + k as f32 * 0.9).sin()
+                    };
+                    Point::new(p.x, (p.y + offset).clamp(min_y, max_y))
+                })
+                .collect();
             let alpha = if is_core {
                 core_alpha
             } else {
@@ -859,21 +950,101 @@ fn push_ribbon(
             let width = if is_core { core_w } else { (core_w * 0.62).max(0.65) };
             let glow = is_core && !simple && (is_highlighted || (strand.has_alert && highlighted_idx.is_none()));
 
-            if let Some((start, segments)) = catmull_rom_to_path(&pts, min_y, max_y) {
-                shapes.push(Shape::Path {
-                    start,
-                    segments,
-                    closed: false,
-                    fill: None,
-                    stroke: Some(Stroke {
-                        brush: Brush::Solid(col.with_alpha(alpha.clamp(0.0, 1.0))),
-                        width,
-                        dash: DashKind::Solid,
-                        glow_halo: glow,
-                    }),
-                    blend,
-                });
-            }
+            let segments = (1..pts.len())
+                .map(|i| {
+                    let (a, b) = (pts[i - 1], pts[i]);
+                    let third = (b.x - a.x) / 3.0;
+                    let c1_y = a.y + curve_slope(&pts, i - 1) * third;
+                    let c2_y = b.y - curve_slope(&pts, i) * third;
+                    PathSegment::CubicTo {
+                        c1: Point::new(f.x_at(a.x + third), c1_y.clamp(min_y, max_y)),
+                        c2: Point::new(f.x_at(b.x - third), c2_y.clamp(min_y, max_y)),
+                        end: Point::new(f.x_at(b.x), b.y),
+                    }
+                })
+                .collect();
+            shapes.push(Shape::Path {
+                start: Point::new(f.x_at(pts[0].x), pts[0].y),
+                segments,
+                closed: false,
+                fill: None,
+                stroke: Some(Stroke {
+                    brush: Brush::Solid(col.with_alpha(alpha.clamp(0.0, 1.0))),
+                    width,
+                    dash: DashKind::Solid,
+                    glow_halo: glow,
+                }),
+                blend,
+            });
+        }
+    }
+}
+
+/// Nodes where beams touch their strand. Kept apart from the fibres to follow the moving ribbon.
+fn push_beam_anchors(
+    shapes: &mut Vec<Shape>,
+    computed: &[ComputedBeam<'_>],
+    hovered_beam: Option<u64>,
+    effects: EffectsMode,
+) {
+    let simple = effects.is_simple();
+    for b in computed {
+        let col = b.alert.verdict.color();
+        let is_hot = hovered_beam == Some(b.alert.id);
+        let dim = match hovered_beam {
+            Some(id) if id != b.alert.id => 0.30,
+            _ => 1.0,
+        };
+        // Glowing source anchor node sitting right on the process strand at `(b.x, b.y0)`.
+        // Quarter-DIP steps: invisible, but slow drift then reuses the cached gradient brush.
+        let snap = |v: f32| (v * 4.0).round() / 4.0;
+        let anchor = Point::new(snap(b.x), snap(b.y0));
+        if simple {
+            shapes.push(Shape::Circle {
+                center: anchor,
+                radius: if is_hot { 4.2 } else { 3.2 },
+                fill: Some(Brush::Solid(col.with_alpha(0.95 * dim))),
+                stroke: None,
+                blend: BlendMode::Normal,
+            });
+            shapes.push(Shape::Circle {
+                center: anchor,
+                radius: 1.4,
+                fill: Some(Brush::Solid(Color::rgba8(255, 255, 255, 0.92 * dim))),
+                stroke: None,
+                blend: BlendMode::Normal,
+            });
+        } else {
+            let halo_r = if is_hot { 11.5 } else { 8.0 };
+            shapes.push(Shape::Circle {
+                center: anchor,
+                radius: halo_r,
+                fill: Some(Brush::RadialGradient {
+                    center: anchor,
+                    radius: halo_r,
+                    stops: vec![
+                        GradientStop::new(0.0, Color::rgba8(255, 255, 255, 0.82 * dim)),
+                        GradientStop::new(0.32, col.with_alpha(0.62 * dim)),
+                        GradientStop::new(1.0, col.with_alpha(0.0)),
+                    ],
+                }),
+                stroke: None,
+                blend: BlendMode::Additive,
+            });
+            shapes.push(Shape::Circle {
+                center: anchor,
+                radius: if is_hot { 3.4 } else { 2.5 },
+                fill: Some(Brush::Solid(col.with_alpha(0.95 * dim))),
+                stroke: None,
+                blend: BlendMode::Normal,
+            });
+            shapes.push(Shape::Circle {
+                center: anchor,
+                radius: if is_hot { 1.5 } else { 1.1 },
+                fill: Some(Brush::Solid(Color::rgba8(255, 255, 255, 0.95 * dim))),
+                stroke: None,
+                blend: BlendMode::Normal,
+            });
         }
     }
 }
@@ -997,57 +1168,7 @@ fn push_beams(
             blend,
         });
 
-        // 3. Glowing source anchor node sitting right on the process strand at `(b.x, b.y0)`.
-        let anchor = spine_p0;
-        if simple {
-            shapes.push(Shape::Circle {
-                center: anchor,
-                radius: if is_hot { 4.2 } else { 3.2 },
-                fill: Some(Brush::Solid(col.with_alpha(0.95 * dim))),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-            shapes.push(Shape::Circle {
-                center: anchor,
-                radius: 1.4,
-                fill: Some(Brush::Solid(Color::rgba8(255, 255, 255, 0.92 * dim))),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-        } else {
-            let halo_r = if is_hot { 11.5 } else { 8.0 };
-            shapes.push(Shape::Circle {
-                center: anchor,
-                radius: halo_r,
-                fill: Some(Brush::RadialGradient {
-                    center: anchor,
-                    radius: halo_r,
-                    stops: vec![
-                        GradientStop::new(0.0, Color::rgba8(255, 255, 255, 0.82 * dim)),
-                        GradientStop::new(0.32, col.with_alpha(0.62 * dim)),
-                        GradientStop::new(1.0, col.with_alpha(0.0)),
-                    ],
-                }),
-                stroke: None,
-                blend: BlendMode::Additive,
-            });
-            shapes.push(Shape::Circle {
-                center: anchor,
-                radius: if is_hot { 3.4 } else { 2.5 },
-                fill: Some(Brush::Solid(col.with_alpha(0.95 * dim))),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-            shapes.push(Shape::Circle {
-                center: anchor,
-                radius: if is_hot { 1.5 } else { 1.1 },
-                fill: Some(Brush::Solid(Color::rgba8(255, 255, 255, 0.95 * dim))),
-                stroke: None,
-                blend: BlendMode::Normal,
-            });
-        }
-
-        // 4. Endpoint risk dot: additive radial flare in Full mode, crisp flat dot in Simple mode.
+        // 3. Endpoint risk dot: additive radial flare in Full mode, crisp flat dot in Simple mode.
         let center = Point::new(b.x, b.y_end);
         if simple {
             shapes.push(Shape::Circle {
@@ -1414,12 +1535,12 @@ mod tests {
         let strands = vec![
             ProcessStrand {
                 process: "updater_x.exe".into(),
-                bytes_per_min: (0..60).map(|m| if m == 12 { 120_000 } else { 8_000 }).collect(),
+                bytes_per_min: (0..60).map(|m| if m == 12 { 120_000.0 } else { 8_000.0 }).collect(),
                 has_alert: true,
             },
             ProcessStrand {
                 process: "node.exe".into(),
-                bytes_per_min: (0..60).map(|m| if m == 50 { 240_000 } else { 20_000 }).collect(),
+                bytes_per_min: (0..60).map(|m| if m == 50 { 240_000.0 } else { 20_000.0 }).collect(),
                 has_alert: true,
             },
         ];
@@ -1451,7 +1572,7 @@ mod tests {
                 details: vec![("Protocol".into(), "UDP".into())],
             },
         ];
-        BeamsData { strands, alerts }
+        BeamsData { strands, alerts, ..Default::default() }
     }
 
     #[test]
@@ -1533,6 +1654,7 @@ mod tests {
                     details: Vec::new(),
                 },
             ],
+            ..Default::default()
         };
         let out = layout_beams(&data, (526.0, 756.0), None);
         assert!(all_shapes_finite(&out.shapes));
@@ -1681,6 +1803,7 @@ mod tests {
         let data = BeamsData {
             strands: Vec::new(),
             alerts,
+            ..Default::default()
         };
         let (w, h) = (526.0, 756.0);
         let frame = BeamsFrame::new(&data, w, h).expect("frame");

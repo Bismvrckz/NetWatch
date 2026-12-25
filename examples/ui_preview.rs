@@ -33,6 +33,7 @@ use netwatch::ui::d2d::{D2dRenderer, ScrollingStripParams};
 use netwatch::ui::data_source::{UiDataSource, UiEvent};
 use netwatch::ui::effects::EffectsMode;
 use netwatch::ui::layout::beams::layout_beams;
+use netwatch::ui::layout::beams_motion::BeamsInterpolator;
 use netwatch::ui::layout::events::{EventRatePoint, EventsInterpolator};
 use netwatch::ui::layout::frame::{
     FrameHit, FrameInput, Tab, frame_colors, frame_hit_hover_id, layout_frame,
@@ -1095,6 +1096,7 @@ pub fn demo_snapshot() -> SnapshotDto {
             lost_per_sec,
         },
         process_bytes,
+        process_bytes_secs: 0.0,
         events_processed: 42_810,
         events_per_sec: 39,
         events_lost: 12,
@@ -2255,6 +2257,8 @@ fn run_animation_cpu_bench() -> Result<()> {
     let mut interp = EventsInterpolator::new();
     let mut cur_events = events.clone();
     interp.push_snapshot(cur_events.clone(), false);
+    let mut beams_interp = BeamsInterpolator::default();
+    beams_interp.push_snapshot(beams.clone(), false);
     let mut base_gen = 1u64;
     let mut cached_content_rect = layout_frame(
         &FrameInput {
@@ -2299,6 +2303,14 @@ fn run_animation_cpu_bench() -> Result<()> {
                 }
             }
             interp.push_snapshot(cur_events.clone(), false);
+            let mut next_beams = beams.clone();
+            next_beams.clock.now_min += f64::from(tick_idx) / 60.0;
+            for s in &mut next_beams.strands {
+                if let Some(v) = s.bytes_per_min.last_mut() {
+                    *v += tick_idx as f32 * 40_000.0;
+                }
+            }
+            beams_interp.push_snapshot(next_beams, false);
             base_gen += 1;
             next_ev_snap += Duration::from_secs(1);
         }
@@ -2307,6 +2319,7 @@ fn run_animation_cpu_bench() -> Result<()> {
             .clamp(0.5, 64.0);
         last_ov_tick = now;
         interp.tick(dt_ms, false);
+        beams_interp.tick(dt_ms);
 
         let (ev_data, ev_anim, legend_vals) = interp.sample_for_strip();
         let legend_opt = (!legend_vals.is_empty()).then_some(legend_vals.as_slice());
@@ -2316,14 +2329,17 @@ fn run_animation_cpu_bench() -> Result<()> {
 
         if renderer.has_cached_base(base_key) {
             let ev_strip = layout_overview_events_overlay_only(
+                beams_interp.data(),
                 &ev_data,
                 cached_content_rect,
+                None,
                 None,
                 true,
                 EffectsMode::Full,
                 LanguageSetting::En,
                 ev_anim,
                 legend_opt,
+                1.0,
             );
             let strip_param = ev_strip.strip_layout.map(|sl| ScrollingStripParams {
                 strip_key,
@@ -2366,7 +2382,7 @@ fn run_animation_cpu_bench() -> Result<()> {
             cached_content_rect = fr.content_rect;
             let (ov, ev_strip) = layout_overview_split(
                 &flow,
-                &beams,
+                beams_interp.data(),
                 &ev_data,
                 fr.content_rect,
                 fr.eye_rect,
@@ -2448,7 +2464,7 @@ fn run_animation_cpu_bench() -> Result<()> {
     );
     println!(
         "{:<38} | {:>6} | {:>5.2}s | {:>9.1} | {:>6.2}%",
-        "Overview Full (57fps Events)    ",
+        "Overview Full (57fps Events+Strands)",
         ov_frames,
         ov_wall.as_secs_f64(),
         ov_cpu_ms,
