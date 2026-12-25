@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowLongPtrW, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
     TranslateMessage, ASFW_ANY, CREATESTRUCTW, GWLP_USERDATA, MSG, MSGFLT_ALLOW, SW_SHOW,
-    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::aggregator::SharedState;
@@ -320,6 +320,16 @@ unsafe extern "system" fn tray_wnd_proc(
                 },
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_ENDSESSION if wparam.0 != 0 => {
+            // Windows ends the process right after this returns, so the normal exit path never runs.
+            let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+            let _ = state.ctx.agg_tx.send(ConnEvent::Flush(done_tx));
+            if let Ok(mut wfp) = state.ctx.wfp.lock() {
+                wfp.shutdown_revert();
+            }
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(2));
             LRESULT(0)
         }
         WM_DESTROY => {

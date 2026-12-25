@@ -97,7 +97,10 @@ impl WfpController {
             }
         } else if self.sub.is_some() {
             self.sub.take();
-            let _ = revert_wfp_audit(&self.prev_path);
+            // Without the saved state the next start asks again instead of turning it back on.
+            if revert_wfp_audit(&self.prev_path).is_ok() {
+                let _ = std::fs::remove_file(&self.prev_path);
+            }
             if let Ok(mut g) = self.shared.write() {
                 g.wfp_active = false;
             }
@@ -519,12 +522,24 @@ fn handle_ui_command(
             let _ = ctx.tx.send(ConnEvent::Clear);
             true
         }
-        CoreAction::ApplyAndSaveSettings(new_settings) => {
+        CoreAction::ApplyAndSaveSettings(mut new_settings) => {
             let was_autostart = ctx.settings.read().map(|s| s.start_with_windows).unwrap_or(false);
             if was_autostart != new_settings.start_with_windows {
-                sync_autostart(new_settings.start_with_windows, &ctx.settings_path);
+                if let Err(err) = sync_autostart(new_settings.start_with_windows, &ctx.settings_path) {
+                    // Report what is really set up, so the switch in Settings never lies.
+                    new_settings.start_with_windows = was_autostart;
+                    let _ = ctx.tx.send(ConnEvent::LogCapture {
+                        event: "autostart_failed".into(),
+                        message: format!("{err:#}"),
+                    });
+                }
             }
-            let _ = save_settings(&ctx.settings_path, &new_settings);
+            if let Err(err) = save_settings(&ctx.settings_path, &new_settings) {
+                let _ = ctx.tx.send(ConnEvent::LogCapture {
+                    event: "settings_save_failed".into(),
+                    message: format!("{err:#}"),
+                });
+            }
             if let Ok(mut guard) = ctx.settings.write() {
                 *guard = new_settings.clone();
             }
@@ -983,13 +998,10 @@ mod tests {
     }
 }
 
-/// Register or remove the logon task. Failures are logged, never fatal: monitoring must go on.
-pub fn sync_autostart(enable: bool, settings_path: &std::path::Path) {
+/// Register or remove the logon task. Callers log a failure and show the switch as off;
+/// monitoring goes on.
+pub fn sync_autostart(enable: bool, settings_path: &std::path::Path) -> anyhow::Result<()> {
     let scratch = settings_path.parent().unwrap_or(std::path::Path::new("."));
-    let result = std::env::current_exe()
-        .map_err(anyhow::Error::from)
-        .and_then(|exe| crate::autostart::set_enabled(enable, &exe, scratch));
-    if let Err(err) = result {
-        eprintln!("NetWatch: Start with Windows ({enable}) failed: {err:#}");
-    }
+    let exe = std::env::current_exe()?;
+    crate::autostart::set_enabled(enable, &exe, scratch)
 }

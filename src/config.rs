@@ -191,13 +191,14 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn init() -> Result<Self> {
-        let program_data =
-            std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
-        let data_dir = PathBuf::from(program_data).join("NetWatch");
+        let data_dir = crate::winutil::program_data().join("NetWatch");
         let logs_dir = data_dir.join("logs");
 
         fs::create_dir_all(&logs_dir)
             .with_context(|| format!("Failed to create folder {}", logs_dir.display()))?;
+        if let Err(err) = crate::winutil::lock_data_dir(&data_dir) {
+            crate::winutil::note(format!("Data folder permissions: {err:#}"));
+        }
 
         let whitelist_path = data_dir.join("whitelist.toml");
         let rules_path = data_dir.join("rules.toml");
@@ -224,6 +225,10 @@ impl AppPaths {
                 };
             }
             let _ = save_settings(&settings_path, &settings);
+        } else {
+            // Rewrite once so a key saved in clear text by an older version is encrypted and the
+            // file is private again after the folder permissions were reset.
+            let _ = save_settings(&settings_path, &load_settings(&settings_path));
         }
 
         Ok(Self {
@@ -237,26 +242,45 @@ impl AppPaths {
     }
 }
 
-pub fn load_whitelist(path: &Path) -> WhitelistConfig {
-    match fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_else(|_| {
-            toml::from_str(DEFAULT_WHITELIST_TOML).expect("default whitelist valid")
-        }),
-        Err(_) => toml::from_str(DEFAULT_WHITELIST_TOML).expect("default whitelist valid"),
+/// Parse a config file. A damaged one is kept as `<name>.bad` before defaults replace it, so
+/// nothing the user set is lost silently.
+fn load_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = fs::read_to_string(path).ok()?;
+    match toml::from_str(&text) {
+        Ok(v) => Some(v),
+        Err(err) => {
+            keep_damaged(path, &err.to_string());
+            None
+        }
     }
+}
+
+pub fn keep_damaged(path: &Path, err: &str) {
+    let mut bad = path.as_os_str().to_os_string();
+    bad.push(".bad");
+    let _ = fs::copy(path, &bad);
+    crate::winutil::note(format!(
+        "{} is damaged, using defaults (copy kept as .bad): {}",
+        path.display(),
+        err.lines().next().unwrap_or_default()
+    ));
+}
+
+pub fn load_whitelist(path: &Path) -> WhitelistConfig {
+    load_toml(path).unwrap_or_else(|| toml::from_str(DEFAULT_WHITELIST_TOML).expect("default whitelist valid"))
 }
 
 pub fn save_whitelist(path: &Path, cfg: &WhitelistConfig) -> Result<()> {
-    let text = toml::to_string_pretty(cfg)?;
-    fs::write(path, text)?;
-    Ok(())
+    crate::winutil::write_atomic(path, toml::to_string_pretty(cfg)?.as_bytes(), false)
 }
 
 pub fn load_settings(path: &Path) -> SettingsConfig {
-    match fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_default(),
-        Err(_) => SettingsConfig::default(),
-    }
+    let mut cfg: SettingsConfig = load_toml(path).unwrap_or_default();
+    cfg.vt_api_key = crate::winutil::unprotect_secret(&cfg.vt_api_key).unwrap_or_else(|err| {
+        crate::winutil::note(format!("VirusTotal key could not be decrypted, paste it again: {err:#}"));
+        String::new()
+    });
+    cfg
 }
 
 /// Validasi dan rapikan `SettingsConfig` dari UI sebelum disimpan/diterapkan di core.
@@ -273,9 +297,9 @@ pub fn sanitize_settings(mut cfg: SettingsConfig) -> SettingsConfig {
 }
 
 pub fn save_settings(path: &Path, cfg: &SettingsConfig) -> Result<()> {
-    let text = toml::to_string_pretty(cfg)?;
-    fs::write(path, text)?;
-    Ok(())
+    let mut stored = cfg.clone();
+    stored.vt_api_key = crate::winutil::protect_secret(&cfg.vt_api_key)?;
+    crate::winutil::write_atomic(path, toml::to_string_pretty(&stored)?.as_bytes(), true)
 }
 
 #[cfg(test)]
@@ -311,8 +335,10 @@ mod tests {
         cfg.dashboard_effects = DashboardEffects::Simple;
         cfg.start_with_windows = true;
         cfg.open_dashboard_on_start = false;
+        cfg.vt_api_key = "f00d".repeat(16);
 
         save_settings(&path, &cfg).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains(&cfg.vt_api_key));
         let loaded = load_settings(&path);
         assert_eq!(loaded, cfg);
 
@@ -323,6 +349,17 @@ mod tests {
         assert_eq!(load_settings(&path), cfg);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn damaged_settings_fall_back_and_keep_a_copy() {
+        let path = temp_settings_path("damaged");
+        fs::write(&path, "language = \"id\"\ntheme = ").unwrap();
+        assert_eq!(load_settings(&path), SettingsConfig::default());
+        let bad = PathBuf::from(format!("{}.bad", path.display()));
+        assert!(fs::read_to_string(&bad).unwrap().contains("language"));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&bad);
     }
 
     #[test]
@@ -424,10 +461,5 @@ port = 443
 }
 
 pub fn load_rules(path: &Path) -> RulesConfig {
-    match fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_else(|_| {
-            toml::from_str(DEFAULT_RULES_TOML).expect("default rules valid")
-        }),
-        Err(_) => toml::from_str(DEFAULT_RULES_TOML).expect("default rules valid"),
-    }
+    load_toml(path).unwrap_or_else(|| toml::from_str(DEFAULT_RULES_TOML).expect("default rules valid"))
 }

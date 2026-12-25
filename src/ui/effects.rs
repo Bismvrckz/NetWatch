@@ -6,7 +6,7 @@
 //! sessions or systems without hardware Direct2D acceleration (WARP software fallback).
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
@@ -98,7 +98,7 @@ const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 pub fn register_wts_session_notification(hwnd: HWND) -> bool {
     type RegisterFn = unsafe extern "system" fn(HWND, u32) -> BOOL;
     unsafe {
-        let Ok(module) = LoadLibraryW(w!("wtsapi32.dll")) else {
+        let Ok(module) = LoadLibraryExW(w!("wtsapi32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
             return false;
         };
         let Some(proc) = GetProcAddress(module, PCSTR(c"WTSRegisterSessionNotification".as_ptr().cast())) else {
@@ -113,7 +113,7 @@ pub fn register_wts_session_notification(hwnd: HWND) -> bool {
 pub fn unregister_wts_session_notification(hwnd: HWND) {
     type UnregisterFn = unsafe extern "system" fn(HWND) -> BOOL;
     unsafe {
-        let Ok(module) = LoadLibraryW(w!("wtsapi32.dll")) else {
+        let Ok(module) = LoadLibraryExW(w!("wtsapi32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
             return;
         };
         let Some(proc) = GetProcAddress(module, PCSTR(c"WTSUnRegisterSessionNotification".as_ptr().cast())) else {

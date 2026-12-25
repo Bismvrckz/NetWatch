@@ -29,7 +29,7 @@ use crate::capture::wfp::{
 };
 use crate::classify::Classifier;
 use crate::cli::should_open_dashboard_on_start;
-use crate::config::{load_rules, load_settings, load_whitelist, AppPaths};
+use crate::config::{load_rules, load_settings, load_whitelist, AppPaths, SettingsConfig};
 use crate::core_ipc::{spawn_ipc_thread, IpcControl, IpcThreadContext, WfpController};
 use crate::ipc::pipe::PipeServer;
 use crate::ipc::protocol::init_process_epoch;
@@ -85,6 +85,21 @@ fn try_acquire_single_instance(autostart: bool) -> Result<Option<HANDLE>> {
     }
 }
 
+fn ask_wfp_audit(settings: &RwLock<SettingsConfig>) -> bool {
+    let lang = settings.read().map(|s| s.language).unwrap_or_default();
+    let body = HSTRING::from(t(lang, StrKey::WfpDialogBody));
+    let title = HSTRING::from(t(lang, StrKey::WfpDialogTitle));
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION,
+        )
+    };
+    answer == IDYES
+}
+
 /// Titik masuk utama untuk proses **core** NetWatch.
 ///
 /// Jika `autostart` bernilai `true` (`--autostart`), core selalu mulai diam di tray tanpa
@@ -106,11 +121,6 @@ pub fn run_core_process(autostart: bool) -> Result<()> {
     let paths = AppPaths::init()?;
     let settings = load_settings(&paths.settings_path);
     let open_dashboard_on_start = settings.open_dashboard_on_start;
-    if settings.start_with_windows {
-        // Re-register every start so the task follows the exe if it was moved or updated.
-        let p = paths.settings_path.clone();
-        std::thread::spawn(move || crate::core_ipc::sync_autostart(true, &p));
-    }
     let mut rules = load_rules(&paths.rules_path);
     rules.suspicious_threshold = settings.suspicious_threshold;
     rules.unusual_threshold = settings.unusual_threshold;
@@ -130,28 +140,45 @@ pub fn run_core_process(autostart: bool) -> Result<()> {
     let shared = Arc::new(RwLock::new(SharedState::default()));
     let running = Arc::new(AtomicBool::new(true));
     let paused = Arc::new(AtomicBool::new(false));
+    let start_with_windows = settings.start_with_windows;
     let shared_settings = Arc::new(RwLock::new(settings));
+    for message in crate::winutil::take_notes() {
+        let _ = tx.send(ConnEvent::LogCapture { event: "startup_warning".into(), message });
+    }
+    if start_with_windows {
+        // Re-register every start so the task follows the exe if it was moved or updated.
+        let (path, tx, settings) = (paths.settings_path.clone(), tx.clone(), Arc::clone(&shared_settings));
+        std::thread::spawn(move || {
+            if let Err(err) = crate::core_ipc::sync_autostart(true, &path) {
+                if let Ok(mut s) = settings.write() {
+                    s.start_with_windows = false;
+                    let _ = crate::config::save_settings(&path, &s);
+                }
+                let _ = tx.send(ConnEvent::LogCapture {
+                    event: "autostart_failed".into(),
+                    message: format!("{err:#}"),
+                });
+            }
+        });
+    }
 
     // 4. Cek WFP audit (untuk ICMP & raw socket). Kalau belum aktif, tanya user lewat dialog.
     let wfp_prev_path = paths.data_dir.join("wfp_audit_prev.txt");
     let mut audit_state = query_wfp_audit_state();
     if matches!(audit_state, AuditPolState::Disabled | AuditPolState::Partial) {
-        let lang = shared_settings
-            .read()
-            .map(|s| s.language)
-            .unwrap_or_default();
-        let body = HSTRING::from(t(lang, StrKey::WfpDialogBody));
-        let title = HSTRING::from(t(lang, StrKey::WfpDialogTitle));
-        let answer = unsafe {
-            MessageBoxW(
-                None,
-                PCWSTR(body.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_YESNO | MB_ICONQUESTION,
-            )
-        };
-        if answer == IDYES && enable_wfp_audit(&wfp_prev_path).is_ok() {
-            audit_state = AuditPolState::BothEnabled;
+        // The saved state means the user agreed before. At login never wait for an answer: capture
+        // starts without WFP, and it can be turned on from the tray or Settings.
+        let agreed = wfp_prev_path.exists() || (!autostart && ask_wfp_audit(&shared_settings));
+        if agreed {
+            match enable_wfp_audit(&wfp_prev_path) {
+                Ok(()) => audit_state = AuditPolState::BothEnabled,
+                Err(err) => {
+                    let _ = tx.send(ConnEvent::LogCapture {
+                        event: "wfp_audit_failed".into(),
+                        message: format!("{err:#}"),
+                    });
+                }
+            }
         }
     }
 
@@ -164,7 +191,10 @@ pub fn run_core_process(autostart: bool) -> Result<()> {
                 Some(sub)
             }
             Err(e) => {
-                eprintln!("Failed to subscribe to WFP Security log: {}", e);
+                let _ = tx.send(ConnEvent::LogCapture {
+                    event: "wfp_subscribe_failed".into(),
+                    message: format!("{e:#}"),
+                });
                 None
             }
         }

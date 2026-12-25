@@ -5,16 +5,23 @@
 //! (removing the two rules) gives the app back exactly as it was. NetWatch never quarantines
 //! on its own; only the user's click in the UI gets here.
 
-use std::os::windows::process::CommandExt;
-use std::path::Path;
-use std::process::Command;
+use std::path::{Component, Path};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::VARIANT_TRUE;
+use windows::Win32::NetworkManagement::WindowsFirewall::{
+    INetFwPolicy2, INetFwRule, INetFwRules, NET_FW_ACTION_BLOCK, NET_FW_PROFILE2_ALL,
+    NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT, NET_FW_RULE_DIRECTION, NetFwPolicy2, NetFwRule,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+};
+use windows::core::BSTR;
 
-/// Every NetWatch rule has this name; `program=` tells them apart.
-pub const RULE_NAME: &str = "NetWatch quarantine";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Start of every rule name; the exe path and direction follow, so each name is unique.
+pub const RULE_PREFIX: &str = "NetWatch quarantine";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuarantineEntry {
@@ -31,10 +38,7 @@ pub fn load(file: &Path) -> Vec<QuarantineEntry> {
 }
 
 pub fn save(file: &Path, list: &[QuarantineEntry]) -> Result<()> {
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(list)?).context("write quarantine list")?;
-    std::fs::rename(&tmp, file).context("replace quarantine list")?;
-    Ok(())
+    crate::winutil::write_atomic(file, &serde_json::to_vec_pretty(list)?, false)
 }
 
 /// Refuse what would break Windows or NetWatch itself: blocking a system binary such as
@@ -44,12 +48,22 @@ pub fn validate(path: &str, own_exe: Option<&Path>) -> Result<()> {
     if !p.is_absolute() || !path.to_ascii_lowercase().ends_with(".exe") {
         bail!("not an absolute .exe path");
     }
-    let lower = path.to_ascii_lowercase();
-    let windir = std::env::var("SystemRoot")
-        .unwrap_or_else(|_| r"C:\Windows".into())
-        .to_ascii_lowercase();
-    if lower.starts_with(&format!(r"{}\", windir.trim_end_matches('\\'))) {
-        bail!("Windows system files cannot be quarantined");
+    if p.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        bail!("path must not contain . or ..");
+    }
+    // The resolved path too: a link or an 8.3 short name can hide a system folder.
+    let resolved = std::fs::canonicalize(p)
+        .ok()
+        .map(|r| std::path::PathBuf::from(r.to_string_lossy().trim_start_matches(r"\\?\")));
+    let protected = [
+        crate::winutil::windows_dir(""),
+        crate::winutil::program_files().join("Windows Defender"),
+        crate::winutil::program_data().join(r"Microsoft\Windows Defender"),
+    ];
+    for candidate in std::iter::once(p).chain(resolved.as_deref()) {
+        if protected.iter().any(|dir| crate::winutil::is_inside(candidate, dir)) {
+            bail!("Windows system files cannot be quarantined");
+        }
     }
     if own_exe.is_some_and(|own| own.to_string_lossy().eq_ignore_ascii_case(path)) {
         bail!("NetWatch cannot quarantine itself");
@@ -58,48 +72,115 @@ pub fn validate(path: &str, own_exe: Option<&Path>) -> Result<()> {
 }
 
 /// Add the block rules, then stop running copies. Returns how many processes were stopped.
+/// All or nothing: if one rule cannot be added, the other is removed again.
 pub fn apply(path: &str) -> Result<u32> {
-    // Remove first so a repeat click never stacks duplicate rules.
-    let _ = release(path);
-    for dir in ["out", "in"] {
-        netsh(&[
-            "advfirewall",
-            "firewall",
-            "add",
-            "rule",
-            &format!("name={RULE_NAME}"),
-            &format!("dir={dir}"),
-            "action=block",
-            &format!("program={path}"),
-            "enable=yes",
-            "profile=any",
-        ])?;
-    }
+    with_firewall(|rules| {
+        remove_rules(rules, path)?;
+        for (dir, name) in rule_names(path) {
+            if let Err(err) = add_block_rule(rules, path, dir, &name) {
+                let _ = remove_rules(rules, path);
+                return Err(err);
+            }
+        }
+        Ok(())
+    })?;
     Ok(stop_processes(path))
 }
 
-/// Remove both block rules. The exe can be started again by the user.
+/// Remove both block rules; rules already gone (deleted by hand) are fine. The exe can be
+/// started again by the user.
 pub fn release(path: &str) -> Result<()> {
-    netsh(&[
-        "advfirewall",
-        "firewall",
-        "delete",
-        "rule",
-        &format!("name={RULE_NAME}"),
-        &format!("program={path}"),
-    ])
+    with_firewall(|rules| remove_rules(rules, path))
 }
 
-fn netsh(args: &[&str]) -> Result<()> {
-    let out = Command::new("netsh.exe")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .context("run netsh")?;
-    if !out.status.success() {
-        bail!("netsh failed: {}", String::from_utf8_lossy(&out.stdout).trim());
+fn rule_names(path: &str) -> [(NET_FW_RULE_DIRECTION, String); 2] {
+    [
+        (NET_FW_RULE_DIR_OUT, format!("{RULE_PREFIX} (out): {path}")),
+        (NET_FW_RULE_DIR_IN, format!("{RULE_PREFIX} (in): {path}")),
+    ]
+}
+
+/// The firewall COM API instead of `netsh`: netsh reports "no such rule" and real failures with
+/// the same exit code, and its text is translated.
+fn with_firewall<T>(f: impl FnOnce(&INetFwRules) -> Result<T>) -> Result<T> {
+    unsafe {
+        let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let result = (|| {
+            let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)
+                .context("open Windows Firewall")?;
+            f(&policy.Rules().context("list firewall rules")?)
+        })();
+        if initialized {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+fn add_block_rule(rules: &INetFwRules, path: &str, dir: NET_FW_RULE_DIRECTION, name: &str) -> Result<()> {
+    unsafe {
+        let rule: INetFwRule =
+            CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER).context("create firewall rule")?;
+        rule.SetName(&BSTR::from(name))?;
+        rule.SetApplicationName(&BSTR::from(path))?;
+        rule.SetDirection(dir)?;
+        rule.SetAction(NET_FW_ACTION_BLOCK)?;
+        rule.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+        rule.SetEnabled(VARIANT_TRUE)?;
+        rules.Add(&rule).context("add firewall rule")
+    }
+}
+
+fn remove_rules(rules: &INetFwRules, path: &str) -> Result<()> {
+    for (_, name) in rule_names(path) {
+        // Succeeds when there is no such rule.
+        unsafe { rules.Remove(&BSTR::from(name.as_str())) }.context("remove firewall rule")?;
     }
     Ok(())
+}
+
+pub enum Job {
+    Apply(String),
+    Release(String),
+}
+
+pub struct Done {
+    pub job: Job,
+    /// Processes stopped (0 for a release).
+    pub result: Result<u32>,
+}
+
+/// Runs firewall changes on their own thread, in order, so capture never waits for them.
+pub struct Worker {
+    jobs: Sender<Job>,
+    done: Receiver<Done>,
+}
+
+impl Worker {
+    pub fn spawn() -> Self {
+        let (jobs, job_rx) = channel::<Job>();
+        let (done_tx, done) = channel::<Done>();
+        let _ = std::thread::Builder::new().name("quarantine".into()).spawn(move || {
+            for job in job_rx {
+                let result = match &job {
+                    Job::Apply(p) => apply(p),
+                    Job::Release(p) => release(p).map(|()| 0),
+                };
+                if done_tx.send(Done { job, result }).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { jobs, done }
+    }
+
+    pub fn submit(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+
+    pub fn try_done(&self) -> Option<Done> {
+        self.done.try_recv().ok()
+    }
 }
 
 /// Terminate every running process whose image is exactly `path`.
@@ -145,8 +226,31 @@ mod tests {
         assert!(validate(r"C:\Users\u\Downloads\file.txt", Some(own)).is_err());
         assert!(validate(r"relative\app.exe", Some(own)).is_err());
         assert!(validate(r"C:\Users\u\AppData\Local\Temp\update.exe", Some(own)).is_ok());
+        assert!(validate(r"C:\Users\..\Windows\System32\svchost.exe", Some(own)).is_err());
+        assert!(validate("C:/Windows/System32/svchost.exe", Some(own)).is_err());
+        assert!(validate(r"C:\ProgramData\Microsoft\Windows Defender\Platform\x\MsMpEng.exe", Some(own)).is_err());
         // A folder that merely starts with "Windows" is not the system folder.
         assert!(validate(r"C:\WindowsApps2\tool.exe", Some(own)).is_ok());
+    }
+
+    /// Changes the real firewall, so run it by hand in an administrator terminal:
+    /// `cargo test --lib quarantine -- --ignored`
+    #[test]
+    #[ignore = "needs administrator, adds and removes real firewall rules"]
+    fn firewall_rules_are_added_and_removed() {
+        let path = r"C:\NetWatchTest\does-not-exist.exe";
+        let present = || {
+            with_firewall(|rules| {
+                Ok(rule_names(path).iter().filter(|(_, n)| unsafe { rules.Item(&BSTR::from(n.as_str())) }.is_ok()).count())
+            })
+            .unwrap()
+        };
+        apply(path).unwrap();
+        apply(path).unwrap();
+        assert_eq!(present(), 2);
+        release(path).unwrap();
+        assert_eq!(present(), 0);
+        release(path).unwrap();
     }
 
     #[test]

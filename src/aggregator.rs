@@ -95,6 +95,7 @@ pub struct Aggregator {
     last_state_save: Instant,
     quarantined: Vec<crate::quarantine::QuarantineEntry>,
     quarantine_path: PathBuf,
+    quarantine_worker: Option<crate::quarantine::Worker>,
     hash_worker: Option<crate::hashcheck::HashWorker>,
     hash_provider: crate::config::HashProvider,
     vt_api_key: String,
@@ -133,6 +134,7 @@ impl Aggregator {
             last_state_save: Instant::now(),
             quarantined: crate::quarantine::load(&quarantine_path),
             quarantine_path,
+            quarantine_worker: None,
             hash_worker: None,
             hash_provider: crate::config::HashProvider::Off,
             vt_api_key: String::new(),
@@ -162,12 +164,48 @@ impl Aggregator {
             }
         }
         for r in done {
-            if let Some(sha) = &r.sha256 {
-                self.logger.log_capture("hash_check", &format!("{} sha256={} {:?}", r.path_lower, sha, r.verdict));
-            }
-            self.classifier.hash_verdicts.insert(r.path_lower.clone(), r.verdict);
+            self.logger.log_capture(
+                "hash_check",
+                &format!("{} sha256={} {:?}", r.path_lower, r.sha256.as_deref().unwrap_or("-"), r.verdict),
+            );
+            self.classifier.hash_verdicts.insert(
+                r.path_lower.clone(),
+                crate::hashcheck::CheckedFile { verdict: r.verdict, stamp: r.stamp, at: Instant::now() },
+            );
             self.reclassify_path(&r.path_lower);
         }
+    }
+
+    /// Firewall work finished on the quarantine thread: keep the list in step with the real rules.
+    fn pump_quarantine(&mut self) {
+        use crate::quarantine::Job;
+        while let Some(done) = self.quarantine_worker.as_ref().and_then(|w| w.try_done()) {
+            match (done.job, done.result) {
+                (Job::Apply(path), Ok(stopped)) => {
+                    self.logger.log_trust_change("quarantine", &format!("{path} (stopped {stopped})"));
+                }
+                (Job::Apply(path), Err(err)) => {
+                    // The rules were rolled back, so the app is not blocked.
+                    self.logger.log_capture("quarantine_failed", &format!("{path}: {err:#}"));
+                    self.forget_quarantined(&path);
+                }
+                (Job::Release(path), Ok(_)) => {
+                    self.logger.log_trust_change("release_quarantine", &path);
+                    self.forget_quarantined(&path);
+                }
+                (Job::Release(path), Err(err)) => {
+                    self.logger.log_capture("release_failed", &format!("{path}: {err:#}"));
+                }
+            }
+        }
+    }
+
+    fn forget_quarantined(&mut self, path: &str) {
+        self.quarantined.retain(|q| !q.path.eq_ignore_ascii_case(path));
+        if let Err(err) = crate::quarantine::save(&self.quarantine_path, &self.quarantined) {
+            self.logger.log_capture("quarantine_save_failed", &format!("{err:#}"));
+        }
+        self.whitelist_version = self.whitelist_version.wrapping_add(1);
     }
 
     /// Re-run the classifier for every live connection of one exe (after its hash check ends).
@@ -243,6 +281,7 @@ impl Aggregator {
                     | ConnEvent::Clear
                     | ConnEvent::ApplySettings(_)
                     | ConnEvent::LogCapture { .. }
+                    | ConnEvent::Flush(_)
             )
         {
             return;
@@ -456,20 +495,27 @@ impl Aggregator {
                     at,
                 );
             }
-            ConnEvent::Quarantine { path } => {
+            ConnEvent::Quarantine { mut path } => {
                 let own = std::env::current_exe().ok();
-                let result = crate::quarantine::validate(&path, own.as_deref())
-                    .and_then(|()| crate::quarantine::apply(&path));
-                match result {
-                    Ok(stopped) => {
-                        if !self.quarantined.iter().any(|q| q.path.eq_ignore_ascii_case(&path)) {
-                            self.quarantined.push(crate::quarantine::QuarantineEntry {
-                                path: path.clone(),
-                                since: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-                            });
-                            let _ = crate::quarantine::save(&self.quarantine_path, &self.quarantined);
-                        }
-                        self.logger.log_trust_change("quarantine", &format!("{path} (stopped {stopped})"));
+                let mut list = self.quarantined.clone();
+                if let Some(entry) = list.iter().find(|q| q.path.eq_ignore_ascii_case(&path)) {
+                    path = entry.path.clone(); // rule names contain the stored spelling
+                } else {
+                    list.push(crate::quarantine::QuarantineEntry {
+                        path: path.clone(),
+                        since: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                    });
+                }
+                // Listed on disk before any rule exists: a crash in between leaves an entry the
+                // user can release, never a block nobody knows about.
+                let ready = crate::quarantine::validate(&path, own.as_deref())
+                    .and_then(|()| crate::quarantine::save(&self.quarantine_path, &list));
+                match ready {
+                    Ok(()) => {
+                        self.quarantined = list;
+                        self.quarantine_worker
+                            .get_or_insert_with(crate::quarantine::Worker::spawn)
+                            .submit(crate::quarantine::Job::Apply(path));
                     }
                     Err(err) => self.logger.log_capture("quarantine_failed", &format!("{path}: {err:#}")),
                 }
@@ -477,16 +523,11 @@ impl Aggregator {
             }
             ConnEvent::ReleaseQuarantine { path } => {
                 // Only paths NetWatch itself quarantined can be released from here.
-                if self.quarantined.iter().any(|q| q.path.eq_ignore_ascii_case(&path)) {
-                    match crate::quarantine::release(&path) {
-                        Ok(()) => {
-                            self.quarantined.retain(|q| !q.path.eq_ignore_ascii_case(&path));
-                            let _ = crate::quarantine::save(&self.quarantine_path, &self.quarantined);
-                            self.logger.log_trust_change("release_quarantine", &path);
-                        }
-                        Err(err) => self.logger.log_capture("release_failed", &format!("{path}: {err:#}")),
-                    }
-                    self.whitelist_version = self.whitelist_version.wrapping_add(1);
+                if let Some(entry) = self.quarantined.iter().find(|q| q.path.eq_ignore_ascii_case(&path)) {
+                    self.quarantine_worker
+                        .get_or_insert_with(crate::quarantine::Worker::spawn)
+                        // The stored spelling: rule names contain it.
+                        .submit(crate::quarantine::Job::Release(entry.path.clone()));
                 }
             }
             ConnEvent::TrustProcess { path, signer } => {
@@ -634,6 +675,11 @@ impl Aggregator {
                 self.classifier.rules.suspicious_threshold = safe.suspicious_threshold;
                 self.classifier.rules.unusual_threshold = safe.unusual_threshold;
                 self.classifier.rules.flag_new_destination = safe.flag_new_destination;
+                if self.hash_provider != safe.hash_provider || self.vt_api_key != safe.vt_api_key {
+                    self.classifier.reset_hash_checks();
+                    // Drops queued jobs and late answers of the old provider.
+                    self.hash_worker = None;
+                }
                 self.hash_provider = safe.hash_provider;
                 self.vt_api_key = safe.vt_api_key.clone();
                 self.classifier.hash_check_enabled = safe.hash_provider != crate::config::HashProvider::Off;
@@ -663,6 +709,12 @@ impl Aggregator {
                         Verdict::App
                     };
                 }
+            }
+            ConnEvent::Flush(done) => {
+                self.logger.flush();
+                save_state(&self.state_path, &self.classifier.export_state());
+                self.classifier.state_dirty = false;
+                let _ = done.send(());
             }
             ConnEvent::LogCapture { event, message } => {
                 self.logger.log_capture(&event, &message);
@@ -1132,6 +1184,7 @@ pub fn run_aggregator(
         }
 
         agg.pump_hash_checks();
+        agg.pump_quarantine();
         agg.logger.maybe_flush();
 
         if agg.classifier.state_dirty && agg.last_state_save.elapsed().as_secs() >= 30 {

@@ -92,12 +92,12 @@ pub fn open_file_location(file_path: &str) -> bool {
     }
     let path = Path::new(trimmed);
     if path.exists() {
-        Command::new("explorer.exe")
+        Command::new(crate::winutil::windows_dir("explorer.exe"))
             .arg(format!("/select,{}", trimmed))
             .spawn()
             .is_ok()
     } else if let Some(parent) = path.parent().filter(|p| p.exists()) {
-        Command::new("explorer.exe").arg(parent).spawn().is_ok()
+        Command::new(crate::winutil::windows_dir("explorer.exe")).arg(parent).spawn().is_ok()
     } else {
         false
     }
@@ -108,7 +108,7 @@ pub fn open_folder(dir: &Path) -> bool {
     if !dir.exists() {
         return false;
     }
-    Command::new("explorer.exe").arg(dir).spawn().is_ok()
+    Command::new(crate::winutil::windows_dir("explorer.exe")).arg(dir).spawn().is_ok()
 }
 
 /// Open a text/config file in Notepad (e.g. `rules.toml` from Settings).
@@ -116,7 +116,7 @@ pub fn open_in_notepad(file_path: &Path) -> bool {
     if !file_path.exists() {
         return false;
     }
-    Command::new("notepad.exe").arg(file_path).spawn().is_ok()
+    Command::new(crate::winutil::system32("notepad.exe")).arg(file_path).spawn().is_ok()
 }
 
 /// Show a modal OK-only warning owned by `hwnd`.

@@ -28,7 +28,7 @@ pub struct Classifier {
     beacon_windows: HashMap<String, VecDeque<u64>>,
     pub state_dirty: bool,
     /// Hash reputation per lower-case exe path, filled by the hash worker.
-    pub hash_verdicts: HashMap<String, crate::hashcheck::HashVerdict>,
+    pub hash_verdicts: HashMap<String, crate::hashcheck::CheckedFile>,
     /// True when Settings picked Defender or VirusTotal.
     pub hash_check_enabled: bool,
     hash_requested: HashSet<String>,
@@ -105,6 +105,13 @@ impl Classifier {
             self.beacon_windows.shrink_to_fit();
             self.state_dirty = true;
         }
+    }
+
+    /// Forget hash results, so a new provider or API key starts over.
+    pub fn reset_hash_checks(&mut self) {
+        self.hash_verdicts.clear();
+        self.hash_requested.clear();
+        self.hash_wanted.clear();
     }
 
     /// Bersihkan seluruh state pembelajaran (dipanggil dari tombol "Reset learned state" di Settings).
@@ -420,7 +427,15 @@ impl Classifier {
         // Hash reputation (optional). Only exes that already scored something get checked, so
         // ordinary trusted apps never cost a Defender scan or a VirusTotal lookup.
         if !path_lower.is_empty() {
-            match self.hash_verdicts.get(&path_lower) {
+            // Only exes that scored something cost a file lookup here.
+            if score > 0
+                && let Some(checked) = self.hash_verdicts.get(&path_lower)
+                && !checked.is_current(crate::hashcheck::file_stamp(&path_lower))
+            {
+                self.hash_verdicts.remove(&path_lower);
+                self.hash_requested.remove(&path_lower);
+            }
+            match self.hash_verdicts.get(&path_lower).map(|c| &c.verdict) {
                 Some(crate::hashcheck::HashVerdict::Malicious { engines, source }) => {
                     let w = 90;
                     score += w;
@@ -980,13 +995,21 @@ mod tests {
         cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
         assert_eq!(cls.hash_wanted.len(), 1, "each exe is queued once");
         let path = tool.path.clone().unwrap().to_ascii_lowercase();
-        cls.hash_verdicts.insert(path.clone(), crate::hashcheck::HashVerdict::Malicious { engines: 12, source: "VirusTotal".into() });
+        // The sample path does not exist, so its stamp is None.
+        let checked = |verdict| crate::hashcheck::CheckedFile { verdict, stamp: None, at: std::time::Instant::now() };
+        cls.hash_verdicts.insert(path.clone(), checked(crate::hashcheck::HashVerdict::Malicious { engines: 12, source: "VirusTotal".into() }));
         let (v, _, _) = cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
         assert_eq!(v, Verdict::Suspicious, "known-bad hash is a strong signal");
-        cls.hash_verdicts.insert(path.clone(), crate::hashcheck::HashVerdict::Unknown);
+        cls.hash_verdicts.insert(path.clone(), checked(crate::hashcheck::HashVerdict::Unknown));
         let (_, before, _) = cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
-        cls.hash_verdicts.insert(path, crate::hashcheck::HashVerdict::Clean { source: "VirusTotal".into() });
+        cls.hash_verdicts.insert(path.clone(), checked(crate::hashcheck::HashVerdict::Clean { source: "VirusTotal".into() }));
         let (v, after, _) = cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
         assert!(after < before && v != Verdict::Suspicious, "clean hash lowers the score");
+
+        // A file replaced at the same path loses its old "clean" and is queued again.
+        cls.hash_verdicts.get_mut(&path).unwrap().stamp = Some((1, SystemTime::UNIX_EPOCH));
+        cls.hash_wanted.clear();
+        cls.classify(&input(&tool, [203, 0, 113, 9], 6881, None));
+        assert_eq!(cls.hash_wanted, vec![path]);
     }
 }

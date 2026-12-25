@@ -2670,9 +2670,7 @@ fn handle_click(hwnd: HWND, state: &mut WindowState, pt: Point) {
 }
 
 fn netwatch_data_dir() -> PathBuf {
-    let program_data =
-        std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
-    PathBuf::from(program_data).join("NetWatch")
+    crate::winutil::program_data().join("NetWatch")
 }
 
 fn apply_slider_drag(hwnd: HWND, state: &mut WindowState, kind: SliderKind, x: f32) {
@@ -3233,7 +3231,11 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
 
     let mut need_repaint = false;
 
+    let mut autostart_refused = false;
     if let Some(cfg) = updated_settings {
+        // The switch flips at once here; the core answers "off" if Windows refused the task.
+        autostart_refused = state.settings.start_with_windows && !cfg.start_with_windows;
+        need_repaint |= autostart_refused;
         let prev_lang = state.settings.language;
         let new_mode = match cfg.theme {
             ThemeSetting::Light => ThemeMode::Light,
@@ -3285,6 +3287,10 @@ fn poll_source(hwnd: HWND, state: &mut WindowState) {
 
     if need_repaint {
         request_repaint(hwnd);
+    }
+    if autostart_refused {
+        let lang = state.settings.language;
+        win_actions::show_warning(hwnd, t(lang, StrKey::SetStartWithWindows), t(lang, StrKey::AutostartFailed));
     }
 }
 

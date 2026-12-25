@@ -25,8 +25,35 @@ pub enum HashVerdict {
     /// Checked and nothing found. Only VirusTotal clean lowers the score; Defender "no threat"
     /// is weak evidence (it only knows already-catalogued malware).
     Clean { source: String },
-    /// Hash not known to the provider, or the check failed.
+    /// The provider does not know this hash.
     Unknown,
+    /// The check did not work (no internet, bad API key, Defender off); tried again later.
+    Failed(String),
+}
+
+/// Size and modification time: a verdict only counts for the exact file that was checked.
+pub type FileStamp = Option<(u64, std::time::SystemTime)>;
+
+pub fn file_stamp(path: &str) -> FileStamp {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Wait before a failed check is tried again.
+const RETRY_AFTER: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone)]
+pub struct CheckedFile {
+    pub verdict: HashVerdict,
+    pub stamp: FileStamp,
+    pub at: Instant,
+}
+
+impl CheckedFile {
+    pub fn is_current(&self, stamp: FileStamp) -> bool {
+        self.stamp == stamp
+            && !(matches!(self.verdict, HashVerdict::Failed(_)) && self.at.elapsed() >= RETRY_AFTER)
+    }
 }
 
 pub struct HashJob {
@@ -38,6 +65,7 @@ pub struct HashJob {
 pub struct HashResult {
     pub path_lower: String,
     pub sha256: Option<String>,
+    pub stamp: FileStamp,
     pub verdict: HashVerdict,
 }
 
@@ -86,15 +114,22 @@ impl Drop for HashWorker {
     }
 }
 
+fn failed(err: anyhow::Error) -> HashVerdict {
+    HashVerdict::Failed(format!("{err:#}"))
+}
+
 fn worker_loop(jobs: Receiver<HashJob>, results: Sender<HashResult>) {
     let mut by_sha: HashMap<(String, HashProvider), HashVerdict> = HashMap::new();
     let mut last_vt: Option<Instant> = None;
     for job in jobs {
         let path_lower = job.path.to_ascii_lowercase();
+        // Taken before hashing: a file replaced meanwhile no longer matches and is checked again.
+        let stamp = file_stamp(&job.path);
         let sha = match sha256_file(&job.path) {
             Ok(s) => s,
-            Err(_) => {
-                let _ = results.send(HashResult { path_lower, sha256: None, verdict: HashVerdict::Unknown });
+            Err(err) => {
+                let verdict = HashVerdict::Failed(format!("{err:#}"));
+                let _ = results.send(HashResult { path_lower, sha256: None, stamp, verdict });
                 continue;
             }
         };
@@ -103,7 +138,7 @@ fn worker_loop(jobs: Receiver<HashJob>, results: Sender<HashResult>) {
         } else {
             let v = match job.provider {
                 HashProvider::Off => HashVerdict::Unknown,
-                HashProvider::Defender => defender_scan(&job.path).unwrap_or(HashVerdict::Unknown),
+                HashProvider::Defender => defender_scan(&job.path).unwrap_or_else(failed),
                 HashProvider::VirusTotal => {
                     if let Some(t) = last_vt {
                         let since = t.elapsed();
@@ -112,14 +147,16 @@ fn worker_loop(jobs: Receiver<HashJob>, results: Sender<HashResult>) {
                         }
                     }
                     last_vt = Some(Instant::now());
-                    virustotal_lookup(&sha, &job.vt_api_key).unwrap_or(HashVerdict::Unknown)
+                    virustotal_lookup(&sha, &job.vt_api_key).unwrap_or_else(failed)
                 }
             };
-            by_sha.insert((sha.clone(), job.provider), v.clone());
+            if !matches!(v, HashVerdict::Failed(_)) {
+                by_sha.insert((sha.clone(), job.provider), v.clone());
+            }
             v
         };
         if results
-            .send(HashResult { path_lower, sha256: Some(sha), verdict })
+            .send(HashResult { path_lower, sha256: Some(sha), stamp, verdict })
             .is_err()
         {
             break;
@@ -178,19 +215,27 @@ fn mpcmdrun_path() -> Option<PathBuf> {
 }
 
 /// Custom Defender scan of one file, no remediation (NetWatch never deletes on its own).
-/// MpCmdRun exit codes: 0 = no threat, 2 = threat found.
+/// MpCmdRun exit codes: 0 = no threat, 2 = threat found or the scan itself failed.
 fn defender_scan(path: &str) -> Result<HashVerdict> {
     let exe = mpcmdrun_path().context("MpCmdRun.exe not found")?;
-    let status = Command::new(exe)
+    let out = Command::new(exe)
         .args(["-Scan", "-ScanType", "3", "-File", path, "-DisableRemediation"])
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
+        .output()
         .context("run MpCmdRun")?;
-    Ok(match status.code() {
-        Some(0) => HashVerdict::Clean { source: "Defender".into() },
-        Some(2) => HashVerdict::Malicious { engines: 1, source: "Defender".into() },
-        _ => HashVerdict::Unknown,
-    })
+    parse_defender(out.status.code(), &String::from_utf8_lossy(&out.stdout))
+}
+
+/// Exit code 2 alone is not proof: with Defender off (another antivirus installed) MpCmdRun also
+/// returns 2, but prints the error code of the failure.
+fn parse_defender(code: Option<i32>, stdout: &str) -> Result<HashVerdict> {
+    match code {
+        Some(0) => Ok(HashVerdict::Clean { source: "Defender".into() }),
+        Some(2) if !stdout.to_ascii_lowercase().contains("hr = 0x") => {
+            Ok(HashVerdict::Malicious { engines: 1, source: "Defender".into() })
+        }
+        _ => bail!("Defender scan failed (exit code {code:?})"),
+    }
 }
 
 /// `GET /api/v3/files/{sha256}`: 404 = never seen (Unknown), else read `last_analysis_stats`.
@@ -205,6 +250,9 @@ fn virustotal_lookup(sha: &str, api_key: &str) -> Result<HashVerdict> {
     )?;
     if status == 404 {
         return Ok(HashVerdict::Unknown);
+    }
+    if status == 401 || status == 403 {
+        bail!("VirusTotal rejected the API key (HTTP {status})");
     }
     if status != 200 {
         bail!("VirusTotal HTTP {status}");
@@ -318,6 +366,14 @@ mod tests {
             sha256_file(&p.to_string_lossy()).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn defender_failure_is_not_a_threat() {
+        assert!(matches!(parse_defender(Some(0), "").unwrap(), HashVerdict::Clean { .. }));
+        assert!(matches!(parse_defender(Some(2), "found 1 threats").unwrap(), HashVerdict::Malicious { .. }));
+        assert!(parse_defender(Some(2), "CmdTool: Failed with hr = 0x800106ba.").is_err());
+        assert!(parse_defender(None, "").is_err());
     }
 
     #[test]

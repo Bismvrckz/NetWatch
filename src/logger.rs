@@ -363,15 +363,18 @@ fn parse_log_filename_date(path: &Path) -> Option<NaiveDate> {
 }
 
 pub fn load_state(path: &Path) -> PersistentState {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let Ok(text) = fs::read_to_string(path) else {
+        return PersistentState::default();
+    };
+    serde_json::from_str(&text).unwrap_or_else(|err| {
+        crate::config::keep_damaged(path, &err.to_string());
+        PersistentState::default()
+    })
 }
 
 pub fn save_state(path: &Path, state: &PersistentState) {
-    if let Ok(json) = serde_json::to_string_pretty(state) {
-        let _ = fs::write(path, json);
+    if let Ok(json) = serde_json::to_string(state) {
+        let _ = crate::winutil::write_atomic(path, json.as_bytes(), false);
     }
 }
 

@@ -210,6 +210,10 @@ define_strings! {
         "Windows system files cannot be quarantined: blocking them can cut off the whole network.",
         "File sistem Windows tidak bisa dikarantina: memblokirnya bisa memutus seluruh jaringan."
     ),
+    AutostartFailed => (
+        "Start with Windows could not be turned on.\n\nIt starts NetWatch as administrator without asking, so NetWatch must be in Program Files, where other programs cannot replace it. Run scripts\\install.ps1, open NetWatch from the Start menu and try again. Details are in the Log tab.",
+        "Mulai bersama Windows tidak bisa dinyalakan.\n\nFitur ini menjalankan NetWatch sebagai administrator tanpa bertanya, jadi NetWatch harus ada di Program Files supaya tidak bisa diganti program lain. Jalankan scripts\\install.ps1, buka NetWatch dari menu Start, lalu coba lagi. Detailnya ada di tab Log."
+    ),
     ChipAll => ("All", "Semua"),
     ChipSus => ("Sus", "Sus"),
     ChipUnusual => ("Unusual", "Tak biasa"),

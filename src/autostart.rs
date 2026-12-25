@@ -27,6 +27,15 @@ pub fn set_enabled(enable: bool, exe: &Path, scratch_dir: &Path) -> Result<()> {
         return Ok(());
     }
 
+    // The task starts elevated without a UAC prompt, so an exe that normal programs can replace
+    // would hand admin rights to whatever replaces it.
+    if !crate::winutil::is_inside(exe, &crate::winutil::program_files()) {
+        if is_enabled() {
+            schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?;
+        }
+        bail!("NetWatch must be installed in Program Files first (scripts\\install.ps1)");
+    }
+
     let user = current_user();
     let xml = task_xml(&exe.to_string_lossy(), &user);
     std::fs::create_dir_all(scratch_dir).ok();
@@ -54,7 +63,7 @@ pub fn is_enabled() -> bool {
 }
 
 fn schtasks(args: &[&str]) -> Result<std::process::Output> {
-    Command::new("schtasks.exe")
+    Command::new(crate::winutil::system32("schtasks.exe"))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -103,6 +112,13 @@ pub fn task_xml(exe: &str, user: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_an_exe_outside_program_files() {
+        // Bails before touching Task Scheduler (the only call before it is a read-only query).
+        let err = set_enabled(true, Path::new(r"C:\Users\u\Downloads\netwatch.exe"), Path::new("."));
+        assert!(err.unwrap_err().to_string().contains("Program Files"));
+    }
 
     #[test]
     fn task_xml_runs_elevated_in_tray_without_time_limit_and_escapes_paths() {

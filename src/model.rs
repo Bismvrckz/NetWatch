@@ -193,6 +193,8 @@ pub enum ConnEvent {
     Clear,
     /// Terapkan konfigurasi settings terbaru ke classifier & logger tanpa restart.
     ApplySettings(SettingsConfig),
+    /// Write log and learned state to disk now, then answer (Windows is shutting down).
+    Flush(crossbeam_channel::Sender<()>),
     /// Catat event kesehatan/status sistem (mis. jalur notifikasi toast aktif) ke log capture.
     LogCapture {
         event: String,

@@ -2,18 +2,29 @@ use std::ffi::c_void;
 use std::fs;
 use std::net::IpAddr;
 use std::path::Path;
-use std::process::Command;
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossbeam_channel::Sender;
-use windows::core::PCWSTR;
+use windows::core::{GUID, PCWSTR};
+use windows::Win32::Security::Authentication::Identity::{
+    AuditFree, AuditQuerySystemPolicy, AuditSetSystemPolicy, AUDIT_POLICY_INFORMATION,
+};
 use windows::Win32::System::EventLog::{
     EvtClose, EvtRender, EvtRenderEventXml, EvtSubscribe, EvtSubscribeActionDeliver,
     EvtSubscribeToFutureEvents, EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION,
 };
 
 use crate::model::{ConnEvent, Direction, Proto};
+
+/// Audit subcategory "Filtering Platform Connection". The API is used instead of `auditpol.exe`
+/// because that tool's names and output are translated on non-English Windows.
+const FIREWALL_CONNECTION: GUID = GUID::from_u128(0x0cce9226_69ae_11d9_bed3_505054503030);
+const AUDIT_SUCCESS: u32 = 1;
+const AUDIT_FAILURE: u32 = 2;
+/// "No auditing" (0 would mean "leave unchanged").
+const AUDIT_NONE: u32 = 4;
+const AUDIT_BOTH: u32 = AUDIT_SUCCESS | AUDIT_FAILURE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditPolState {
@@ -40,73 +51,82 @@ impl Drop for WfpSubscription {
     }
 }
 
-/// Cek status audit policy "Filtering Platform Connection" saat ini.
-pub fn query_wfp_audit_state() -> AuditPolState {
-    let Ok(output) = Command::new("auditpol")
-        .args(["/get", "/subcategory:Filtering Platform Connection"])
-        .output()
-    else {
-        return AuditPolState::Unknown;
+fn audit_flags() -> Result<u32> {
+    unsafe {
+        let mut info: *mut AUDIT_POLICY_INFORMATION = std::ptr::null_mut();
+        if AuditQuerySystemPolicy(&[FIREWALL_CONNECTION], &mut info) == 0 || info.is_null() {
+            return Err(windows::core::Error::from_thread()).context("AuditQuerySystemPolicy");
+        }
+        let flags = (*info).AuditingInformation;
+        AuditFree(info.cast());
+        Ok(flags & AUDIT_BOTH)
+    }
+}
+
+fn set_audit_flags(flags: u32) -> Result<()> {
+    let info = AUDIT_POLICY_INFORMATION {
+        AuditSubCategoryGuid: FIREWALL_CONNECTION,
+        AuditingInformation: if flags == 0 { AUDIT_NONE } else { flags },
+        ..Default::default()
     };
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
-    if stdout.contains("success and failure") {
-        AuditPolState::BothEnabled
-    } else if stdout.contains("no auditing") {
-        AuditPolState::Disabled
-    } else if stdout.contains("success") || stdout.contains("failure") {
-        AuditPolState::Partial
+    if unsafe { AuditSetSystemPolicy(&[info]) } != 0 {
+        Ok(())
     } else {
-        AuditPolState::Unknown
+        Err(windows::core::Error::from_thread()).context("AuditSetSystemPolicy")
     }
 }
 
-/// Simpan state awal (kalau belum ada) lalu aktifkan audit WFP success + failure.
+/// Current audit policy for "Filtering Platform Connection".
+pub fn query_wfp_audit_state() -> AuditPolState {
+    match audit_flags() {
+        Ok(AUDIT_BOTH) => AuditPolState::BothEnabled,
+        Ok(0) => AuditPolState::Disabled,
+        Ok(_) => AuditPolState::Partial,
+        Err(_) => AuditPolState::Unknown,
+    }
+}
+
+/// Text saved before NetWatch changes the policy. Its presence also means the user agreed.
+fn flags_to_text(flags: u32) -> &'static str {
+    match flags & AUDIT_BOTH {
+        AUDIT_BOTH => "both",
+        AUDIT_SUCCESS => "success",
+        AUDIT_FAILURE => "failure",
+        _ => "disabled",
+    }
+}
+
+fn text_to_flags(text: &str) -> u32 {
+    match text.trim() {
+        "both" => AUDIT_BOTH,
+        "success" => AUDIT_SUCCESS,
+        "failure" => AUDIT_FAILURE,
+        // Includes "partial" from older versions, which did not record which half was on.
+        _ => 0,
+    }
+}
+
+/// Save the current policy, then turn on success + failure auditing.
 pub fn enable_wfp_audit(prev_state_path: &Path) -> Result<()> {
-    if !prev_state_path.exists() {
-        let prev = match query_wfp_audit_state() {
-            AuditPolState::BothEnabled => "both",
-            AuditPolState::Partial => "partial",
-            AuditPolState::Disabled | AuditPolState::Unknown => "disabled",
-        };
-        let _ = fs::write(prev_state_path, prev);
-    }
-
-    let status = Command::new("auditpol")
-        .args([
-            "/set",
-            "/subcategory:Filtering Platform Connection",
-            "/success:enable",
-            "/failure:enable",
-        ])
-        .status()?;
-
-    if !status.success() {
-        anyhow::bail!("auditpol /set gagal dengan exit code: {:?}", status.code());
-    }
-    Ok(())
-}
-
-/// Kembalikan setting audit WFP ke state awal (atau matikan).
-pub fn revert_wfp_audit(prev_state_path: &Path) -> Result<()> {
-    let prev = fs::read_to_string(prev_state_path).unwrap_or_else(|_| "disabled".to_string());
-    if prev.trim() == "both" {
+    let now = audit_flags()?;
+    // Already on: either someone else's choice (nothing to undo) or left over from a NetWatch
+    // that was killed (the file from that run still holds the real original).
+    if now == AUDIT_BOTH {
         return Ok(());
     }
+    fs::write(prev_state_path, flags_to_text(now)).context("save audit policy")?;
+    set_audit_flags(AUDIT_BOTH)
+}
 
-    let status = Command::new("auditpol")
-        .args([
-            "/set",
-            "/subcategory:Filtering Platform Connection",
-            "/success:disable",
-            "/failure:disable",
-        ])
-        .status()?;
-
-    if !status.success() {
-        anyhow::bail!("auditpol revert gagal dengan exit code: {:?}", status.code());
+/// Put the policy back as it was. Without a saved state NetWatch never changed it.
+pub fn revert_wfp_audit(prev_state_path: &Path) -> Result<()> {
+    let Ok(prev) = fs::read_to_string(prev_state_path) else {
+        return Ok(());
+    };
+    match text_to_flags(&prev) {
+        AUDIT_BOTH => Ok(()),
+        flags => set_audit_flags(flags),
     }
-    Ok(())
 }
 
 /// Mulai langganan real-time ke Windows Security Event Log untuk event WFP 5156 & 5157.
@@ -256,4 +276,17 @@ fn extract_event_data(xml: &str, name: &str) -> Option<String> {
     };
     let end = start + xml[start..].find("</Data>")?;
     Some(xml[start..end].trim().to_string())
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn saved_policy_text_round_trips() {
+        for flags in [0, AUDIT_SUCCESS, AUDIT_FAILURE, AUDIT_BOTH] {
+            assert_eq!(text_to_flags(flags_to_text(flags)), flags);
+        }
+        assert_eq!(text_to_flags("partial"), 0);
+    }
 }
