@@ -65,3 +65,7 @@ The result is `target\release\netwatch.exe`. It needs no extra runtime on other 
 
 - [docs/BUILD-INSTRUCTIONS.md](docs/BUILD-INSTRUCTIONS.md): the original build plan (Indonesian)
 - [REPORT.md](REPORT.md) and [ROADMAP.md](ROADMAP.md): progress and test results (Indonesian)
+
+## License
+
+[MIT](LICENSE)
