@@ -353,8 +353,8 @@ impl EventsInterpolator {
         self.initialized && (self.prev.is_some() || !self.queue.is_empty())
     }
 
-    /// Quantized Y-axis upper bound (in tenths) so cached static backdrops know when Y ticks change.
-    pub fn display_max_rate_key(&self) -> u32 {
+    /// Quantized Y-axis upper bound (in tenths): the cached curve strip is redrawn when it changes.
+    fn display_max_rate_key(&self) -> u32 {
         (self.display_max_rate.max(60.0) * 10.0).round() as u32
     }
 
@@ -824,7 +824,7 @@ pub fn layout_events_strip_parts(
 
     let mut static_shapes = Vec::with_capacity(48);
     push_header(&mut static_shapes, data, &frame, lang);
-    push_axes(&mut static_shapes, &frame, lang);
+    push_x_axis(&mut static_shapes, &frame, lang);
 
     // Compute strip bounds with vertical headroom for 24 DIP peak radial flares.
     let top_pad = 24.0_f32.min(frame.y0);
@@ -852,6 +852,9 @@ pub fn layout_events_strip_parts(
     }
 
     let mut overlay_shapes = Vec::with_capacity(48);
+    // Not in the cached backdrop: while the scale eases to a new peak, the whole Overview would be
+    // redrawn on every frame.
+    push_y_axis(&mut overlay_shapes, &frame);
     let need_lost_clip = !data.lost_per_sec.is_empty() && data.lost_per_sec.iter().any(|&n| n > 0);
     if need_lost_clip {
         overlay_shapes.push(Shape::PushClipRoundRect {
@@ -1049,6 +1052,11 @@ fn push_header(
 }
 
 fn push_axes(shapes: &mut Vec<Shape>, f: &ChartFrame, lang: LanguageSetting) {
+    push_y_axis(shapes, f);
+    push_x_axis(shapes, f, lang);
+}
+
+fn push_y_axis(shapes: &mut Vec<Shape>, f: &ChartFrame) {
     // Horizontal dashed Y-grid lines + labels.
     let step = (f.max_rate / 3.0).round().max(20.0);
     let mut tick = 0.0_f32;
@@ -1072,7 +1080,9 @@ fn push_axes(shapes: &mut Vec<Shape>, f: &ChartFrame, lang: LanguageSetting) {
         });
         tick += step;
     }
+}
 
+fn push_x_axis(shapes: &mut Vec<Shape>, f: &ChartFrame, lang: LanguageSetting) {
     // X-axis time labels (-59s, -44s, -29s, -14s, now).
     let last = f.axis_span;
     let ticks = [0usize, last / 4, last / 2, (last * 3) / 4, last];

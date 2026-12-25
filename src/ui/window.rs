@@ -1708,7 +1708,6 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
         };
         let legend_opt = (!legend_vals.is_empty()).then_some(legend_vals.as_slice());
         let lang = state.settings.language;
-        let max_rate_key = state.events_interp.display_max_rate_key();
         let strip_key = state.events_interp.strip_key() ^ (u64::from(dark) << 1);
         let strip_blend = if dark {
             BlendMode::Additive
@@ -1720,7 +1719,6 @@ fn paint_frame(hwnd: HWND, state: &mut WindowState) -> bool {
             state.overview_base_gen
         } else {
             (state.overview_base_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-                ^ ((max_rate_key as u64) << 16)
                 ^ (u64::from(dark) << 1)
                 ^ (u64::from(state.paused) << 2)
                 ^ (u64::from(state.disconnected) << 3)

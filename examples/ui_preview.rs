@@ -2275,6 +2275,7 @@ fn run_animation_cpu_bench() -> Result<()> {
     )
     .content_rect;
 
+    let spikes = std::env::args().any(|a| a == "--spikes");
     let ov_dur = Duration::from_secs(5);
     let (u4, k4) = read_process_cpu_ms()?;
     let t2 = Instant::now();
@@ -2293,6 +2294,8 @@ fn run_animation_cpu_bench() -> Result<()> {
                 if s.points.len() >= 2 {
                     s.points.remove(0);
                     let base = if s.bundle_procs > 0 { 12.0 } else { 3.0 };
+                    // `--spikes`: every second a higher peak, so the chart's Y axis keeps rescaling.
+                    let base = if spikes { base + 60.0 + tick_idx as f32 * 20.0 } else { base };
                     let avg = base + ((tick_idx as f32 * 0.7 + si as f32).sin() * 0.5 + 0.5) * 14.0;
                     let spread = 1.0 + avg * 0.25;
                     s.points.push(EventRatePoint {
@@ -2323,8 +2326,7 @@ fn run_animation_cpu_bench() -> Result<()> {
 
         let (ev_data, ev_anim, legend_vals) = interp.sample_for_strip();
         let legend_opt = (!legend_vals.is_empty()).then_some(legend_vals.as_slice());
-        let base_key = (base_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-            ^ ((interp.display_max_rate_key() as u64) << 16);
+        let base_key = base_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let strip_key = interp.strip_key() ^ 2;
 
         if renderer.has_cached_base(base_key) {
