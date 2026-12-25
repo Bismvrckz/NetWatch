@@ -10,6 +10,7 @@ use windows::core::{GUID, PCWSTR};
 use windows::Win32::Security::Authentication::Identity::{
     AuditFree, AuditQuerySystemPolicy, AuditSetSystemPolicy, AUDIT_POLICY_INFORMATION,
 };
+use windows::Win32::Security::SE_SECURITY_NAME;
 use windows::Win32::System::EventLog::{
     EvtClose, EvtRender, EvtRenderEventXml, EvtSubscribe, EvtSubscribeActionDeliver,
     EvtSubscribeToFutureEvents, EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION,
@@ -64,6 +65,7 @@ fn audit_flags() -> Result<u32> {
 }
 
 fn set_audit_flags(flags: u32) -> Result<()> {
+    crate::winutil::enable_privilege(SE_SECURITY_NAME)?;
     let info = AUDIT_POLICY_INFORMATION {
         AuditSubCategoryGuid: FIREWALL_CONNECTION,
         AuditingInformation: if flags == 0 { AUDIT_NONE } else { flags },

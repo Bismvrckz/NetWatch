@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, HLOCAL, LocalFree,
+};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
     SetNamedSecurityInfoW,
@@ -14,9 +16,10 @@ use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
 use windows::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+    GetTokenInformation, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
     UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -114,6 +117,28 @@ pub fn is_elevated() -> bool {
         .is_ok();
         let _ = CloseHandle(token);
         ok && info.TokenIsElevated != 0
+    }
+}
+
+/// Administrators hold privileges such as "manage auditing" switched off; turn one on for this
+/// process.
+pub fn enable_privilege(name: PCWSTR) -> Result<()> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token)
+            .context("OpenProcessToken")?;
+        let mut tp = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        let result = LookupPrivilegeValueW(None, name, &mut tp.Privileges[0].Luid)
+            .and_then(|()| AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None));
+        // Succeeds even when the account does not hold the privilege; only the last error tells.
+        let missing = GetLastError() == ERROR_NOT_ALL_ASSIGNED;
+        let _ = CloseHandle(token);
+        result.context("AdjustTokenPrivileges")?;
+        if missing {
+            bail!("this account lacks a required privilege");
+        }
+        Ok(())
     }
 }
 
@@ -277,6 +302,15 @@ mod tests {
         set_security(&f, "D:", true).unwrap();
         std::fs::write(&f, b"three").unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exe_version_info_matches_cargo() {
+        let rc = include_str!("../assets/netwatch.rc");
+        let v = env!("CARGO_PKG_VERSION");
+        let commas = format!("{},0", v.replace('.', ","));
+        assert_eq!(rc.matches(&format!("\"{v}\"")).count(), 2);
+        assert_eq!(rc.matches(&format!("VERSION {commas}")).count(), 2);
     }
 
     #[test]
