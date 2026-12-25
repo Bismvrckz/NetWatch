@@ -31,6 +31,9 @@ fn main() {
             println!("cargo:rustc-link-arg-bin=netwatch=/DELAYLOAD:{dll}");
         }
         println!("cargo:rustc-link-arg-bin=netwatch=delayimp.lib");
+        // Load imported DLLs only from System32: the exe runs elevated, and by default a DLL planted
+        // next to it (a Downloads folder, say) would win.
+        println!("cargo:rustc-link-arg-bin=netwatch=/DEPENDENTLOADFLAG:0x800");
 
         embed_resource::compile_for(
             "assets/netwatch.rc",
